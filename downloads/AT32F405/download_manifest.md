@@ -1,0 +1,183 @@
+# AT32F405 official material download manifest
+
+- Generated: 2026-06-05
+- Source index: https://www.arterychip.com/json/Document.json
+- Documents selected: 42
+- Attachments selected: 88
+
+- [appnote] AT32 IAP using the USART V2.0.3 2025/12/02 :: `official_materials/appnote/AN0001_AT32_IAP_using_the_USART_V2.0.3_CH.pdf` (1065874 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0001_AT32_IAP_using_the_USART_V2.0.3_CH.pdf
+- [appnote] AT32 IAP using the USART V2.0.3 2025/12/02 :: `official_materials/appnote/AN0001_AT32_IAP_using_the_USART_V2.0.3_EN.pdf` (1075939 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0001_AT32_IAP_using_the_USART_V2.0.3_EN.pdf
+- [appnote] AT32 MCU EXINT Application Note V2.0.0 2022/04/15 :: `official_materials/appnote/AN0104_AT32_MCU_EXINT_Application_Note_EN_V2.0.0.pdf` (834351 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0104_AT32_MCU_EXINT_Application_Note_EN_V2.0.0.pdf
+- [appnote] AT32 MCU EXINT Application Note V2.0.0 2022/04/15 :: `official_materials/appnote/AN0104_AT32_MCU_EXINT_Application_Note_ZH_V2.0.0.pdf` (777209 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0104_AT32_MCU_EXINT_Application_Note_ZH_V2.0.0.pdf
+- [appnote] AT32 MCU Flash Application Note V2.0.2 2023/04/25 :: `official_materials/appnote/AN0014_AT32 MCU flash_application_note_EN_V2.0.2.pdf` (762299 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0014_AT32%20MCU%20flash_application_note_EN_V2.0.2.pdf
+- [appnote] AT32 MCU Flash Application Note V2.0.2 2023/04/25 :: `official_materials/appnote/AN0014_AT32系列flash_application_note_ZH_V2.0.2.pdf` (1205396 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0014_AT32系列flash_application_note_ZH_V2.0.2.pdf
+- [appnote] AT32 MCU Flash Application Note V2.0.2 2023/04/25 :: `official_materials/appnote/AN0014_FLASH_Application_Note_V2.0.2.zip` (2196445 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0014_FLASH_Application_Note_V2.0.2.zip
+- [appnote] AT32 MCU QSPI Application Note V2.0.6 2025/02/28 :: `official_materials/appnote/AN0088_AT32_MCU_QSPI_Application_Note_V2.0.6_EN.pdf` (4345434 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0088_AT32_MCU_QSPI_Application_Note_V2.0.6_EN.pdf
+- [appnote] AT32 MCU QSPI Application Note V2.0.6 2025/02/28 :: `official_materials/appnote/AN0088_AT32_MCU_QSPI_Application_Note_V2.0.6_ZH.pdf` (4492330 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0088_AT32_MCU_QSPI_Application_Note_V2.0.6_ZH.pdf
+- [appnote] AT32 MCU SPI/I2S Application Note V2.0.2 2024/08/28 :: `official_materials/appnote/AN0102_AT32_MCU_SPI_I2S_Application_Note_V2.0.2_CH.pdf` (1783344 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0102_AT32_MCU_SPI_I2S_Application_Note_V2.0.2_CH.pdf
+- [appnote] AT32 MCU SPI/I2S Application Note V2.0.2 2024/08/28 :: `official_materials/appnote/AN0102_AT32_MCU_SPI_I2S_Application_Note_V2.0.2_EN.pdf` (1796289 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0102_AT32_MCU_SPI_I2S_Application_Note_V2.0.2_EN.pdf
+- [appnote] AT32 MCU USART Application Note V2.0.1 2022/04/15 :: `official_materials/appnote/AN0099_AT32_MCU_USART_Application_Note_EN_V2.0.1.pdf` (1573282 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0099_AT32_MCU_USART_Application_Note_EN_V2.0.1.pdf
+- [appnote] AT32 MCU USART Application Note V2.0.1 2022/04/15 :: `official_materials/appnote/AN0099_AT32_MCU_USART_Application_Note_ZH_V2.0.1.pdf` (2245548 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0099_AT32_MCU_USART_Application_Note_ZH_V2.0.1.pdf
+- [appnote] AT32F402/405 ADC User Guide V2.0.1 2024/08/07 :: `official_materials/appnote/AN0180_AT32F402_405_ADC_Application_Note_V2.0.1_EN.pdf` (1472052 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0180_AT32F402_405_ADC_Application_Note_V2.0.1_EN.pdf
+- [appnote] AT32F402/405 ADC User Guide V2.0.1 2024/08/07 :: `official_materials/appnote/AN0180_AT32F402_405_ADC_Application_Note_ZH_V2.0.1.pdf` (1582497 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0180_AT32F402_405_ADC_Application_Note_ZH_V2.0.1.pdf
+- [appnote] AT32F402/405 CRM Quick Start Guide V2.0.0 2023/08/18 :: `official_materials/appnote/AN0177_AT32F402_405_CRM_Start_Guide_V2.0.0_EN.pdf` (1193354 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0177_AT32F402_405_CRM_Start_Guide_V2.0.0_EN.pdf
+- [appnote] AT32F402/405 CRM Quick Start Guide V2.0.0 2023/08/18 :: `official_materials/appnote/AN0177_AT32F402_405_CRM_Start_Guide_ZH_V2.0.0.pdf` (915504 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0177_AT32F402_405_CRM_Start_Guide_ZH_V2.0.0.pdf
+- [appnote] AT32F402/405 DMA User Guide V2.0.0 2023/06/19 :: `official_materials/appnote/AN0179_AT32F402_405_DMA_Application_Note_V2.0.0_EN.pdf` (869426 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0179_AT32F402_405_DMA_Application_Note_V2.0.0_EN.pdf
+- [appnote] AT32F402/405 DMA User Guide V2.0.0 2023/06/19 :: `official_materials/appnote/AN0179_AT32F402_405_DMA_Application_Note_ZH_V2.0.0.pdf` (950303 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0179_AT32F402_405_DMA_Application_Note_ZH_V2.0.0.pdf
+- [appnote] AT32F402/405 GPIO Application Note V2.0.0 2023/08/18 :: `official_materials/appnote/AN0181_AT32F402_405_GPIO_Application_Note_V2.0.0_EN.pdf` (1036442 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0181_AT32F402_405_GPIO_Application_Note_V2.0.0_EN.pdf
+- [appnote] AT32F402/405 GPIO Application Note V2.0.0 2023/08/18 :: `official_materials/appnote/AN0181_AT32F402_405_GPIO_Application_Note_ZH_V2.0.0.pdf` (1298637 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0181_AT32F402_405_GPIO_Application_Note_ZH_V2.0.0.pdf
+- [appnote] AT32F402/405 I2C Application Note V2.0.0 2023/08/17 :: `official_materials/appnote/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0.zip` (11355671 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0.zip
+- [appnote] AT32F402/405 I2C Application Note V2.0.0 2023/08/17 :: `official_materials/appnote/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0_EN.pdf` (1687919 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0_EN.pdf
+- [appnote] AT32F402/405 I2C Application Note V2.0.0 2023/08/17 :: `official_materials/appnote/AN0178_AT32F402_405_I2C_Application_Note_ZH_V2.0.0.pdf` (1802990 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0178_AT32F402_405_I2C_Application_Note_ZH_V2.0.0.pdf
+- [appnote] AT32F402/405 I2S/I2SF Application Note V2.0.0 2023/06/30 :: `official_materials/appnote/AN0187_AT32F402_405_I2S_I2SF_Application_Note_V2.0.0_EN.pdf` (1420985 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0187_AT32F402_405_I2S_I2SF_Application_Note_V2.0.0_EN.pdf
+- [appnote] AT32F402/405 I2S/I2SF Application Note V2.0.0 2023/06/30 :: `official_materials/appnote/AN0187_AT32F402_405_I2S_I2SF_Application_Note_ZH_V2.0.0.pdf` (1627771 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0187_AT32F402_405_I2S_I2SF_Application_Note_ZH_V2.0.0.pdf
+- [appnote] AT32F402/405 PWC User Guide V2.0.1 2024/01/17 :: `official_materials/appnote/AN0182_AT32F402_405_PWC_Application_Note_V2.0.1_EN.pdf` (1380137 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0182_AT32F402_405_PWC_Application_Note_V2.0.1_EN.pdf
+- [appnote] AT32F402/405 PWC User Guide V2.0.1 2024/01/17 :: `official_materials/appnote/AN0182_AT32F402_405_PWC_Application_Note_ZH_V2.0.1.pdf` (1542989 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0182_AT32F402_405_PWC_Application_Note_ZH_V2.0.1.pdf
+- [appnote] AT32F402/405 Security Library (SLIB) Application Note V2.0.1 2024/10/30 :: `official_materials/appnote/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_CH.pdf` (2389994 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_CH.pdf
+- [appnote] AT32F402/405 Security Library (SLIB) Application Note V2.0.1 2024/10/30 :: `official_materials/appnote/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_EN.pdf` (2173646 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_EN.pdf
+- [appnote] AT32F402/F405 device limitations V2.0.5 2025/10/21 :: `official_materials/appnote/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_CH.pdf` (836396 bytes)
+  - https://www.arterychip.com/download/Errata/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_CH.pdf
+- [appnote] AT32F402/F405 device limitations V2.0.5 2025/10/21 :: `official_materials/appnote/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_EN.pdf` (778766 bytes)
+  - https://www.arterychip.com/download/Errata/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_EN.pdf
+- [appnote] AT32F405 BSP Migration Guide V2.00 2026/04/02 :: `official_materials/appnote/MG0039_AT32F405_BSP_Migration_Guide_From _V2.0.0_EN_draft.pdf` (409834 bytes)
+  - https://www.arterychip.com/download/MG/MG0039_AT32F405_BSP_Migration_Guide_From%20_V2.0.0_EN_draft.pdf
+- [appnote] AT32F405 BSP Migration Guide V2.00 2026/04/02 :: `official_materials/appnote/MG0039_AT32F405_BSP_Migration_Guide_From _V2.0.0_ZH.pdf` (517965 bytes)
+  - https://www.arterychip.com/download/MG/MG0039_AT32F405_BSP_Migration_Guide_From%20_V2.0.0_ZH.pdf
+- [appnote] AT32F405-based Rapid USB Wired Magnetic Switch Keyboard Demo V2.0.0 2026/01/22 :: `official_materials/appnote/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0.zip` (9211081 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0.zip
+- [appnote] AT32F405-based Rapid USB Wired Magnetic Switch Keyboard Demo V2.0.0 2026/01/22 :: `official_materials/appnote/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0_EN.pdf` (1062546 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0_EN.pdf
+- [appnote] AT32F405-based Rapid USB Wired Magnetic Switch Keyboard Demo V2.0.0 2026/01/22 :: `official_materials/appnote/AN0290_AT32F405_高速USB磁轴键盘应用笔记_V2.0.0_CH.pdf` (1147563 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0290_AT32F405_高速USB磁轴键盘应用笔记_V2.0.0_CH.pdf
+- [appnote] AT32F408 Migration Guide V2.00 2026/03/27 :: `official_materials/appnote/MG0038_MIgrating_from_AT32F405_to_AT32F408_V2.0.0_ZH.pdf` (1436991 bytes)
+  - https://www.arterychip.com/download/MG/MG0038_MIgrating_from_AT32F405_to_AT32F408_V2.0.0_ZH.pdf
+- [appnote] AT32F408 Migration Guide V2.00 2026/03/27 :: `official_materials/appnote/MG0038_Migrating_from_AT32F405_to_AT32F408_V2.0.0_EN_draft.pdf` (1108634 bytes)
+  - https://www.arterychip.com/download/MG/MG0038_Migrating_from_AT32F405_to_AT32F408_V2.0.0_EN_draft.pdf
+- [appnote] CRC Application Note V2.0.2 2024/01/08 :: `official_materials/appnote/AN0109_AT32_MCU_CRC_Application_Note_EN_V2.0.2.pdf` (1292940 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0109_AT32_MCU_CRC_Application_Note_EN_V2.0.2.pdf
+- [appnote] CRC Application Note V2.0.2 2024/01/08 :: `official_materials/appnote/AN0109_AT32_MCU_CRC_Application_Note_V2.0.2.zip` (10003978 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0109_AT32_MCU_CRC_Application_Note_V2.0.2.zip
+- [appnote] CRC Application Note V2.0.2 2024/01/08 :: `official_materials/appnote/AN0109_AT32_MCU_CRC_Application_Note_ZH_V2.0.2.pdf` (1371277 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0109_AT32_MCU_CRC_Application_Note_ZH_V2.0.2.pdf
+- [appnote] Getting Started with AT32F402 &A T32F405 V2.0.3 2025/01/13 :: `official_materials/appnote/AN0184_AT32F402_405_Get_started_guide_V2.0.3_EN.pdf` (2351757 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0184_AT32F402_405_Get_started_guide_V2.0.3_EN.pdf
+- [appnote] Getting Started with AT32F402 &A T32F405 V2.0.3 2025/01/13 :: `official_materials/appnote/AN0184_AT32F402_405_Get_started_guide_V2.0.3_ZH.pdf` (2439853 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0184_AT32F402_405_Get_started_guide_V2.0.3_ZH.pdf
+- [appnote] Guideline on AT32 MCU hardware design and ESD/EFT immunity design V2.0.4 2023/06/19 :: `official_materials/appnote/AN0078_AT32MCU_HW_EMC_EFT_EN_V2.0.4.pdf` (1677292 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0078_AT32MCU_HW_EMC_EFT_EN_V2.0.4.pdf
+- [appnote] Guideline on AT32 MCU hardware design and ESD/EFT immunity design V2.0.4 2023/06/19 :: `official_materials/appnote/AN0078_AT32MCU_HW_EMC_EFT_ZH_V2.0.4.pdf` (1893332 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0078_AT32MCU_HW_EMC_EFT_ZH_V2.0.4.pdf
+- [appnote] How to enhance AT32 ADC accuracy V2.0.1 2023/06/19 :: `official_materials/appnote/AN0074_How_to_enhance_AT32_ADC_accuracy_ZH_V2.0.1.pdf` (999616 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0074_How_to_enhance_AT32_ADC_accuracy_ZH_V2.0.1.pdf
+- [appnote] How to enhance AT32 ADC accuracy V2.0.1 2023/06/19 :: `official_materials/appnote/AN0074_How_to_improve_ADC_accuracy_V2.0.1_EN.pdf` (679853 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0074_How_to_improve_ADC_accuracy_V2.0.1_EN.pdf
+- [appnote] Jump to Boot Memory V2.0.1 2023/11/30 :: `official_materials/appnote/AN0008_Jump_To_Boot_Memory_EN_V2.0.0.pdf` (779195 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0008_Jump_To_Boot_Memory_EN_V2.0.0.pdf
+- [appnote] Jump to Boot Memory V2.0.1 2023/11/30 :: `official_materials/appnote/AN0008_Jump_To_Boot_Memory_V2.0.1.zip` (15407854 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0008_Jump_To_Boot_Memory_V2.0.1.zip
+- [appnote] Jump to Boot Memory V2.0.1 2023/11/30 :: `official_materials/appnote/AN0008_Jump_To_Boot_Memory_ZH_V2.0.0.pdf` (718676 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0008_Jump_To_Boot_Memory_ZH_V2.0.0.pdf
+- [bsp] AT32F402 firmware library BSP user guide V2.1.4 2025/11/24 :: `official_materials/bsp/AT32F402_405_Firmware_Library_V2.1.4.zip` (50742241 bytes)
+  - https://www.arterychip.com/download/BSP/AT32F402_405_Firmware_Library_V2.1.4.zip
+- [bsp] AT32F402 firmware library BSP user guide V2.1.4 2025/11/24 :: `official_materials/bsp/AT32F402_405_Firmware_Library_V2.1.5.zip` (45102740 bytes)
+  - https://www.arterychip.com/download/BSP/AT32F402_405_Firmware_Library_V2.1.5.zip
+- [component_library] AT32F405 series component library (including schematic and PCB package library) V1.1 2025/10/31 :: `official_materials/component_library/AT32F405_SCH_PCB_Lib_V1.1.zip` (80457 bytes)
+  - https://www.arterychip.com/download/JLCEDA/AT32F405_SCH_PCB_Lib_V1.1.zip
+- [datasheet] AT32F402 Series pin definition, electrical characteristics and packaging information V2.03 2025/09/05 :: `official_materials/datasheet/DS_AT32F405_402_V2.03_CH.pdf` (2914773 bytes)
+  - https://www.arterychip.com/download/DS/DS_AT32F405_402_V2.03_CH.pdf
+- [datasheet] AT32F402 Series pin definition, electrical characteristics and packaging information V2.03 2025/09/05 :: `official_materials/datasheet/DS_AT32F405_402_V2.03_EN.pdf` (2569717 bytes)
+  - https://www.arterychip.com/download/DS/DS_AT32F405_402_V2.03_EN.pdf
+- [evaluation_board] AT32F405 evaluation board supporting Arduino standard interfaces V1.0 2023/08/25 :: `official_materials/evaluation_board/AT_START_F405_V1.0.zip` (10651698 bytes)
+  - https://www.arterychip.com/download/AT-START/AT_START_F405_V1.0.zip
+- [faq] How to improve ADC accuracy in case of overlarge internal resistance V2.0.0 2022/02/16 :: `official_materials/faq/FAQ0026_How_to_improve_ADC_accuracy_EN_V2.0.0.pdf` (572269 bytes)
+  - https://www.arterychip.com/download/FAQ/FAQ0026_How_to_improve_ADC_accuracy_EN_V2.0.0.pdf
+- [faq] How to improve ADC accuracy in case of overlarge internal resistance V2.0.0 2022/02/16 :: `official_materials/faq/FAQ0026_在ADC输入内阻不配情况下提高ADC准确度方法_V2.0.0.pdf` (585166 bytes)
+  - https://www.arterychip.com/download/FAQ/FAQ0026_在ADC输入内阻不配情况下提高ADC准确度方法_V2.0.0.pdf
+- [misc] AT32 QSPI LCD Demo V2.0.1 2025/03/27 :: `official_materials/misc/SC0144_AT32_QSPI_LCD_Demo_V2.0.0_ZH.pdf` (737501 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0144_AT32_QSPI_LCD_Demo_V2.0.0_ZH.pdf
+- [misc] AT32 QSPI LCD Demo V2.0.1 2025/03/27 :: `official_materials/misc/SC0144_AT32_QSPI_LCD_Demo_V2.0.1.zip` (15370744 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0144_AT32_QSPI_LCD_Demo_V2.0.1.zip
+- [misc] AT32 QSPI LCD Demo V2.0.1 2025/03/27 :: `official_materials/misc/SC0144_AT32_QSPI_LCD_Demo_V2.00_EN.pdf` (654872 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0144_AT32_QSPI_LCD_Demo_V2.00_EN.pdf
+- [misc] AT32F402_405 IEC 60730 CLASSB LIB V2.0.2 2025/08/26 :: `official_materials/misc/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_CH.pdf` (600149 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_CH.pdf
+- [misc] AT32F402_405 IEC 60730 CLASSB LIB V2.0.2 2025/08/26 :: `official_materials/misc/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_EN.pdf` (616423 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_EN.pdf
+- [misc] AT32F402_405 IEC 60730 CLASSB LIB V2.0.2 2025/08/26 :: `official_materials/misc/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.2.zip` (1868099 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.2.zip
+- [misc] USBHS Mouse Move 8K Report Rate V2.0.1 2023/12/18 :: `official_materials/misc/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_EN_V2.0.1.pdf` (563073 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_EN_V2.0.1.pdf
+- [misc] USBHS Mouse Move 8K Report Rate V2.0.1 2023/12/18 :: `official_materials/misc/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_V2.0.1.zip` (2034754 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_V2.0.1.zip
+- [misc] USBHS Mouse Move 8K Report Rate V2.0.1 2023/12/18 :: `official_materials/misc/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_ZH_V2.0.1.pdf` (808221 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_ZH_V2.0.1.pdf
+- [reference_manual] A complete description of peripherals and registers for AT32F402 V2.02 2025/06/02 :: `official_materials/reference_manual/RM_AT32F402_405_CH_V2.02.pdf` (19452994 bytes)
+  - https://www.arterychip.com/download/RM/RM_AT32F402_405_CH_V2.02.pdf
+- [reference_manual] A complete description of peripherals and registers for AT32F402 V2.02 2025/06/02 :: `official_materials/reference_manual/RM_AT32F402_405_EN_V2.02.pdf` (14854245 bytes)
+  - https://www.arterychip.com/download/RM/RM_AT32F402_405_EN_V2.02.pdf
+- [usb] AT32 MCU On TinyUSB V2.0.2 2025/06/30 :: `official_materials/usb/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_EN.pdf` (1684510 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_EN.pdf
+- [usb] AT32 MCU On TinyUSB V2.0.2 2025/06/30 :: `official_materials/usb/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_ZH.pdf` (1779924 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_ZH.pdf
+- [usb] AT32 MCU On TinyUSB V2.0.2 2025/06/30 :: `official_materials/usb/AN0254_TinyUSB_On_AT32_V2.0.2.zip` (280872802 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0254_TinyUSB_On_AT32_V2.0.2.zip
+- [usb] AT32 OTGHS Application Note V2.0.0 2023/06/25 :: `official_materials/usb/AN0185_AT32_MCU_OTGHS_Application_Note_EN_V2.0.0.pdf` (774921 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0185_AT32_MCU_OTGHS_Application_Note_EN_V2.0.0.pdf
+- [usb] AT32 OTGHS Application Note V2.0.0 2023/06/25 :: `official_materials/usb/AN0185_AT32_MCU_OTGHS_Application_Note_ZH_V2.0.0.pdf` (844086 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0185_AT32_MCU_OTGHS_Application_Note_ZH_V2.0.0.pdf
+- [usb] AT32 USB Multi Bridge V2.0.1 2024/08/20 :: `official_materials/usb/AN0212_AT32_USB_Multi_Bridge_V2.0.1.zip` (15796932 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0212_AT32_USB_Multi_Bridge_V2.0.1.zip
+- [usb] AT32 USB Multi Bridge V2.0.1 2024/08/20 :: `official_materials/usb/AN0212_AT32_USB_Multi_Bridge_V2.0.1_CH.pdf` (1190685 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0212_AT32_USB_Multi_Bridge_V2.0.1_CH.pdf
+- [usb] AT32 USB Multi Bridge V2.0.1 2024/08/20 :: `official_materials/usb/AN0212_AT32_USB_Multi_Bridge_V2.0.1_EN.pdf` (1317227 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0212_AT32_USB_Multi_Bridge_V2.0.1_EN.pdf
+- [usb] Higher power consumption when AT32F405 OTGHS PHY not in power-saving mode V2.0.0 2024/04/11 :: `official_materials/usb/FAQ0148_AT32F405_OTGHS_PHY_Higher_Power_Consumption_EN_V2.0.0.pdf` (756797 bytes)
+  - https://www.arterychip.com/download/FAQ/FAQ0148_AT32F405_OTGHS_PHY_Higher_Power_Consumption_EN_V2.0.0.pdf
+- [usb] Higher power consumption when AT32F405 OTGHS PHY not in power-saving mode V2.0.0 2024/04/11 :: `official_materials/usb/FAQ0148_AT32F405_OTGHS_PHY默认非省电状态导致功耗较高问题_V2.0.0.pdf` (394928 bytes)
+  - https://www.arterychip.com/download/FAQ/FAQ0148_AT32F405_OTGHS_PHY默认非省电状态导致功耗较高问题_V2.0.0.pdf
+- [usb] How to wake up Deepsleep mode in OTGHS mode? V2.0.0 2024/03/26 :: `official_materials/usb/FAQ0147_AT32F405 OTGHS唤醒deepsleep模式问题.pdf` (329174 bytes)
+  - https://www.arterychip.com/download/FAQ/FAQ0147_AT32F405%20OTGHS唤醒deepsleep模式问题.pdf
+- [usb] How to wake up Deepsleep mode in OTGHS mode? V2.0.0 2024/03/26 :: `official_materials/usb/FAQ0147_How_to_wake_up_Deepsleep_in_OTGHS_mode_EN_V2.00.pdf` (668563 bytes)
+  - https://www.arterychip.com/download/FAQ/FAQ0147_How_to_wake_up_Deepsleep_in_OTGHS_mode_EN_V2.00.pdf
+- [usb] TinyUSB-based RNDIS Host Example V2.0.0 2025/06/30 :: `official_materials/usb/AN0274_TinyUSB_RNDIS_host_example_V2.0.0.zip` (265179569 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0274_TinyUSB_RNDIS_host_example_V2.0.0.zip
+- [usb] TinyUSB-based RNDIS Host Example V2.0.0 2025/06/30 :: `official_materials/usb/AN0274_TinyUSB_RNDIS_host_example_V2.0.0_EN.pdf` (1845643 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0274_TinyUSB_RNDIS_host_example_V2.0.0_EN.pdf
+- [usb] TinyUSB-based RNDIS Host Example V2.0.0 2025/06/30 :: `official_materials/usb/AN0274_基于TinyUSB的RNDIS主机应用笔记_V2.0.0_ZH.pdf` (1860825 bytes)
+  - https://www.arterychip.com/download/APNOTE/AN0274_基于TinyUSB的RNDIS主机应用笔记_V2.0.0_ZH.pdf
+- [usb] USBHS Speed Test V2.0.0 2024/03/18 :: `official_materials/usb/SC0139_AT32F405_USBHS_Speed_Test_V2.0.0.zip` (6538505 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0139_AT32F405_USBHS_Speed_Test_V2.0.0.zip
+- [usb] USBHS Speed Test V2.0.0 2024/03/18 :: `official_materials/usb/SC0139_AT32F405_USBHS_Speed_Test_ZH_V2.0.0.pdf` (448273 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0139_AT32F405_USBHS_Speed_Test_ZH_V2.0.0.pdf
+- [usb] USBHS Speed Test V2.0.0 2024/03/18 :: `official_materials/usb/SC0139_USBHS_speed_test_EN_V2.00.pdf` (565173 bytes)
+  - https://www.arterychip.com/download/Example%20Code/SC0139_USBHS_speed_test_EN_V2.00.pdf

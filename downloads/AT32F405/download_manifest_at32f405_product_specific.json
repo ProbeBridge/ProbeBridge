@@ -1,0 +1,1470 @@
+[
+  {
+    "doc": "AT32 MCU CAN Quick Start Guide",
+    "version": "2.0.2",
+    "date": "2024/10/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "619",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0095_AT32_MCU_CAN_Application_Note_V2.0.2_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0095_AT32_MCU_CAN_Application_Note_V2.0.2_CH.pdf",
+    "category": "appnote",
+    "bytes": 1774587
+  },
+  {
+    "doc": "AT32 MCU CAN Quick Start Guide",
+    "version": "2.0.2",
+    "date": "2024/10/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "620",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0095_AT32_MCU_CAN_Application_Note_V2.0.2.zip",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0095_AT32_MCU_CAN_Application_Note_V2.0.2.zip",
+    "category": "appnote",
+    "bytes": 10895056
+  },
+  {
+    "doc": "AT32 MCU CAN Quick Start Guide",
+    "version": "2.0.2",
+    "date": "2024/10/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "621",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0095_AT32_MCU_CAN_Application_Note_V2.0.2_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0095_AT32_MCU_CAN_Application_Note_V2.0.2_EN.pdf",
+    "category": "appnote",
+    "bytes": 1383172
+  },
+  {
+    "doc": "AT32F402/405 GPIO Application Note",
+    "version": "2.0.0",
+    "date": "2023/08/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1642",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0181_AT32F402_405_GPIO_Application_Note_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0181_AT32F402_405_GPIO_Application_Note_ZH_V2.0.0.pdf",
+    "category": "appnote",
+    "bytes": 1298637
+  },
+  {
+    "doc": "AT32F402/405 GPIO Application Note",
+    "version": "2.0.0",
+    "date": "2023/08/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1825",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0181_AT32F402_405_GPIO_Application_Note_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0181_AT32F402_405_GPIO_Application_Note_V2.0.0_EN.pdf",
+    "category": "appnote",
+    "bytes": 1036442
+  },
+  {
+    "doc": "Debugging with IAR V9.3 and above",
+    "version": "2.0.0",
+    "date": "2023/08/18",
+    "apps": [
+      "FAQ"
+    ],
+    "attachment_id": "1648",
+    "url": "https://www.arterychip.com/download/FAQ/FAQ0142_IAR9.3以上版本调试注意事项_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/faq/FAQ0142_IAR9.3以上版本调试注意事项_V2.0.0.pdf",
+    "category": "faq",
+    "bytes": 644019
+  },
+  {
+    "doc": "Debugging with IAR V9.3 and above",
+    "version": "2.0.0",
+    "date": "2023/08/18",
+    "apps": [
+      "FAQ"
+    ],
+    "attachment_id": "1676",
+    "url": "https://www.arterychip.com/download/FAQ/FAQ0142_Debugging_with_IAR_V9.3_above_EN_V2.00.pdf",
+    "dest": "downloads/AT32F405/official_materials/faq/FAQ0142_Debugging_with_IAR_V9.3_above_EN_V2.00.pdf",
+    "category": "faq",
+    "error": "HTTP Error 404: Not Found",
+    "bytes": 0
+  },
+  {
+    "doc": "AT32F402/405 I2C Application Note",
+    "version": "2.0.0",
+    "date": "2023/08/17",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1669",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0178_AT32F402_405_I2C_Application_Note_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0178_AT32F402_405_I2C_Application_Note_ZH_V2.0.0.pdf",
+    "category": "appnote",
+    "bytes": 1802990
+  },
+  {
+    "doc": "AT32F402/405 I2C Application Note",
+    "version": "2.0.0",
+    "date": "2023/08/17",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1670",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0.zip",
+    "category": "appnote",
+    "bytes": 11355671
+  },
+  {
+    "doc": "AT32F402/405 I2C Application Note",
+    "version": "2.0.0",
+    "date": "2023/08/17",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1818",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0178_AT32F402_405_I2C_Application_Note_V2.0.0_EN.pdf",
+    "category": "appnote",
+    "bytes": 1687919
+  },
+  {
+    "doc": "USBHS Mouse Move 8K Report Rate",
+    "version": "2.0.1",
+    "date": "2023/12/18",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1666",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_ZH_V2.0.1.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_ZH_V2.0.1.pdf",
+    "category": "usb",
+    "bytes": 808221
+  },
+  {
+    "doc": "USBHS Mouse Move 8K Report Rate",
+    "version": "2.0.1",
+    "date": "2023/12/18",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1667",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_V2.0.1.zip",
+    "dest": "downloads/AT32F405/official_materials/usb/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_V2.0.1.zip",
+    "category": "usb",
+    "bytes": 2034754
+  },
+  {
+    "doc": "USBHS Mouse Move 8K Report Rate",
+    "version": "2.0.1",
+    "date": "2023/12/18",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1810",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_EN_V2.0.1.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/SC0122_AT32F405_USBHS_Mouse_Move_8K_Report_Rate_EN_V2.0.1.pdf",
+    "category": "usb",
+    "bytes": 563073
+  },
+  {
+    "doc": "AT32F402/405 CRM Quick Start Guide",
+    "version": "2.0.0",
+    "date": "2023/08/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1668",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0177_AT32F402_405_CRM_Start_Guide_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0177_AT32F402_405_CRM_Start_Guide_ZH_V2.0.0.pdf",
+    "category": "appnote",
+    "bytes": 915504
+  },
+  {
+    "doc": "AT32F402/405 CRM Quick Start Guide",
+    "version": "2.0.0",
+    "date": "2023/08/18",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1817",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0177_AT32F402_405_CRM_Start_Guide_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0177_AT32F402_405_CRM_Start_Guide_V2.0.0_EN.pdf",
+    "category": "appnote",
+    "bytes": 1193354
+  },
+  {
+    "doc": "AT32F402/405 DMA User Guide",
+    "version": "2.0.0",
+    "date": "2023/06/19",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1671",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0179_AT32F402_405_DMA_Application_Note_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0179_AT32F402_405_DMA_Application_Note_ZH_V2.0.0.pdf",
+    "category": "appnote",
+    "bytes": 950303
+  },
+  {
+    "doc": "AT32F402/405 DMA User Guide",
+    "version": "2.0.0",
+    "date": "2023/06/19",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1819",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0179_AT32F402_405_DMA_Application_Note_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0179_AT32F402_405_DMA_Application_Note_V2.0.0_EN.pdf",
+    "category": "appnote",
+    "bytes": 869426
+  },
+  {
+    "doc": "AT32F402/405 ADC User Guide",
+    "version": "2.0.1",
+    "date": "2024/08/07",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1672",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0180_AT32F402_405_ADC_Application_Note_ZH_V2.0.1.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0180_AT32F402_405_ADC_Application_Note_ZH_V2.0.1.pdf",
+    "category": "appnote",
+    "bytes": 1582497
+  },
+  {
+    "doc": "AT32F402/405 ADC User Guide",
+    "version": "2.0.1",
+    "date": "2024/08/07",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1820",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0180_AT32F402_405_ADC_Application_Note_V2.0.1_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0180_AT32F402_405_ADC_Application_Note_V2.0.1_EN.pdf",
+    "category": "appnote",
+    "bytes": 1472052
+  },
+  {
+    "doc": "AT32F402/405 Security Library (SLIB) Application Note",
+    "version": "2.0.1",
+    "date": "2024/10/30",
+    "apps": [
+      "Product",
+      "APNOTE"
+    ],
+    "attachment_id": "1674",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_CH.pdf",
+    "category": "appnote",
+    "bytes": 2389994
+  },
+  {
+    "doc": "AT32F402/405 Security Library (SLIB) Application Note",
+    "version": "2.0.1",
+    "date": "2024/10/30",
+    "apps": [
+      "Product",
+      "APNOTE"
+    ],
+    "attachment_id": "1822",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0183_AT32F402_405_Security_Library_Application_Note_V2.0.1_EN.pdf",
+    "category": "appnote",
+    "bytes": 2173646
+  },
+  {
+    "doc": "AT32 OTGHS Application Note",
+    "version": "2.0.0",
+    "date": "2023/06/25",
+    "apps": [
+      "USB",
+      "APNOTE"
+    ],
+    "attachment_id": "1684",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0185_AT32_MCU_OTGHS_Application_Note_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0185_AT32_MCU_OTGHS_Application_Note_ZH_V2.0.0.pdf",
+    "category": "usb",
+    "bytes": 844086
+  },
+  {
+    "doc": "AT32 OTGHS Application Note",
+    "version": "2.0.0",
+    "date": "2023/06/25",
+    "apps": [
+      "USB",
+      "APNOTE"
+    ],
+    "attachment_id": "1824",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0185_AT32_MCU_OTGHS_Application_Note_EN_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0185_AT32_MCU_OTGHS_Application_Note_EN_V2.0.0.pdf",
+    "category": "usb",
+    "bytes": 774921
+  },
+  {
+    "doc": "AT32F402/405 I2S/I2SF Application Note",
+    "version": "2.0.0",
+    "date": "2023/06/30",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1685",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0187_AT32F402_405_I2S_I2SF_Application_Note_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0187_AT32F402_405_I2S_I2SF_Application_Note_ZH_V2.0.0.pdf",
+    "category": "appnote",
+    "bytes": 1627771
+  },
+  {
+    "doc": "AT32F402/405 I2S/I2SF Application Note",
+    "version": "2.0.0",
+    "date": "2023/06/30",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1827",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0187_AT32F402_405_I2S_I2SF_Application_Note_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0187_AT32F402_405_I2S_I2SF_Application_Note_V2.0.0_EN.pdf",
+    "category": "appnote",
+    "bytes": 1420985
+  },
+  {
+    "doc": "AT32 I2C communicates with MPU6050",
+    "version": "2.0.0",
+    "date": "2023/10/27",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1689",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0123_AT32_I2C_Communication_With_MPU6050_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0123_AT32_I2C_Communication_With_MPU6050_ZH_V2.0.0.pdf",
+    "category": "misc",
+    "bytes": 628982
+  },
+  {
+    "doc": "AT32 I2C communicates with MPU6050",
+    "version": "2.0.0",
+    "date": "2023/10/27",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1690",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0123_AT32_I2C_Communication_With_MPU6050_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0123_AT32_I2C_Communication_With_MPU6050_V2.0.0.zip",
+    "category": "misc",
+    "bytes": 7135705
+  },
+  {
+    "doc": "AT32 I2C communicates with MPU6050",
+    "version": "2.0.0",
+    "date": "2023/10/27",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1811",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0123_AT32_I2C_Communication_With_MPU6050_EN_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0123_AT32_I2C_Communication_With_MPU6050_EN_V2.0.0.pdf",
+    "category": "misc",
+    "bytes": 577419
+  },
+  {
+    "doc": "AT32F402/405 PWC User Guide",
+    "version": "2.0.1",
+    "date": "2024/01/17",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1815",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0182_AT32F402_405_PWC_Application_Note_ZH_V2.0.1.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0182_AT32F402_405_PWC_Application_Note_ZH_V2.0.1.pdf",
+    "category": "appnote",
+    "bytes": 1542989
+  },
+  {
+    "doc": "AT32F402/405 PWC User Guide",
+    "version": "2.0.1",
+    "date": "2024/01/17",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "1821",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0182_AT32F402_405_PWC_Application_Note_V2.0.1_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0182_AT32F402_405_PWC_Application_Note_V2.0.1_EN.pdf",
+    "category": "appnote",
+    "bytes": 1380137
+  },
+  {
+    "doc": "Getting Started with AT32F402 &A T32F405",
+    "version": "2.0.3",
+    "date": "2025/01/13",
+    "apps": [
+      "APNOTE",
+      "Product"
+    ],
+    "attachment_id": "1816",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0184_AT32F402_405_Get_started_guide_V2.0.3_ZH.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0184_AT32F402_405_Get_started_guide_V2.0.3_ZH.pdf",
+    "category": "appnote",
+    "bytes": 2439853
+  },
+  {
+    "doc": "Getting Started with AT32F402 &A T32F405",
+    "version": "2.0.3",
+    "date": "2025/01/13",
+    "apps": [
+      "APNOTE",
+      "Product"
+    ],
+    "attachment_id": "1823",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0184_AT32F402_405_Get_started_guide_V2.0.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0184_AT32F402_405_Get_started_guide_V2.0.3_EN.pdf",
+    "category": "appnote",
+    "bytes": 2351757
+  },
+  {
+    "doc": "USBHS Speed Test",
+    "version": "2.0.0",
+    "date": "2024/03/18",
+    "apps": [
+      "Example Code",
+      "USB"
+    ],
+    "attachment_id": "1873",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0139_AT32F405_USBHS_Speed_Test_ZH_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/SC0139_AT32F405_USBHS_Speed_Test_ZH_V2.0.0.pdf",
+    "category": "usb",
+    "bytes": 448273
+  },
+  {
+    "doc": "USBHS Speed Test",
+    "version": "2.0.0",
+    "date": "2024/03/18",
+    "apps": [
+      "Example Code",
+      "USB"
+    ],
+    "attachment_id": "1874",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0139_AT32F405_USBHS_Speed_Test_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/usb/SC0139_AT32F405_USBHS_Speed_Test_V2.0.0.zip",
+    "category": "usb",
+    "bytes": 6538505
+  },
+  {
+    "doc": "USBHS Speed Test",
+    "version": "2.0.0",
+    "date": "2024/03/18",
+    "apps": [
+      "Example Code",
+      "USB"
+    ],
+    "attachment_id": "1882",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0139_USBHS_speed_test_EN_V2.00.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/SC0139_USBHS_speed_test_EN_V2.00.pdf",
+    "category": "usb",
+    "bytes": 565173
+  },
+  {
+    "doc": "How to wake up Deepsleep mode in OTGHS mode?",
+    "version": "2.0.0",
+    "date": "2024/03/26",
+    "apps": [
+      "FAQ",
+      "USB"
+    ],
+    "attachment_id": "1889",
+    "url": "https://www.arterychip.com/download/FAQ/FAQ0147_AT32F405%20OTGHS唤醒deepsleep模式问题.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/FAQ0147_AT32F405 OTGHS唤醒deepsleep模式问题.pdf",
+    "category": "usb",
+    "bytes": 329174
+  },
+  {
+    "doc": "How to wake up Deepsleep mode in OTGHS mode?",
+    "version": "2.0.0",
+    "date": "2024/03/26",
+    "apps": [
+      "FAQ",
+      "USB"
+    ],
+    "attachment_id": "1890",
+    "url": "https://www.arterychip.com/download/FAQ/FAQ0147_How_to_wake_up_Deepsleep_in_OTGHS_mode_EN_V2.00.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/FAQ0147_How_to_wake_up_Deepsleep_in_OTGHS_mode_EN_V2.00.pdf",
+    "category": "usb",
+    "bytes": 668563
+  },
+  {
+    "doc": "AT32F402_405 IEC 60730 CLASSB LIB",
+    "version": "2.0.2",
+    "date": "2025/08/26",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "2371",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_CH.pdf",
+    "category": "misc",
+    "bytes": 600149
+  },
+  {
+    "doc": "AT32F402_405 IEC 60730 CLASSB LIB",
+    "version": "2.0.2",
+    "date": "2025/08/26",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1921",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.2.zip",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.2.zip",
+    "category": "misc",
+    "bytes": 1868099
+  },
+  {
+    "doc": "AT32F402_405 IEC 60730 CLASSB LIB",
+    "version": "2.0.2",
+    "date": "2025/08/26",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "1922",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0136_AT32F402_405_IEC_60730_CLASSB_LIB_V2.0.0_EN.pdf",
+    "category": "misc",
+    "bytes": 616423
+  },
+  {
+    "doc": "AT32F405 Series pin definition, electrical characteristics and packaging information",
+    "version": "2.03",
+    "date": "2025/09/05",
+    "apps": [
+      "Product",
+      "DS"
+    ],
+    "attachment_id": "1962",
+    "url": "https://www.arterychip.com/download/DS/DS_AT32F405_402_V2.03_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/datasheet/DS_AT32F405_402_V2.03_CH.pdf",
+    "category": "datasheet",
+    "bytes": 2914773
+  },
+  {
+    "doc": "AT32F405 Series pin definition, electrical characteristics and packaging information",
+    "version": "2.03",
+    "date": "2025/09/05",
+    "apps": [
+      "Product",
+      "DS"
+    ],
+    "attachment_id": "1963",
+    "url": "https://www.arterychip.com/download/DS/DS_AT32F405_402_V2.03_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/datasheet/DS_AT32F405_402_V2.03_EN.pdf",
+    "category": "datasheet",
+    "bytes": 2569717
+  },
+  {
+    "doc": "A complete description of peripherals and registers for AT32F405",
+    "version": "2.02",
+    "date": "2025/06/02",
+    "apps": [
+      "RM",
+      "Product"
+    ],
+    "attachment_id": "1992",
+    "url": "https://www.arterychip.com/download/RM/RM_AT32F402_405_CH_V2.02.pdf",
+    "dest": "downloads/AT32F405/official_materials/reference_manual/RM_AT32F402_405_CH_V2.02.pdf",
+    "category": "reference_manual",
+    "bytes": 19452994
+  },
+  {
+    "doc": "A complete description of peripherals and registers for AT32F405",
+    "version": "2.02",
+    "date": "2025/06/02",
+    "apps": [
+      "RM",
+      "Product"
+    ],
+    "attachment_id": "1993",
+    "url": "https://www.arterychip.com/download/RM/RM_AT32F402_405_EN_V2.02.pdf",
+    "dest": "downloads/AT32F405/official_materials/reference_manual/RM_AT32F402_405_EN_V2.02.pdf",
+    "category": "reference_manual",
+    "bytes": 14854245
+  },
+  {
+    "doc": "AT32 BLDC Hall Quick Start Guide",
+    "version": "2.1.2",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2021",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0213_AT32_BLDC_Hall_Quick_Start_Guide_V2.1.2_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0213_AT32_BLDC_Hall_Quick_Start_Guide_V2.1.2_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 4183174
+  },
+  {
+    "doc": "AT32 BLDC Hall Quick Start Guide",
+    "version": "2.1.2",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2285",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0213_AT32_BLDC_Hall_Quick_Start_Guide_V2.1.2_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0213_AT32_BLDC_Hall_Quick_Start_Guide_V2.1.2_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 4235361
+  },
+  {
+    "doc": "AT32 BLDC Sensorless Quick Start Guide",
+    "version": "2.1.2",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2035",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0214_AT32_BLDC_Sensorless_Quick_Start_Guide_V2.1.2_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0214_AT32_BLDC_Sensorless_Quick_Start_Guide_V2.1.2_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 4604000
+  },
+  {
+    "doc": "AT32 BLDC Sensorless Quick Start Guide",
+    "version": "2.1.2",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2286",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0214_AT32_BLDC_Sensorless_Quick_Start_Guide_V2.1.2_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0214_AT32_BLDC_Sensorless_Quick_Start_Guide_V2.1.2_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 4553321
+  },
+  {
+    "doc": "AT32 PMSM FOC Incremental Encoder Quick Start Guide",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "MotorControl",
+      "APNOTE",
+      "Quick Start Guide"
+    ],
+    "attachment_id": "2036",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0217_AT32_PMSM_FOC_Incremental_Encoder_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0217_AT32_PMSM_FOC_Incremental_Encoder_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 4420852
+  },
+  {
+    "doc": "AT32 PMSM FOC Incremental Encoder Quick Start Guide",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "MotorControl",
+      "APNOTE",
+      "Quick Start Guide"
+    ],
+    "attachment_id": "2634",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0217_AT32_PMSM_FOC_Incremental_Encoder_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0217_AT32_PMSM_FOC_Incremental_Encoder_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 4214037
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Quick Start Guide",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2037",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0218_AT32_PMSM_FOC_Hall_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0218_AT32_PMSM_FOC_Hall_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 3949199
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Quick Start Guide",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2635",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0218_AT32_PMSM_FOC_Hall_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0218_AT32_PMSM_FOC_Hall_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 3461790
+  },
+  {
+    "doc": "AT32 PMSM FOC Sensorless Quick Start Guide",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2039",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0220_AT32_PMSM_FOC_Sensorless_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0220_AT32_PMSM_FOC_Sensorless_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 4378461
+  },
+  {
+    "doc": "AT32 PMSM FOC Sensorless Quick Start Guide",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "Quick Start Guide",
+      "APNOTE",
+      "MotorControl"
+    ],
+    "attachment_id": "2637",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0220_AT32_PMSM_FOC_Sensorless_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0220_AT32_PMSM_FOC_Sensorless_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 3569389
+  },
+  {
+    "doc": "AT32F405 evaluation board supporting Arduino standard interfaces",
+    "version": "1.0",
+    "date": "2023/08/25",
+    "apps": [
+      "Hardware Development Tool",
+      "Evaluation Board",
+      "Product"
+    ],
+    "attachment_id": "2067",
+    "url": "https://www.arterychip.com/download/AT-START/AT_START_F405_V1.0.zip",
+    "dest": "downloads/AT32F405/official_materials/evaluation_board/AT_START_F405_V1.0.zip",
+    "category": "evaluation_board",
+    "bytes": 10651698
+  },
+  {
+    "doc": "AT32F405 series component library (including schematic and PCB package library)",
+    "version": "1.1",
+    "date": "2025/10/31",
+    "apps": [
+      "Product",
+      "Component Library"
+    ],
+    "attachment_id": "2178",
+    "url": "https://www.arterychip.com/download/JLCEDA/AT32F405_SCH_PCB_Lib_V1.1.zip",
+    "dest": "downloads/AT32F405/official_materials/component_library/AT32F405_SCH_PCB_Lib_V1.1.zip",
+    "category": "component_library",
+    "bytes": 80457
+  },
+  {
+    "doc": "AT32F405 firmware library BSP user guide",
+    "version": "2.1.4",
+    "date": "2025/11/24",
+    "apps": [
+      "BSP",
+      "Product"
+    ],
+    "attachment_id": "2196",
+    "url": "https://www.arterychip.com/download/BSP/AT32F402_405_Firmware_Library_V2.1.5.zip",
+    "dest": "downloads/AT32F405/official_materials/bsp/AT32F402_405_Firmware_Library_V2.1.5.zip",
+    "category": "bsp",
+    "bytes": 45102740
+  },
+  {
+    "doc": "AT32F405 firmware library BSP user guide",
+    "version": "2.1.4",
+    "date": "2025/11/24",
+    "apps": [
+      "BSP",
+      "Product"
+    ],
+    "attachment_id": "2197",
+    "url": "https://www.arterychip.com/download/BSP/AT32F402_405_Firmware_Library_V2.1.4.zip",
+    "dest": "downloads/AT32F405/official_materials/bsp/AT32F402_405_Firmware_Library_V2.1.4.zip",
+    "category": "bsp",
+    "bytes": 50742241
+  },
+  {
+    "doc": "AT32F402/F405 device limitations",
+    "version": "2.0.5",
+    "date": "2025/10/21",
+    "apps": [
+      "Product",
+      "APNOTE"
+    ],
+    "attachment_id": "2220",
+    "url": "https://www.arterychip.com/download/Errata/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_CH.pdf",
+    "category": "appnote",
+    "bytes": 836396
+  },
+  {
+    "doc": "AT32F402/F405 device limitations",
+    "version": "2.0.5",
+    "date": "2025/10/21",
+    "apps": [
+      "Product",
+      "APNOTE"
+    ],
+    "attachment_id": "2221",
+    "url": "https://www.arterychip.com/download/Errata/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/ES0011_AT32F402_405_Errata_Sheet_V2.0.5_EN.pdf",
+    "category": "appnote",
+    "bytes": 778766
+  },
+  {
+    "doc": "AT32 USB Multi Bridge",
+    "version": "2.0.1",
+    "date": "2024/08/20",
+    "apps": [
+      "APNOTE",
+      "USB"
+    ],
+    "attachment_id": "2297",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0212_AT32_USB_Multi_Bridge_V2.0.1_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0212_AT32_USB_Multi_Bridge_V2.0.1_CH.pdf",
+    "category": "usb",
+    "bytes": 1190685
+  },
+  {
+    "doc": "AT32 USB Multi Bridge",
+    "version": "2.0.1",
+    "date": "2024/08/20",
+    "apps": [
+      "APNOTE",
+      "USB"
+    ],
+    "attachment_id": "2298",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0212_AT32_USB_Multi_Bridge_V2.0.1.zip",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0212_AT32_USB_Multi_Bridge_V2.0.1.zip",
+    "category": "usb",
+    "bytes": 15796932
+  },
+  {
+    "doc": "AT32 USB Multi Bridge",
+    "version": "2.0.1",
+    "date": "2024/08/20",
+    "apps": [
+      "APNOTE",
+      "USB"
+    ],
+    "attachment_id": "2380",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0212_AT32_USB_Multi_Bridge_V2.0.1_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0212_AT32_USB_Multi_Bridge_V2.0.1_EN.pdf",
+    "category": "usb",
+    "bytes": 1317227
+  },
+  {
+    "doc": "AT32 QSPI LCD Demo",
+    "version": "2.0.1",
+    "date": "2025/03/27",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "2303",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0144_AT32_QSPI_LCD_Demo_V2.0.0_ZH.pdf",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0144_AT32_QSPI_LCD_Demo_V2.0.0_ZH.pdf",
+    "category": "misc",
+    "bytes": 737501
+  },
+  {
+    "doc": "AT32 QSPI LCD Demo",
+    "version": "2.0.1",
+    "date": "2025/03/27",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "2304",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0144_AT32_QSPI_LCD_Demo_V2.0.1.zip",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0144_AT32_QSPI_LCD_Demo_V2.0.1.zip",
+    "category": "misc",
+    "bytes": 15370744
+  },
+  {
+    "doc": "AT32 QSPI LCD Demo",
+    "version": "2.0.1",
+    "date": "2025/03/27",
+    "apps": [
+      "Example Code"
+    ],
+    "attachment_id": "2377",
+    "url": "https://www.arterychip.com/download/Example%20Code/SC0144_AT32_QSPI_LCD_Demo_V2.00_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/misc/SC0144_AT32_QSPI_LCD_Demo_V2.00_EN.pdf",
+    "category": "misc",
+    "bytes": 654872
+  },
+  {
+    "doc": "Higher power consumption when AT32F405 OTGHS PHY not in power-saving mode",
+    "version": "2.0.0",
+    "date": "2024/04/11",
+    "apps": [
+      "FAQ",
+      "USB"
+    ],
+    "attachment_id": "2310",
+    "url": "https://www.arterychip.com/download/FAQ/FAQ0148_AT32F405_OTGHS_PHY默认非省电状态导致功耗较高问题_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/FAQ0148_AT32F405_OTGHS_PHY默认非省电状态导致功耗较高问题_V2.0.0.pdf",
+    "category": "usb",
+    "bytes": 394928
+  },
+  {
+    "doc": "Higher power consumption when AT32F405 OTGHS PHY not in power-saving mode",
+    "version": "2.0.0",
+    "date": "2024/04/11",
+    "apps": [
+      "FAQ",
+      "USB"
+    ],
+    "attachment_id": "2324",
+    "url": "https://www.arterychip.com/download/FAQ/FAQ0148_AT32F405_OTGHS_PHY_Higher_Power_Consumption_EN_V2.0.0.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/FAQ0148_AT32F405_OTGHS_PHY_Higher_Power_Consumption_EN_V2.0.0.pdf",
+    "category": "usb",
+    "bytes": 756797
+  },
+  {
+    "doc": "AT32-QSPI-LCD-EV",
+    "version": "1.0",
+    "date": "2024/08/20",
+    "apps": [
+      "Hardware Development Tool"
+    ],
+    "attachment_id": "2352",
+    "url": "https://www.arterychip.com/download/AT-START/AT32_QSPI_LCD_EV_V1.0.zip",
+    "dest": "downloads/AT32F405/official_materials/evaluation_board/AT32_QSPI_LCD_EV_V1.0.zip",
+    "category": "evaluation_board",
+    "bytes": 16685505
+  },
+  {
+    "doc": "AT32 MCU On TinyUSB",
+    "version": "2.0.2",
+    "date": "2025/06/30",
+    "apps": [
+      "APNOTE",
+      "USB"
+    ],
+    "attachment_id": "2605",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_ZH.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_ZH.pdf",
+    "category": "usb",
+    "bytes": 1779924
+  },
+  {
+    "doc": "AT32 MCU On TinyUSB",
+    "version": "2.0.2",
+    "date": "2025/06/30",
+    "apps": [
+      "APNOTE",
+      "USB"
+    ],
+    "attachment_id": "2606",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0254_TinyUSB_On_AT32_V2.0.2.zip",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0254_TinyUSB_On_AT32_V2.0.2.zip",
+    "category": "usb",
+    "bytes": 280872802
+  },
+  {
+    "doc": "AT32 MCU On TinyUSB",
+    "version": "2.0.2",
+    "date": "2025/06/30",
+    "apps": [
+      "APNOTE",
+      "USB"
+    ],
+    "attachment_id": "3130",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0254_TinyUSB_On_AT32_Application_Note_V2.0.2_EN.pdf",
+    "category": "usb",
+    "bytes": 1684510
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Demo (E-Bike-Scooter)",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE",
+      "MotorControl",
+      "Quick Start Guide"
+    ],
+    "attachment_id": "2038",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0219_AT32_PMSM_FOC_Hall(E-Bike-Scooter)_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0219_AT32_PMSM_FOC_Hall(E-Bike-Scooter)_Quick_Start_Guide_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 4802512
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Demo (E-Bike-Scooter)",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE",
+      "MotorControl",
+      "Quick Start Guide"
+    ],
+    "attachment_id": "2636",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0219_AT32_PMSM_FOC_Hall(E-Bike-Scooter)_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0219_AT32_PMSM_FOC_Hall(E-Bike-Scooter)_Quick_Start_Guide_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 4238114
+  },
+  {
+    "doc": "iPerf on AT32 MCU through DM9051",
+    "version": "2.0.1",
+    "date": "2026/01/23",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "2648",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0256_iPerf_on_AT32_MCU_through_DM9051_V2.0.1_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0256_iPerf_on_AT32_MCU_through_DM9051_V2.0.1_CH.pdf",
+    "category": "appnote",
+    "bytes": 1234636
+  },
+  {
+    "doc": "iPerf on AT32 MCU through DM9051",
+    "version": "2.0.1",
+    "date": "2026/01/23",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "2649",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0256_iPerf_on_AT32_MCU_through_DM9051_V2.0.1.zip",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0256_iPerf_on_AT32_MCU_through_DM9051_V2.0.1.zip",
+    "category": "appnote",
+    "bytes": 10037240
+  },
+  {
+    "doc": "iPerf on AT32 MCU through DM9051",
+    "version": "2.0.1",
+    "date": "2026/01/23",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3197",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0256_iPerf_on_AT32_MCU_through_DM9051_V2.0.1_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/AN0256_iPerf_on_AT32_MCU_through_DM9051_V2.0.1_EN.pdf",
+    "category": "appnote",
+    "bytes": 1223300
+  },
+  {
+    "doc": "AT32F405 Motor Control Library",
+    "version": "2.1.5",
+    "date": "2025/10/09",
+    "apps": [
+      "MotorControl",
+      "Evaluation Board"
+    ],
+    "attachment_id": "2983",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/BSP/AN0064_AT32_Motor_Control_Library_User_Guide_V2.1.5_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/evaluation_board/AN0064_AT32_Motor_Control_Library_User_Guide_V2.1.5_CH.pdf",
+    "category": "evaluation_board",
+    "bytes": 2352070
+  },
+  {
+    "doc": "AT32F405 Motor Control Library",
+    "version": "2.1.5",
+    "date": "2025/10/09",
+    "apps": [
+      "MotorControl",
+      "Evaluation Board"
+    ],
+    "attachment_id": "2984",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/BSP/AT32F402_405_MC_Library_Project_V2.1.5.zip",
+    "dest": "downloads/AT32F405/official_materials/evaluation_board/AT32F402_405_MC_Library_Project_V2.1.5.zip",
+    "category": "evaluation_board",
+    "bytes": 120088980
+  },
+  {
+    "doc": "AT32F405 Motor Control Library",
+    "version": "2.1.5",
+    "date": "2025/10/09",
+    "apps": [
+      "MotorControl",
+      "Evaluation Board"
+    ],
+    "attachment_id": "2985",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/BSP/AN0064_AT32_Motor_Control_Library_User_Guide_V2.1.5_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/evaluation_board/AN0064_AT32_Motor_Control_Library_User_Guide_V2.1.5_EN.pdf",
+    "category": "evaluation_board",
+    "bytes": 2316583
+  },
+  {
+    "doc": "AT32 PMSM FOC Magnetic Encoder Quick Start Guide",
+    "version": "2.0.0",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE",
+      "MotorControl",
+      "Quick Start Guide"
+    ],
+    "attachment_id": "3007",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0196_AT32_PMSM_FOC_Magnetic_Encoder_Quick_Start_Guide_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0196_AT32_PMSM_FOC_Magnetic_Encoder_Quick_Start_Guide_V2.0.0_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 4567269
+  },
+  {
+    "doc": "AT32 PMSM FOC Magnetic Encoder Quick Start Guide",
+    "version": "2.0.0",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE",
+      "MotorControl",
+      "Quick Start Guide"
+    ],
+    "attachment_id": "3008",
+    "url": "https://www.arterychip.com/download/Applications/MotorControl/AN0196_AT32_PMSM_FOC_Magnetic_Encoder_Quick_Start_Guide_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0196_AT32_PMSM_FOC_Magnetic_Encoder_Quick_Start_Guide_V2.0.0_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 4326929
+  },
+  {
+    "doc": "AT32 PMSM FOC Incremental Encoder Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3096",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0166_AT32_PMSM_FOC_Incremental_Encoder_Demo_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0166_AT32_PMSM_FOC_Incremental_Encoder_Demo_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 2615177
+  },
+  {
+    "doc": "AT32 PMSM FOC Incremental Encoder Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3097",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0166_AT32_PMSM_FOC_Incremental_Encoder_Demo_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0166_AT32_PMSM_FOC_Incremental_Encoder_Demo_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 2308977
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3098",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0167_AT32_PMSM_FOC_Hall_Demo_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0167_AT32_PMSM_FOC_Hall_Demo_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 2845440
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3099",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0167_AT32_PMSM_FOC_Hall_Demo_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0167_AT32_PMSM_FOC_Hall_Demo_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 2531881
+  },
+  {
+    "doc": "AT32 PMSM FOC Sensorless Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3100",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0168_AT32_PMSM_FOC_Sensorless_Demo_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0168_AT32_PMSM_FOC_Sensorless_Demo_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 2784083
+  },
+  {
+    "doc": "AT32 PMSM FOC Sensorless Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3101",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0168_AT32_PMSM_FOC_Sensorless_Demo_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0168_AT32_PMSM_FOC_Sensorless_Demo_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 2601854
+  },
+  {
+    "doc": "AT32 BLDC Sensorless ADC 1-Shunt Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3104",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0170_AT32_BLDC_Sensorless_1-shunt_Demo_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0170_AT32_BLDC_Sensorless_1-shunt_Demo_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 2715695
+  },
+  {
+    "doc": "AT32 BLDC Sensorless ADC 1-Shunt Demo",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3105",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0170_AT32_BLDC_Sensorless_1-shunt_Demo_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0170_AT32_BLDC_Sensorless_1-shunt_Demo_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 2315394
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Demo(E-Bike-Scooter)",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3106",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0194_AT32_PMSM_FOC_Hall_Demo(E-Bike-Scooter)_V2.1.3_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0194_AT32_PMSM_FOC_Hall_Demo(E-Bike-Scooter)_V2.1.3_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 3074600
+  },
+  {
+    "doc": "AT32 PMSM FOC Hall Demo(E-Bike-Scooter)",
+    "version": "2.1.3",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3107",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0194_AT32_PMSM_FOC_Hall_Demo(E-Bike-Scooter)_V2.1.3_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0194_AT32_PMSM_FOC_Hall_Demo(E-Bike-Scooter)_V2.1.3_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 2363606
+  },
+  {
+    "doc": "AT32 PMSM FOC Magnetic Encoder Demo",
+    "version": "2.0.0",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3108",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0195_AT32_PMSM_FOC_Magnetic_Encoder_Demo_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0195_AT32_PMSM_FOC_Magnetic_Encoder_Demo_V2.0.0_CH.pdf",
+    "category": "motorcontrol",
+    "bytes": 2594924
+  },
+  {
+    "doc": "AT32 PMSM FOC Magnetic Encoder Demo",
+    "version": "2.0.0",
+    "date": "2025/10/09",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3109",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0195_AT32_PMSM_FOC_Magnetic_Encoder_Demo_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/motorcontrol/AN0195_AT32_PMSM_FOC_Magnetic_Encoder_Demo_V2.0.0_EN.pdf",
+    "category": "motorcontrol",
+    "bytes": 2379635
+  },
+  {
+    "doc": "AT32F435 CAN Message Transmission and Reception Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3159",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0058_AT32F435_CAN基础报文收发配置_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0058_AT32F435_CAN基础报文收发配置_V2.0.0_CH.pdf",
+    "category": "workbench_manual",
+    "bytes": 1837615
+  },
+  {
+    "doc": "AT32F435 CAN Message Transmission and Reception Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3160",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0058_AT32F435_CAN_Message_Transmission_and_Reception_Configuration_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0058_AT32F435_CAN_Message_Transmission_and_Reception_Configuration_V2.0.0.zip",
+    "category": "workbench_manual",
+    "bytes": 3426691
+  },
+  {
+    "doc": "AT32F435 CAN Message Transmission and Reception Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3222",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0058_AT32F435_CAN_Message_Transmission_and_Reception_Configuration_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0058_AT32F435_CAN_Message_Transmission_and_Reception_Configuration_V2.0.0_EN.pdf",
+    "category": "workbench_manual",
+    "bytes": 1316147
+  },
+  {
+    "doc": "AT32F435 CAN Acceptance Filter Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3161",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0059_AT32F435_CAN接收过滤器配置_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0059_AT32F435_CAN接收过滤器配置_V2.0.0_CH.pdf",
+    "category": "workbench_manual",
+    "bytes": 2015807
+  },
+  {
+    "doc": "AT32F435 CAN Acceptance Filter Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3162",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0059_AT32F435_CAN_Acceptance_Filter_Configuration_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0059_AT32F435_CAN_Acceptance_Filter_Configuration_V2.0.0.zip",
+    "category": "workbench_manual",
+    "bytes": 3682904
+  },
+  {
+    "doc": "AT32F435 CAN Acceptance Filter Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3224",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0059_AT32F435_CAN_Acceptance_Filter_Configuration_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0059_AT32F435_CAN_Acceptance_Filter_Configuration_V2.0.0_EN.pdf",
+    "category": "workbench_manual",
+    "bytes": 1432007
+  },
+  {
+    "doc": "AT32F435 CAN Loopback Mode Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3163",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0060_AT32F435_CAN环回模式配置_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0060_AT32F435_CAN环回模式配置_V2.0.0_CH.pdf",
+    "category": "workbench_manual",
+    "bytes": 1877158
+  },
+  {
+    "doc": "AT32F435 CAN Loopback Mode Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3164",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0060_AT32F435_CAN_Loopback_Mode_Configuration_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0060_AT32F435_CAN_Loopback_Mode_Configuration_V2.0.0.zip",
+    "category": "workbench_manual",
+    "bytes": 3523504
+  },
+  {
+    "doc": "AT32F435 CAN Loopback Mode Configuration",
+    "version": "2.0.0",
+    "date": "2026/01/13",
+    "apps": [
+      "Workbench Manual"
+    ],
+    "attachment_id": "3226",
+    "url": "https://www.arterychip.com/download/AT32%20Workbench/User%20Guide/WK0060_AT32F435_CAN_Loopback_Mode_Configuration_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/workbench_manual/WK0060_AT32F435_CAN_Loopback_Mode_Configuration_V2.0.0_EN.pdf",
+    "category": "workbench_manual",
+    "bytes": 1371715
+  },
+  {
+    "doc": "AT32F405-based Rapid USB Wired Magnetic Switch Keyboard Demo",
+    "version": "2.0.0",
+    "date": "2026/01/22",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3287",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0290_AT32F405_高速USB磁轴键盘应用笔记_V2.0.0_CH.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0290_AT32F405_高速USB磁轴键盘应用笔记_V2.0.0_CH.pdf",
+    "category": "usb",
+    "bytes": 1147563
+  },
+  {
+    "doc": "AT32F405-based Rapid USB Wired Magnetic Switch Keyboard Demo",
+    "version": "2.0.0",
+    "date": "2026/01/22",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3288",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0.zip",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0.zip",
+    "category": "usb",
+    "bytes": 9211081
+  },
+  {
+    "doc": "AT32F405-based Rapid USB Wired Magnetic Switch Keyboard Demo",
+    "version": "2.0.0",
+    "date": "2026/01/22",
+    "apps": [
+      "APNOTE"
+    ],
+    "attachment_id": "3297",
+    "url": "https://www.arterychip.com/download/APNOTE/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0_EN.pdf",
+    "dest": "downloads/AT32F405/official_materials/usb/AN0290_AT32F405_High-speed_USB_Magnetic_Switch_Keyboard_Application_Note_V2.0.0_EN.pdf",
+    "category": "usb",
+    "bytes": 1062546
+  },
+  {
+    "doc": "AT32F405 BSP Migration Guide",
+    "version": "2.00",
+    "date": "2026/04/02",
+    "apps": [
+      "APNOTE",
+      "Product"
+    ],
+    "attachment_id": "3296",
+    "url": "https://www.arterychip.com/download/MG/MG0039_AT32F405_BSP_Migration_Guide_From%20_V2.0.0_ZH.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/MG0039_AT32F405_BSP_Migration_Guide_From _V2.0.0_ZH.pdf",
+    "category": "appnote",
+    "bytes": 517965
+  },
+  {
+    "doc": "AT32F405 BSP Migration Guide",
+    "version": "2.00",
+    "date": "2026/04/02",
+    "apps": [
+      "APNOTE",
+      "Product"
+    ],
+    "attachment_id": "3318",
+    "url": "https://www.arterychip.com/download/MG/MG0039_AT32F405_BSP_Migration_Guide_From%20_V2.0.0_EN_draft.pdf",
+    "dest": "downloads/AT32F405/official_materials/appnote/MG0039_AT32F405_BSP_Migration_Guide_From _V2.0.0_EN_draft.pdf",
+    "category": "appnote",
+    "bytes": 409834
+  }
+]
