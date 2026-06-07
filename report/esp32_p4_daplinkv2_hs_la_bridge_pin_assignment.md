@@ -65,7 +65,7 @@
 | 60 | GPIO30 / SPI2_CK_PAD | TARGET_SWCLK_TCK | SWD SWCLK / JTAG TCK，优先用SPI2时钟输出 |
 | 58 | GPIO29 / SPI2_D_PAD | TARGET_TDI | JTAG TDI，SPI2数据输出线 |
 | 61 | GPIO31 / SPI2_Q_PAD | TARGET_TDO | JTAG TDO输入，SPI2数据输入线 |
-| 63 | GPIO32 / SPI2_HOLD_PAD | TARGET_SWDIO_TMS | SWDIO/TMS，作为SPI2扩展数据线/RMT/GPIO候选；SWD半双工高速路径需固件验证 |
+| 63 | GPIO32 / SPI2_HOLD_PAD | TARGET_SWDIO_TMS | SWDIO/TMS，作为SPI2扩展数据线/GPIO候选；SWD半双工高速路径需固件验证 |
 | 64 | GPIO33 / SPI2_WP_PAD | TARGET_NRST | 目标复位，建议开漏或经电平转换 |
 | 57 | GPIO28 / SPI2_CS_PAD | TARGET_NTRST | JTAG nTRST，可选；无JTAG需求可作目标接口控制 |
 | 92 | GPIO49 / ADC2_CH0 | TARGET_IF_OE | 目标接口电平转换器OE，可选 |
@@ -76,8 +76,11 @@
 - GP-SPI2资源固定归目标侧SWD/JTAG使用，不与USB-SPI bridge、LA扩展或FPGA控制口复用，避免高速调试路径被其它功能抢占。
 - `GPIO30/29/31`可作为最清晰的`SCK/MOSI/MISO`三线SPI时序基础。
 - `TARGET_SWDIO_TMS`放在`GPIO32 / SPI2_HOLD_PAD`，目的是保留“用SPI2扩展数据线或半双工数据路径加速SWDIO”的可能性。
-- ESP32-P4是否能用标准ESP-IDF SPI驱动直接把`GPIO32`当作单线半双工SWDIO，需要样机验证；若驱动层不支持，建议用RMT/PARLIO/GPIO快速路径实现SWDIO/TMS。
-- JTAG模式下，TDI和TMS是两路独立数据流，单个普通SPI不能同时硬件移位两路独立数据；需要SPI+RMT/GPIO混合，或外部小逻辑/CPLD。
+- ESP32-P4是否能用标准ESP-IDF SPI驱动直接把`GPIO32`当作单线半双工SWDIO，需要样机验证；若驱动层不支持，必须保留GPIO bitbang控制路径实现`SWDIO`输出、读回采样、turnaround和idle/park序列。
+- SWD实现建议分两档：GP-SPI2用于长transfer高速路径，GPIO bitbang用于line reset、request、ACK读回、turnaround、park/idle、异常恢复和低/中速兼容路径。
+- GPIO bitbang路径下仍使用`GPIO30`作为`SWCLK`输出候选、`GPIO32`作为`SWDIO`双向候选、`GPIO50`控制`SWDIO_DIR`，电平转换器方向切换必须早于目标驱动SWDIO的turnaround窗口。
+- RMT不参与SWD时序，保留给SWO接收。
+- JTAG模式下，TDI和TMS是两路独立数据流，单个普通SPI不能同时硬件移位两路独立数据；需要SPI+GPIO混合，或外部小逻辑/CPLD。
 
 ## 16通道逻辑分析仪
 
@@ -196,12 +199,14 @@ LA输入全部建议加串联电阻、ESD/限压保护和可选电平转换。�
 - GP-SPI3保留给USB-SPI bridge、FPGA配置口或LA相关控制链路。
 - LA主通道使用`GPIO39~GPIO48`物理集中脚，适合做等长和保护阵列。
 - SPI bridge和I2C bridge避开LA主通道，允许LA与bridge基本并存。
-- `TARGET_SWDIO_TMS`的SPI半双工硬件加速仍需验证；如果ESP-IDF SPI驱动无法满足，应改用RMT/PARLIO/GPIO快速路径或外部小逻辑。
+- `TARGET_SWDIO_TMS`的SPI半双工硬件加速仍需验证；如果ESP-IDF SPI驱动无法满足，应改用GPIO bitbang控制路径或外部小逻辑。
 
 ## 首版样机验证项
 
 1. USB HS复合设备：CMSIS-DAP bulk + CDC + vendor LA/bridge端点同时枚举和吞吐。
-2. SWD：`GPIO30`时钟 + `GPIO32`半双工SWDIO在目标VTref电平转换后的最高稳定频率。
-3. JTAG：`GPIO30/29/31/32`混合SPI/RMT/GPIO路径下TCK/TDI/TDO/TMS时序。
-4. LA：`GPIO39~GPIO48` 8/10通道和`GPIO6~GPIO11`扩展通道的PARLIO RX + GDMA采样稳定性。
-5. Bridge：SPI/I2C/GPIO和LA/DAP并发时的USB带宽调度与丢包情况。
+2. SWD GP-SPI2高速路径：`GPIO30`时钟 + `GPIO32`半双工SWDIO在目标VTref电平转换后的最高稳定频率。
+3. SWD GPIO bitbang控制路径：line reset、request、ACK读回、turnaround、park/idle、异常恢复和低/中速批量读写。
+4. SWO：`TARGET_TDO/SWO / GPIO31`经RMT RX捕获NRZ UART trace，验证baud恢复、丢包和USB上传。
+5. JTAG：`GPIO30/29/31/32`混合SPI/GPIO路径下TCK/TDI/TDO/TMS时序。
+6. LA：`GPIO39~GPIO48` 8/10通道和`GPIO6~GPIO11`扩展通道的PARLIO RX + GDMA采样稳定性。
+7. Bridge：SPI/I2C/GPIO和LA/DAP并发时的USB带宽调度与丢包情况。

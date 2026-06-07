@@ -44,7 +44,7 @@
 | I2C | HP I2C支持master/slave，另有LP I2C | 可做USB-I2C master/slave bridge |
 | SPI | 多路SPI，另有LP SPI；GPIO Matrix可路由 | 可做USB-SPI bridge，也可辅助SWD/JTAG时序 |
 | PARLIO | 1/2/4/8/16-bit并行总线，最高IO clock 40 MHz，GDMA | 非常适合基础LA采样、并行输入/输出和协议桥 |
-| RMT | 可做精确定时脉冲收发 | 可辅助SWD/JTAG边沿、单线协议或低速LA触发 |
+| RMT | 可做精确定时脉冲收发 | 保留给SWO接收、单线协议边沿捕获或低速LA触发；不参与SWD时序 |
 | ADC | ADC1/ADC2多通道 | 可做目标电压/电流采样 |
 | 封装 | QFN104 10 x 10 mm | 比AT32F405 LQFP64难焊接、返修和验证 |
 
@@ -74,10 +74,66 @@ ESP32-P4硬件可以实现CMSIS-DAP v2，但不建议按“移植官方DAPLink�
 建议固件架构：
 
 - USB：ESP-IDF TinyUSB/USB device stack，HS口跑CMSIS-DAP v2 bulk + CDC + vendor interface；FS/USB Serial-JTAG保留下载和调试。
-- DAP时序：SWD优先，使用SPI/RMT/专用GPIO快速路径；JTAG作为第二阶段验证。
+- DAP时序：SWD优先，使用GP-SPI2高速路径和GPIO bitbang控制路径；RMT不参与SWD时序，仅用于SWO接收；JTAG作为第二阶段验证。
 - LA：PARLIO RX + GDMA优先写L2MEM环形缓冲，再搬运到PSRAM/USB；避免USB和PARLIO直接争用同一缓冲。
 - Bridge：I2C/SPI/GPIO走vendor interface命令通道，和DAP/LA分端点或分队列。
 - 实时性：DAP关键路径放IRAM/L2MEM，避免从PSRAM执行；LA高带宽采集时限制同时运行的bridge操作。
+
+### SWD实现路径
+
+SWD应同时保留两条实现路径：
+
+- **GP-SPI2高速路径**：用于长bitstream transfer，`SCK`映射为`SWCLK`，SPI数据线配合方向控制型电平转换器实现`SWDIO`半双工读写。目标是提高CMSIS-DAP批量读写吞吐。
+- **GPIO bitbang控制路径**：用于line reset、request、turnaround、ACK边界、park/idle、短序列、异常恢复和低/中速稳定模式，以及SPI半双工驱动无法满足`SWDIO`时序时的兜底实现。
+
+GPIO bitbang路径建议放在IRAM中直接操作GPIO寄存器，并尽量减少中断干扰。它更适合SWD短控制序列，因为这些序列bit数少、分支多、经常需要立即切换`SWDIO_DIR`并读回ACK。
+
+```text
+GPIO bitbang:
+  输出SWCLK
+  输出/采样SWDIO
+  控制TARGET_SWDIO_DIR
+  控制line reset、request、ACK读回、turnaround、park/idle和异常恢复
+```
+
+优点：
+
+- 对SWD这种不完全字节对齐、存在turnaround cycle的协议更直接。
+- 可用最小调度开销完成line reset、request、ACK读回、idle cycle和异常恢复。
+- 当ESP-IDF GP-SPI半双工路径无法稳定驱动`GPIO32`作为SWDIO时，仍可实现完整SWD功能。
+
+限制：
+
+- GPIO bitbang路径吞吐低于GP-SPI2批量transfer，不应作为最高速SWD的唯一实现。
+- 读路径需要验证GPIO采样点、输入同步延迟和目标侧电平转换器方向切换时序。
+- 为保证短序列时序，相关代码应放IRAM/L2MEM，避免flash/PSRAM访问和高优先级USB/LA任务干扰。
+
+建议规格口径：
+
+```text
+SWD compatibility mode:
+  GPIO bitbang SWD control engine
+  覆盖line reset、短序列、低/中速读写和异常恢复
+
+SWD high-speed mode:
+  GP-SPI2 assisted transfer
+  以样机验证确认最高稳定SWCLK
+```
+
+### SWO RMT接收路径
+
+RMT资源保留给SWO接收，而不用于SWD时序。SWO通常为NRZ UART或Manchester编码的单线trace输出，适合用RMT RX捕获边沿/脉宽后在软件中恢复baud和解码。
+
+```text
+TARGET_TDO/SWO
+  -> 电平转换/保护
+  -> RMT RX
+  -> edge timestamp / symbol buffer
+  -> P4软件解码ITM/TPIU
+  -> USB bulk上传
+```
+
+基础版建议先支持SWO NRZ UART模式；Manchester模式和更高速SWO作为样机验证项。SWO和SWD可同时工作：SWD占用`SWCLK/SWDIO`，SWO占用`SWO/TDO`输入，RMT RX只服务SWO trace流。
 
 ## 逻辑分析仪能力评估
 
@@ -440,7 +496,7 @@ ESP32-P4资料显示v1.x和v3.x之间存在硬件和软件不兼容，v1.x和v3.
 | Errata | 影响版本 | 对项目影响 | 处理建议 |
 | --- | --- | --- | --- |
 | `I2C-308` I2C slave multiple-read non-FIFO失败 | v0.0/v1.0/v1.3 | USB-I2C slave bridge可能出错 | 用v3.x；旧版按errata启用FIFO相关配置 |
-| `RMT-176` RMT continuous TX idle level错误 | v0.0/v1.0/v1.3 | 若用RMT生成DAP/JTAG/SWD辅助波形可能影响空闲电平 | 用v3.x；旧版避免RMT continuous TX |
+| `RMT-176` RMT continuous TX idle level错误 | v0.0/v1.0/v1.3 | 若后续用RMT生成连续TX波形可能影响空闲电平；当前RMT主要用于SWO RX | 用v3.x；旧版避免RMT continuous TX |
 | `MSPI-749/750/751` PSRAM/Flash访问异常 | v3.0 | LA大缓存和DMA读写风险很高 | 不用v3.0；至少v3.1，优先v3.2 |
 | `APM-560` 未授权AHB访问可能阻塞PSRAM/Flash事务 | 旧版本 | 影响外部存储稳定性 | 用v3.x修复版本 |
 | `ROM-770` Secure Download Mode flash power-on failure | v3.1及以前 | 开启Secure Download后可能无法下载 | 不用v3.1做安全下载；优先v3.2 |
@@ -462,7 +518,8 @@ ESP32-P4资料显示v1.x和v3.x之间存在硬件和软件不兼容，v1.x和v3.
 | --- | --- |
 | 主USB设备口 | USB 2.0 HS OTG，CMSIS-DAP v2 bulk + LA + bridge复合设备 |
 | 下载/日志/本机调试 | USB Serial/JTAG或UART0，避免占用HS业务口 |
-| 目标SWD/JTAG | 固定使用GP-SPI2 + RMT/GPIO混合；SWD优先硬件化，JTAG第二阶段验证 |
+| 目标SWD/JTAG | 固定使用GP-SPI2 + GPIO bitbang控制路径；SWD优先硬件化，JTAG第二阶段验证 |
+| 目标SWO | RMT RX捕获NRZ UART trace，Manchester和更高速模式样机验证 |
 | LA输入 | PARLIO RX 8/16-bit + GDMA，优先接连续GPIO组并配输入保护 |
 | USB-I2C bridge | HP I2C一组，支持master/slave；必要时第二组I2C独立给内部外设 |
 | USB-SPI bridge | 固定预留GP-SPI3，尽量不用启动Flash专用SPI，也不借用GP-SPI2目标DAP资源 |
