@@ -19,7 +19,8 @@
 - `FLASH_*`专用作启动SPI Flash，不复用。
 - `GPIO24/GPIO25`保留给USB Serial/JTAG下载调试口。
 - `GPIO34~GPIO38`是strapping/启动相关脚，不接目标侧接口，避免目标电平影响启动。
-- 目标DAP使用`GPIO28~GPIO33`这一组靠近且带SPI2 IO MUX的引脚。
+- 目标DAP使用`GPIO28~GPIO33`这一组靠近且带SPI2 IO MUX的引脚，并固定由GP-SPI2承担高速SWD/JTAG辅助时序。
+- GP-SPI3不再用于目标DAP，保留给USB-SPI bridge、后续FPGA控制口或LA复用数据/控制链路。
 - LA优先使用两组物理连续GPIO：`GPIO39~GPIO48`和`GPIO6~GPIO11`。
 
 ## 关键不可复用引脚
@@ -72,6 +73,7 @@
 
 实现约束：
 
+- GP-SPI2资源固定归目标侧SWD/JTAG使用，不与USB-SPI bridge、LA扩展或FPGA控制口复用，避免高速调试路径被其它功能抢占。
 - `GPIO30/29/31`可作为最清晰的`SCK/MOSI/MISO`三线SPI时序基础。
 - `TARGET_SWDIO_TMS`放在`GPIO32 / SPI2_HOLD_PAD`，目的是保留“用SPI2扩展数据线或半双工数据路径加速SWDIO”的可能性。
 - ESP32-P4是否能用标准ESP-IDF SPI驱动直接把`GPIO32`当作单线半双工SWDIO，需要样机验证；若驱动层不支持，建议用RMT/PARLIO/GPIO快速路径实现SWDIO/TMS。
@@ -107,20 +109,20 @@ LA输入全部建议加串联电阻、ESD/限压保护和可选电平转换。�
 - ESP32-P4 PARLIO支持1/2/4/8/16-bit宽度和GDMA，LA采集建议用PARLIO RX + GDMA写L2MEM环形缓冲，再批量搬运到PSRAM/USB。
 - 若板级只做8通道LA，可只装`LA0~LA7`。
 
-## USB转SPI Bridge
+## USB转SPI Bridge / GP-SPI3复用
 
-这组SPI bridge通过GPIO Matrix映射到任意GPSPI外设，不使用启动Flash专用`FLASH_*`，也不使用目标DAP的SPI2直连组。
+这组SPI bridge建议固定使用GP-SPI3，通过GPIO Matrix映射到下列引脚。不使用启动Flash专用`FLASH_*`，也不使用目标DAP的GP-SPI2直连组。若后续加入FPGA高配LA前端，GP-SPI3也可复用为P4到FPGA的配置/控制SPI；LA高速数据面仍建议走PARLIO并口、USB FIFO或其它专用链路。
 
 | QFN104脚号 | GPIO | 分配 | 说明 |
 | --- | --- | --- | --- |
-| 13 | GPIO12 | BRIDGE_SPI_SCK | USB-SPI bridge时钟 |
-| 14 | GPIO13 | BRIDGE_SPI_MOSI | USB-SPI bridge MOSI |
-| 15 | GPIO14 | BRIDGE_SPI_MISO | USB-SPI bridge MISO |
-| 16 | GPIO15 | BRIDGE_SPI_CS0 | SPI片选0 |
-| 22 | GPIO20 | BRIDGE_SPI_CS1 | SPI片选1/备用GPIO |
-| 23 | GPIO21 | BRIDGE_SPI_INT | 外设IRQ/DRDY输入或备用GPIO |
+| 13 | GPIO12 | GPSPI3_SCK / BRIDGE_SPI_SCK | USB-SPI bridge或FPGA配置时钟 |
+| 14 | GPIO13 | GPSPI3_MOSI / BRIDGE_SPI_MOSI | USB-SPI bridge MOSI或FPGA配置写入 |
+| 15 | GPIO14 | GPSPI3_MISO / BRIDGE_SPI_MISO | USB-SPI bridge MISO；若FPGA配置只写，可改作状态输入 |
+| 16 | GPIO15 | GPSPI3_CS0 / BRIDGE_SPI_CS0 | SPI片选0 / FPGA配置片选 |
+| 22 | GPIO20 | GPSPI3_CS1 / BRIDGE_SPI_CS1 | SPI片选1/备用GPIO |
+| 23 | GPIO21 | BRIDGE_SPI_INT / FPGA_IRQ | 外设IRQ/DRDY输入或FPGA状态中断 |
 
-说明：这组脚靠近且避开启动strapping，适合接到用户扩展排针。若SPI bridge需要更高速度，应在样机上比较GPIO Matrix路径和IO MUX直连路径的时序裕量。
+说明：这组脚靠近且避开启动strapping，适合接到用户扩展排针或高配版FPGA控制口。GP-SPI3通过GPIO Matrix映射时，高速时序裕量需样机验证；目标SWD/JTAG不得借用GP-SPI3，以保持DAP时序资源独立。
 
 ## USB转I2C Bridge
 
@@ -190,7 +192,8 @@ LA输入全部建议加串联电阻、ESD/限压保护和可选电平转换。�
 - 未复用`FLASH_*`启动Flash专用脚。
 - 未把`GPIO34~GPIO38`接到目标接口；这些脚只做strapping/本机产测，降低启动失败风险。
 - USB HS业务口使用专用`DM/DP`，USB Serial/JTAG使用`GPIO24/GPIO25`，两者分离。
-- DAP目标时序使用`GPIO28~GPIO33`同侧一组脚，便于短线连接到电平转换器。
+- DAP目标时序使用`GPIO28~GPIO33`同侧一组脚，并固定占用GP-SPI2，便于短线连接到电平转换器且不与bridge/LA复用。
+- GP-SPI3保留给USB-SPI bridge、FPGA配置口或LA相关控制链路。
 - LA主通道使用`GPIO39~GPIO48`物理集中脚，适合做等长和保护阵列。
 - SPI bridge和I2C bridge避开LA主通道，允许LA与bridge基本并存。
 - `TARGET_SWDIO_TMS`的SPI半双工硬件加速仍需验证；如果ESP-IDF SPI驱动无法满足，应改用RMT/PARLIO/GPIO快速路径或外部小逻辑。
