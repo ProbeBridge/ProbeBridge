@@ -168,6 +168,12 @@ On the official ESP32-P4 Function EV Board v1.4 schematic, GPIO47/48/53 are
 `CNN_GPIO47/48/53` and do not conflict with the on-board Ethernet PHY. The PHY
 uses RMII/control nets on GPIO28/29/30/31/34/35/49/50/51/52.
 
+GPIO47/48 are in the ESP32-P4 `VDDPST_5` pad domain, powered from
+`ESP_LDO_VO4` on the Function EV Board. On the current board this rail is
+`1.8V`, so SWDIO/SWCLK captures must use 1.8V logic mode or about a `0.9V`
+threshold. GPIO53/SWO is on a different pad domain and was visible with the
+previous 3.3V analyzer setting.
+
 The H750 test firmware in `code/h750tb` emits deterministic USART1 and ITM SWO
 patterns for throughput tests. The real CDC UART bridge and SWO UART capture
 paths are configured for the P4 UART limit of `5 Mbps`, about `0.5 MB/s` of
@@ -183,7 +189,7 @@ analyzer does not stop before OpenOCD starts issuing SWD transactions:
 ```powershell
 python .\skill\capture_h750_swd.py --name h750_openocd_swd `
   --samplerate 100MHz --samples 10000000 --capture-timeout 30 `
-  --channels CH8,CH9,CH10 --trigger CH9=r --openocd
+  --threshold 0.9-0.9 --channels CH8,CH9,CH10 --trigger CH9=r --openocd
 ```
 
 For minimal pin-path testing, temporarily set `HBPROBE_PIN_TOGGLE_TEST` to `1`
@@ -192,7 +198,8 @@ in `code\hbprobe\main\main.c`, flash on `COM23`, and capture without a trigger:
 ```powershell
 python .\skill\capture_h750_swd.py --name min_pin_toggle_mirror_5_10 `
   --samplerate 20MHz --duration-sec 0.2 --capture-timeout 10 `
-  --channels CH5,CH6,CH7,CH8,CH9,CH10 --no-trigger --no-stimulus
+  --threshold 0.9-0.9 --channels CH5,CH6,CH7,CH8,CH9,CH10 `
+  --no-trigger --no-stimulus
 ```
 
 The wrapper writes both `.sr` and DSView `.dsl` files under

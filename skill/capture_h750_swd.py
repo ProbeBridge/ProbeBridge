@@ -59,7 +59,7 @@ def main() -> int:
     parser.add_argument("--samples", default="10000000")
     parser.add_argument("--duration-sec", type=float, default=None,
                         help="Override --samples with samplerate * duration. Useful for no-trigger long captures.")
-    parser.add_argument("--threshold", default="1.4-1.4")
+    parser.add_argument("--threshold", default="0.9-0.9")
     parser.add_argument("--capture-ratio", type=int, default=1)
     parser.add_argument("--driver", default="auto")
     parser.add_argument("--channels", default="CH8,CH9,CH10")

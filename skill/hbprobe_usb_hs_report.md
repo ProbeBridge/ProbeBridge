@@ -649,6 +649,11 @@ Interpretation:
   firmware was rebuilt/flashed on `COM23`, and `benchmark_dap_cdc_swo.py
   dap-info` passed.
 
+Final follow-up: GPIO47/GPIO48 are valid, but are 1.8V on this EV board setup.
+The earlier captures used the analyzer's 3.3V logic setting/threshold and
+therefore missed the 1.8V waveform. Repeating the measurement in 1.8V mode
+shows waveforms on both pins.
+
 H750 unpowered retest:
 
 - The H750 target board power was disconnected and the same minimal GPIO
@@ -723,3 +728,27 @@ ESP32-P4 Function EV Board v1.4 schematic check:
   the board's Ethernet PHY. Continue by checking GPIO47/GPIO48 at the P4 pad,
   series/0-ohm links if present, and the exact LA probe point/header pins for
   `CNN_GPIO47` and `CNN_GPIO48`.
+
+1.8V pad-domain resolution:
+
+- The official schematic shows GPIO44~GPIO48, including GPIO47/SWDIO and
+  GPIO48/SWCLK, in the `VDDPST_5` pad domain. On the Function EV Board this
+  domain is supplied by `ESP_LDO_VO4`, labelled `1V8/3V3 (SDIO)`.
+- On the tested board, GPIO47 and GPIO48 are powered at `1.8V`. The logic
+  analyzer must therefore be set to 1.8V mode, or the sigrok threshold should be
+  lowered to about `0.9V`:
+
+```powershell
+python .\skill\capture_h750_swd.py --name h750_openocd_swd `
+  --samplerate 100MHz --samples 10000000 --capture-timeout 30 `
+  --threshold 0.9-0.9 --channels CH8,CH9,CH10 --trigger CH9=r --openocd
+```
+
+- GPIO53/SWO is on a different pad domain and was visible with the previous
+  3.3V analyzer setting, which is why SWO looked correct while SWDIO/SWCLK did
+  not.
+- This also explains the earlier OpenOCD failure against the STM32H750: direct
+  1.8V SWDIO/SWCLK from the P4 EV board may not meet a 3.3V H750 SWD input-high
+  requirement. For reliable H750 debug, either move SWDIO/SWCLK to P4 GPIOs in
+  a 3.3V pad domain or add a proper 1.8V-to-3.3V level translator for SWDIO
+  bidirectional turnaround and SWCLK.
