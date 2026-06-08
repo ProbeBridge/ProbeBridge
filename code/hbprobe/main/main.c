@@ -9,11 +9,14 @@
 #include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/gpio_ll.h"
 #include "hbprobe_dap.h"
 #include "hbprobe_usb.h"
+#include "soc/gpio_struct.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "tusb.h"
@@ -39,6 +42,13 @@ static const char *TAG = "hbprobe";
 #define TARGET_UART_TX_GPIO GPIO_NUM_33
 #define TARGET_UART_DEFAULT_BAUD 5000000
 #define CDC_CHUNK 4096
+#define HBPROBE_PIN_TOGGLE_TEST 0
+#define PIN_TOGGLE_SWDIO GPIO_NUM_47
+#define PIN_TOGGLE_SWCLK GPIO_NUM_48
+#define PIN_TOGGLE_SWO GPIO_NUM_53
+#define PIN_TOGGLE_MIRROR_SWDIO GPIO_NUM_5
+#define PIN_TOGGLE_MIRROR_SWCLK GPIO_NUM_6
+#define PIN_TOGGLE_MIRROR_SWO GPIO_NUM_7
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -68,6 +78,45 @@ static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
     gpio_set_level(gpio_num, 1);
     gpio_set_level(gpio_num, 0);
 }
+
+#if HBPROBE_PIN_TOGGLE_TEST
+static void IRAM_ATTR pin_toggle_test_loop(void)
+{
+    const gpio_config_t pin_config = {
+        .pin_bit_mask = BIT64(PIN_TOGGLE_SWDIO) | BIT64(PIN_TOGGLE_SWCLK) | BIT64(PIN_TOGGLE_SWO) |
+                        BIT64(PIN_TOGGLE_MIRROR_SWDIO) | BIT64(PIN_TOGGLE_MIRROR_SWCLK) |
+                        BIT64(PIN_TOGGLE_MIRROR_SWO),
+        .mode = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&pin_config));
+    gpio_set_drive_capability(PIN_TOGGLE_SWDIO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_SWCLK, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_SWO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWDIO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWCLK, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWO, GPIO_DRIVE_CAP_3);
+
+    while (true) {
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWDIO, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWCLK, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWO, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWDIO, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWCLK, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWO, 1);
+        esp_rom_delay_us(5);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWDIO, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWCLK, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWO, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWDIO, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWCLK, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWO, 0);
+        esp_rom_delay_us(5);
+    }
+}
+#endif
 
 static void fill_tx_pattern(void)
 {
@@ -616,6 +665,10 @@ static void cdc_uart_task(void *arg)
 
 void app_main(void)
 {
+#if HBPROBE_PIN_TOGGLE_TEST
+    pin_toggle_test_loop();
+#endif
+
     const gpio_config_t trace_gpio_config = {
         .pin_bit_mask = BIT64(TRACE_GPIO_SUBMIT) | BIT64(TRACE_GPIO_DONE) | BIT64(TRACE_GPIO_ERROR),
         .mode = GPIO_MODE_OUTPUT,

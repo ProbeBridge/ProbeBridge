@@ -22,23 +22,28 @@ const char *info_get_version(void)
 
 void hbprobe_dap_port_setup(void)
 {
+    gpio_reset_pin(PIN_SWCLK_GPIO);
+    gpio_reset_pin(PIN_SWDIO_GPIO);
+
     const gpio_config_t swclk_config = {
         .pin_bit_mask = BIT64(PIN_SWCLK_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
+        .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
     gpio_config(&swclk_config);
+    gpio_set_drive_capability(PIN_SWCLK_GPIO, GPIO_DRIVE_CAP_3);
 
     const gpio_config_t swdio_config = {
         .pin_bit_mask = BIT64(PIN_SWDIO_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
+        .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
     gpio_config(&swdio_config);
+    gpio_set_drive_capability(PIN_SWDIO_GPIO, GPIO_DRIVE_CAP_3);
 
     gpio_set_level(PIN_SWCLK_GPIO, 1);
     gpio_set_level(PIN_SWDIO_GPIO, 1);

@@ -164,9 +164,36 @@ Signal mapping for this setup:
 - H750 USART1 TX to P4 GPIO26
 - H750 USART1 RX to P4 GPIO33
 
+On the official ESP32-P4 Function EV Board v1.4 schematic, GPIO47/48/53 are
+`CNN_GPIO47/48/53` and do not conflict with the on-board Ethernet PHY. The PHY
+uses RMII/control nets on GPIO28/29/30/31/34/35/49/50/51/52.
+
 The H750 test firmware in `code/h750tb` emits deterministic USART1 and ITM SWO
 patterns for throughput tests. The real CDC UART bridge and SWO UART capture
 paths are configured for the P4 UART limit of `5 Mbps`, about `0.5 MB/s` of
 8N1 payload. The `cdc-usb-*` and `swo-usb` modes bypass the target UART path
 and measure the USB transport ceiling for HB probe basic. CDC speed is reported
 in decimal `MB/s`.
+
+## SWD waveform capture
+
+Use the long-window capture wrapper when OpenOCD is the stimulus, so the logic
+analyzer does not stop before OpenOCD starts issuing SWD transactions:
+
+```powershell
+python .\skill\capture_h750_swd.py --name h750_openocd_swd `
+  --samplerate 100MHz --samples 10000000 --capture-timeout 30 `
+  --channels CH8,CH9,CH10 --trigger CH9=r --openocd
+```
+
+For minimal pin-path testing, temporarily set `HBPROBE_PIN_TOGGLE_TEST` to `1`
+in `code\hbprobe\main\main.c`, flash on `COM23`, and capture without a trigger:
+
+```powershell
+python .\skill\capture_h750_swd.py --name min_pin_toggle_mirror_5_10 `
+  --samplerate 20MHz --duration-sec 0.2 --capture-timeout 10 `
+  --channels CH5,CH6,CH7,CH8,CH9,CH10 --no-trigger --no-stimulus
+```
+
+The wrapper writes both `.sr` and DSView `.dsl` files under
+`capture\h750_swd`.

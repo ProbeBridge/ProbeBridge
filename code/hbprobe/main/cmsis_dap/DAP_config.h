@@ -4,6 +4,8 @@
 
 #include "driver/gpio.h"
 #include "esp_attr.h"
+#include "hal/gpio_ll.h"
+#include "soc/gpio_struct.h"
 #include "cmsis_compiler.h"
 
 #define CPU_CLOCK 360000000U
@@ -42,52 +44,52 @@ uint8_t hbprobe_dap_reset_target(void);
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWCLK_TCK_IN(void)
 {
-    return (uint32_t)gpio_get_level(PIN_SWCLK_GPIO);
+    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_SWCLK_GPIO);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_SET(void)
 {
-    gpio_set_level(PIN_SWCLK_GPIO, 1);
+    gpio_ll_set_level(&GPIO, PIN_SWCLK_GPIO, 1);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_CLR(void)
 {
-    gpio_set_level(PIN_SWCLK_GPIO, 0);
+    gpio_ll_set_level(&GPIO, PIN_SWCLK_GPIO, 0);
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_TMS_IN(void)
 {
-    return (uint32_t)gpio_get_level(PIN_SWDIO_GPIO);
+    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_SWDIO_GPIO);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_SET(void)
 {
-    gpio_set_level(PIN_SWDIO_GPIO, 1);
+    gpio_ll_set_level(&GPIO, PIN_SWDIO_GPIO, 1);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_CLR(void)
 {
-    gpio_set_level(PIN_SWDIO_GPIO, 0);
+    gpio_ll_set_level(&GPIO, PIN_SWDIO_GPIO, 0);
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_IN(void)
 {
-    return (uint32_t)gpio_get_level(PIN_SWDIO_GPIO);
+    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_SWDIO_GPIO);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT(uint32_t bit)
 {
-    gpio_set_level(PIN_SWDIO_GPIO, bit & 1U);
+    gpio_ll_set_level(&GPIO, PIN_SWDIO_GPIO, bit & 1U);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_ENABLE(void)
 {
-    gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_OUTPUT);
+    gpio_ll_output_enable(&GPIO, PIN_SWDIO_GPIO);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 {
-    gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_INPUT);
+    gpio_ll_output_disable(&GPIO, PIN_SWDIO_GPIO);
 }
 
 #define PIN_TDI_IN() 1U

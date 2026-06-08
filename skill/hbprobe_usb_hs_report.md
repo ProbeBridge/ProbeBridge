@@ -526,7 +526,8 @@ Build and flash:
 
 - ESP32-P4 build: pass.
 - Flash on `COM23`: pass.
-- Latest flashed image size: `0x91c80`; app partition free space remains `43%`.
+- Latest flashed normal image size: `0x92140`; app partition free space remains
+  `43%`.
 - Windows CDC port after re-enumeration: `COM26`.
 
 Windows CDC display name:
@@ -598,3 +599,127 @@ Error: Error connecting DP: cannot read IDR
 ```powershell
 python .\skill\sr_to_dsview_fast.py <input.sr> --force
 ```
+
+SWD pin minimal-system test, 2026-06-08:
+
+- Added a temporary `HBPROBE_PIN_TOGGLE_TEST` path in `main.c`. It is committed
+  disabled by default (`0`). When enabled, reset enters a dead loop and toggles:
+  - GPIO47 / SWDIO
+  - GPIO48 / SWCLK
+  - GPIO53 / SWO
+  - GPIO5/6/7 mirrors for SWDIO/SWCLK/SWO
+- Flashed the temporary minimal image successfully on `COM23`; app image size
+  was `0x2b4e0`.
+- Capture command used a no-trigger long enough window, then converted to
+  DSView `.dsl`:
+
+```powershell
+python .\skill\capture_h750_swd.py --name min_pin_toggle_mirror_5_10 `
+  --samplerate 20MHz --duration-sec 0.2 --capture-timeout 10 `
+  --channels CH5,CH6,CH7,CH8,CH9,CH10 --no-trigger --no-stimulus
+```
+
+- Capture outputs:
+  - `capture\h750_swd\min_pin_toggle_mirror_5_10_20260608_173758.sr`
+  - `capture\h750_swd\min_pin_toggle_mirror_5_10_20260608_173758.dsl`
+- Edge summary:
+
+| LA channel | Intended signal | Edge count in 0.2 s | Result |
+| --- | --- | ---: | --- |
+| CH5 | GPIO5 mirror of SWDIO | `29005` | stable square wave |
+| CH6 | GPIO6 mirror of SWCLK | `29005` | stable square wave |
+| CH7 | GPIO7 mirror of SWO | `29005` | stable square wave |
+| CH8 | GPIO47 / SWDIO target path | `1912` | narrow glitches only, not a valid square wave |
+| CH9 | GPIO48 / SWCLK target path | `0` | no edge observed |
+| CH10 | GPIO53 / SWO target path | `29005` | stable square wave |
+
+Interpretation:
+
+- The firmware loop and GPIO write path are working; mirrors on GPIO5/6/7 are
+  stable.
+- GPIO53/SWO is visible on LA CH10 and follows the loop.
+- GPIO47/SWDIO and GPIO48/SWCLK are not visible as valid signals on LA CH8/CH9.
+  This rules out CMSIS-DAP, TinyUSB, OpenOCD timing, and FreeRTOS scheduling as
+  the root cause of the missing SWCLK.
+- The next hardware check should probe GPIO47 and GPIO48 at the P4 pad/nearest
+  accessible via, then at the H750 SWD header/test point. Current evidence
+  points to a routing, mux, solder, or LA-channel connection issue on those two
+  paths.
+- After the test, `HBPROBE_PIN_TOGGLE_TEST` was set back to `0`, normal HB Probe
+  firmware was rebuilt/flashed on `COM23`, and `benchmark_dap_cdc_swo.py
+  dap-info` passed.
+
+H750 unpowered retest:
+
+- The H750 target board power was disconnected and the same minimal GPIO
+  toggle image was flashed again.
+- Capture command:
+
+```powershell
+python .\skill\capture_h750_swd.py --name min_pin_toggle_h750_unpowered `
+  --samplerate 20MHz --duration-sec 0.2 --capture-timeout 10 `
+  --channels CH5,CH6,CH7,CH8,CH9,CH10 --no-trigger --no-stimulus
+```
+
+- Capture outputs:
+  - `capture\h750_swd\min_pin_toggle_h750_unpowered_20260608_174838.sr`
+  - `capture\h750_swd\min_pin_toggle_h750_unpowered_20260608_174838.dsl`
+- Edge summary with H750 unpowered:
+
+| LA channel | Intended signal | Edge count in 0.2 s | Result |
+| --- | --- | ---: | --- |
+| CH5 | GPIO5 mirror of SWDIO | `29004` | stable square wave |
+| CH6 | GPIO6 mirror of SWCLK | `29005` | stable square wave |
+| CH7 | GPIO7 mirror of SWO | `29004` | stable square wave |
+| CH8 | GPIO47 / SWDIO target path | `1178` | narrow glitches only, not a valid square wave |
+| CH9 | GPIO48 / SWCLK target path | `0` | no edge observed |
+| CH10 | GPIO53 / SWO target path | `29004` | stable square wave |
+
+- Conclusion: disconnecting H750 power did not restore GPIO47/GPIO48 waveforms
+  on CH8/CH9. This rules out the powered H750 target actively driving or
+  clamping SWDIO/SWCLK as the primary cause. The next check should focus on
+  ESP32-P4 Function EV Board GPIO47/GPIO48 header pins, the exact LA probe
+  connection, and any series/0-ohm/net-selection path between the P4 pads and
+  `CNN_GPIO47`/`CNN_GPIO48`.
+- After the unpowered retest, `HBPROBE_PIN_TOGGLE_TEST` was set back to `0`,
+  normal HB Probe firmware was rebuilt/flashed on `COM23`, and
+  `benchmark_dap_cdc_swo.py dap-info` passed again at
+  `2026-06-08T17:49:52+0800`.
+
+ESP32-P4 Function EV Board v1.4 schematic check:
+
+- Official schematic added under:
+  `downloads\ESP32-P4\official_materials\devkit\esp32-p4-function-ev-board-v1.4-schematics.pdf`
+- SHA256:
+  `1FB6CAD68914F66CA88DB9660A13C05405A70B37B549F7B2B0C4DA26E197E780`
+- A text extraction used for net-name searches is also stored as:
+  `downloads\ESP32-P4\official_materials\devkit\esp32-p4-function-ev-board-v1.4-schematics.txt`
+- The v1.4 schematic does not show Ethernet PHY conflicts with the current SWD
+  pin choices:
+
+| HB Probe signal | P4 GPIO | v1.4 schematic net | ETH PHY conflict |
+| --- | ---: | --- | --- |
+| SWDIO | GPIO47 | `CNN_GPIO47` | no |
+| SWCLK | GPIO48 | `CNN_GPIO48` | no |
+| SWO | GPIO53 | `CNN_GPIO53` | no |
+
+- The on-board IP101GRI Ethernet PHY RMII/control nets map to the following P4
+  GPIOs in the schematic:
+
+| ETH net | P4 GPIO |
+| --- | ---: |
+| `RMII_RXDV` | GPIO28 |
+| `RMII_RXD0` | GPIO29 |
+| `RMII_RXD1` | GPIO30 |
+| `MDC` | GPIO31 |
+| `RMII_TXD0` | GPIO34 |
+| `RMII_TXD1` | GPIO35 |
+| `RMII_TXEN` | GPIO49 |
+| `RMII_CLK` | GPIO50 |
+| `PHY_RSTN` | GPIO51 |
+| `MDIO` | GPIO52 |
+
+- Conclusion: the missing/invalid CH8 and CH9 waveforms are not explained by
+  the board's Ethernet PHY. Continue by checking GPIO47/GPIO48 at the P4 pad,
+  series/0-ohm links if present, and the exact LA probe point/header pins for
+  `CNN_GPIO47` and `CNN_GPIO48`.
