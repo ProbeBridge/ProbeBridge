@@ -54,13 +54,15 @@ def main():
     parser = argparse.ArgumentParser(description="Run HBProbe USB HS bulk stress tests.")
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-r", "--repeat", type=int, default=3)
-    parser.add_argument("-s", "--chunk-size", type=int, default=1024 * 1024)
+    parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
     parser.add_argument("--timeout-ms", type=int, default=3000)
     parser.add_argument("--skip-echo", action="store_true")
     parser.add_argument("--multi-in", action="store_true",
                         help="also test the LA/User dual-IN endpoint interface")
     parser.add_argument("--triple-in", action="store_true",
                         help="also test three concurrent LA/User IN endpoints")
+    parser.add_argument("--all-in", action="store_true",
+                        help="also test all four existing IN endpoints")
     parser.add_argument("--async-depth", type=int, default=4,
                         help="queued async transfers per endpoint for multi-in")
     parser.add_argument("-o", "--output", default=str(ROOT / "skill" / "hbprobe_stress_results.json"))
@@ -71,6 +73,8 @@ def main():
         directions.append("multiin")
     if args.triple_in:
         directions.append("triplein")
+    if args.all_in:
+        directions.append("allin")
     if not args.skip_echo:
         directions.append("echo")
 
@@ -78,7 +82,7 @@ def main():
     for idx in range(args.repeat):
         for direction in directions:
             case_seconds = 0.1 if direction == "stats" else args.seconds
-            async_depth = args.async_depth if direction in ("multiin", "triplein") else 0
+            async_depth = args.async_depth if direction in ("multiin", "triplein", "allin") else 0
             result = run_case(direction, case_seconds, args.chunk_size, args.timeout_ms, async_depth)
             result["iteration"] = idx + 1
             print(f"[{idx + 1}/{args.repeat}] {direction}: rc={result['returncode']}")

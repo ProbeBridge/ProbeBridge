@@ -42,7 +42,7 @@ python .\skill\stress_hbprobe.py -t 10 -r 3 --skip-echo
 Run single-IN plus dual-IN tests:
 
 ```powershell
-python .\skill\stress_hbprobe.py -t 10 -r 3 --skip-echo --multi-in --triple-in --async-depth 8
+python .\skill\stress_hbprobe.py -t 10 -r 3 --skip-echo --multi-in --triple-in --all-in --async-depth 8
 ```
 
 Results are written to:
@@ -57,9 +57,18 @@ Direct one-off commands:
 python .\code\hbprobe\tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py multiin -t 10 -s 1048576 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py triplein -t 10 -s 1048576 --async-depth 8
+python .\code\hbprobe\tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py out -t 10 -s 1048576
 python .\code\hbprobe\tools\hbprobe_bulk.py stats
 ```
+
+Sweep IN benchmark parameters:
+
+```powershell
+python .\skill\sweep_hbprobe_in.py --seconds 2
+```
+
+The current best host chunk size is usually `262144` bytes.
 
 ## GPIO Logic Analyzer Capture
 

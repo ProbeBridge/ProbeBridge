@@ -118,9 +118,59 @@ the single-endpoint scheduling gap, but they do not yet reach the approximate
 caused Windows to report the parent composite device in error state, so the
 checked-in firmware uses the three-extra-IN-endpoint design.
 
+## 2026-06-08 Follow-Up Optimization Pass
+
+Parameter sweep:
+
+- Host chunk size `262144` bytes performs slightly better and more consistently
+  than `1048576` bytes for IN tests.
+- `async_depth` values `4`, `8`, and `16` are effectively equivalent once the
+  host has enough queued transfers.
+- `allin` was added to read all existing IN endpoints
+  (`0x81+0x85+0x86+0x87`) without adding new descriptors. It measured about
+  `324.73` Mbit/s, so the bottleneck is not simply the number of host-read IN
+  endpoints.
+
+Firmware experiments:
+
+- Moving LA IN resubmit into TinyUSB `xfer_isr` built, flashed, and enumerated,
+  but did not improve throughput (`triplein` remained about `323.42` Mbit/s).
+  The checked-in firmware keeps the conservative task-level callback path.
+- Passing a P4 L2MEM non-cache alias (`0x8ff...`) as the DWC2 IN DMA buffer
+  built and flashed, but the USB device did not enumerate. This experiment was
+  reverted. The DWC2 DMA register path appears to require the normal L2MEM
+  address domain used by TinyUSB/ESP-IDF.
+
+Current script defaults now use `262144` byte chunks for IN-focused tests, and
+`skill/sweep_hbprobe_in.py` records repeatable sweep data.
+
+Final verification after reverting non-beneficial firmware experiments:
+
+```powershell
+python .\skill\stress_hbprobe.py -t 3 -r 1 --skip-echo --timeout-ms 5000 --multi-in --triple-in --all-in --async-depth 8
+```
+
+- OUT: `238.95` Mbit/s
+- Single IN `0x81`: `180.23` Mbit/s
+- Dual IN `0x85+0x86`: `304.10` Mbit/s
+- Triple IN `0x85+0x86+0x87`: `323.62` Mbit/s
+- All existing IN `0x81+0x85+0x86+0x87`: `323.97` Mbit/s
+
+Short sweep:
+
+```powershell
+python .\skill\sweep_hbprobe_in.py --directions triplein,allin --chunk-sizes 262144,1048576 --depths 4,8 --seconds 2
+```
+
+- Best result: `allin`, chunk `262144`, depth `4`, `323.86` Mbit/s
+- Sweep output: `skill/hbprobe_in_sweep_results.json`
+
 ## Next Optimization Targets
 
-- Sweep async queue depth and transfer size on the PC side.
-- Reduce per-transfer completion cost in the firmware hot path.
+- Reduce or bypass repeated `esp_cache_msync()` clean cost for the static IN
+  source buffer without changing the DMA-visible address domain.
+- Inspect DWC2/TinyUSB DMA descriptor support to see whether larger chained IN
+  transfers can be submitted instead of a single `uint16_t` transfer length.
 - Verify DWC2 `GHWCFG2.arch` at runtime to confirm internal DMA mode.
-- Investigate why adding endpoint `0x88` breaks Windows enumeration.
+- Keep GPIO CH5/CH6/CH7 available for measuring submit/complete gaps during the
+  next low-level DWC2 experiment.

@@ -233,9 +233,9 @@ def test_echo(dev, seconds, chunk_size, timeout_ms):
 
 def main():
     parser = argparse.ArgumentParser(description="HBProbe ESP32-P4 USB HS bulk benchmark")
-    parser.add_argument("direction", choices=("out", "in", "multiin", "triplein", "echo", "stats"))
+    parser.add_argument("direction", choices=("out", "in", "multiin", "triplein", "allin", "echo", "stats"))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
-    parser.add_argument("-s", "--chunk-size", type=int, default=1024 * 1024)
+    parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
     parser.add_argument("--timeout-ms", type=int, default=2000)
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for IN")
@@ -253,6 +253,11 @@ def main():
         depth = args.async_depth if args.async_depth > 0 else 4
         test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
                             [EP_LA_IN0, EP_LA_IN1, EP_LA_IN2], INTERFACE_LA)
+        return
+    if args.direction == "allin":
+        depth = args.async_depth if args.async_depth > 0 else 4
+        test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
+                            [EP_IN, EP_LA_IN0, EP_LA_IN1, EP_LA_IN2], INTERFACE_LA)
         return
     dev = find_device()
     if args.direction == "out":
