@@ -379,3 +379,94 @@ Interpretation:
   use an ISR fast path for immediate single-IN resubmit, reduce per-transfer
   overhead, or define an alternate high-performance bridge/LA profile that
   reallocates IN endpoint budget when LA is not active.
+
+## 2026-06-08 Bridge Dual-IN FIFO Patch
+
+The Bridge dual-IN failure was confirmed to be FIFO allocation, not the
+endpoint-count limit. The ESP32-P4 HS spec allows eight active IN endpoints
+including EP0 IN. With Bridge `0x87` added, the product layout reaches exactly
+that count:
+
+```text
+EP0 IN
+0x81 DAP IN
+0x82 Bridge IN0
+0x83 CDC notification IN
+0x84 CDC data IN
+0x85 LA IN0
+0x86 LA IN1
+0x87 Bridge IN1
+```
+
+Patch applied in the vendored TinyUSB DWC2 driver:
+
+- Keep DAP, Bridge, and LA HS bulk IN FIFOs at `128 words` each, equal to one
+  `512 byte` HS bulk packet.
+- Shrink only CDC data IN `0x84` to `16 words` so the additional Bridge IN FIFO
+  fits.
+- Keep the normal RX FIFO sizing path, because shrinking RX FIFO made OUT
+  throughput drop sharply.
+
+The first experimental patch shrank DAP/Bridge bulk IN FIFOs to `64 words`.
+It enumerated but DAP/Bridge IN measured `0.00 MB/s`, confirming that those
+HS bulk IN FIFOs need at least one full-packet FIFO in this path.
+
+Current endpoint layout:
+
+```text
+DAP:    OUT 0x01, IN 0x81
+Bridge: OUT 0x02, OUT 0x07, IN 0x82, IN 0x87
+LA:     OUT 0x03, IN 0x85, IN 0x86
+CDC:    notify IN 0x83, data OUT 0x04, data IN 0x84
+```
+
+Validation:
+
+- Firmware build: pass.
+- Flash on `COM23`: pass.
+- Windows enumeration: pass.
+- Three-process WinUSB open test: pass for DAP, Bridge, and LA.
+
+Product-suite result:
+
+```powershell
+python .\skill\stress_hbprobe.py --product-targets -t 3 -r 1 --timeout-ms 5000 --async-depth 8
+python .\skill\evaluate_hbprobe_targets.py
+```
+
+- DAPLink v2 USB transport PC-to-device: `35.99 MB/s`, pass.
+- DAPLink v2 USB transport device-to-PC: `24.34 MB/s`, pass.
+- Bridge PC-to-device with dual OUT: `31.69 MB/s`, fail against `40 MB/s`.
+- Bridge device-to-PC with dual IN: `40.20 MB/s`, pass against `40 MB/s`.
+- LA device-to-PC: `39.96 MB/s`, slightly below `40 MB/s` in this product run.
+
+Direct Bridge IN comparison:
+
+```powershell
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgein1 -t 3 -s 262144 --timeout-ms 5000 --async-depth 8
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgein -t 3 -s 262144 --timeout-ms 5000 --async-depth 8
+```
+
+- Single Bridge IN `0x82`: `24.74 MB/s`.
+- Dual Bridge IN `0x82+0x87`: `40.03 MB/s`.
+
+IN sweep:
+
+```powershell
+python .\skill\sweep_hbprobe_in.py --directions in,bridgein,lain,allin --chunk-sizes 262144 --depths 4,8 --seconds 2 --timeout-ms 5000
+```
+
+- DAP IN: `24.44` to `24.47 MB/s`.
+- Bridge dual-IN: `39.87` to `39.99 MB/s`.
+- LA dual-IN: `39.99` to `40.15 MB/s`.
+- All current IN endpoints: best `40.93 MB/s`.
+
+Current interpretation:
+
+- Bridge can now reach LA-class IN throughput while preserving the three
+  independent WinUSB interfaces.
+- Bridge OUT is still the main gap. Dual OUT remains around `31-35 MB/s`, so
+  the next work should target OUT RX FIFO/resubmit cadence and host async write
+  behavior.
+- CDC data IN now uses a very small TX FIFO. CDC throughput still needs its own
+  benchmark before this FIFO patch can be considered production-safe.

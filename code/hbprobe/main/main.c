@@ -98,6 +98,7 @@ static void IRAM_ATTR source_submit_all(void)
 {
     source_submit_ep(HBPROBE_BULK_EP_IN);
     source_submit_ep(HBPROBE_BRIDGE_EP_IN);
+    source_submit_ep(HBPROBE_BRIDGE_EP_IN1);
     source_submit_ep(HBPROBE_LA_EP_IN0);
     source_submit_ep(HBPROBE_LA_EP_IN1);
 }
@@ -280,6 +281,7 @@ static bool vendor_ep_supported(uint8_t ep_addr)
            ep_addr == HBPROBE_BRIDGE_EP_OUT ||
            ep_addr == HBPROBE_BRIDGE_EP_IN ||
            ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
+           ep_addr == HBPROBE_BRIDGE_EP_IN1 ||
            ep_addr == HBPROBE_LA_EP_OUT ||
            ep_addr == HBPROBE_LA_EP_IN0 ||
            ep_addr == HBPROBE_LA_EP_IN1;
@@ -332,6 +334,7 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
 
     if (ep_addr == HBPROBE_BULK_EP_IN ||
         ep_addr == HBPROBE_BRIDGE_EP_IN ||
+        ep_addr == HBPROBE_BRIDGE_EP_IN1 ||
         ep_addr == HBPROBE_LA_EP_IN0 ||
         ep_addr == HBPROBE_LA_EP_IN1) {
         trace_pulse(TRACE_GPIO_DONE);

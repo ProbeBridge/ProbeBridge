@@ -25,6 +25,7 @@ EP_IN = 0x81
 EP_BRIDGE_OUT = 0x02
 EP_BRIDGE_IN = 0x82
 EP_BRIDGE_OUT1 = 0x07
+EP_BRIDGE_IN1 = 0x87
 EP_LA_OUT = 0x03
 EP_LA_IN0 = 0x85
 EP_LA_IN1 = 0x86
@@ -158,7 +159,7 @@ def interfaces_for_endpoints(endpoints):
     interfaces = []
     if EP_IN in endpoints:
         interfaces.append(INTERFACE_DAP)
-    if EP_BRIDGE_IN in endpoints:
+    if EP_BRIDGE_IN in endpoints or EP_BRIDGE_IN1 in endpoints:
         interfaces.append(INTERFACE_BRIDGE)
     if EP_LA_IN0 in endpoints or EP_LA_IN1 in endpoints:
         interfaces.append(INTERFACE_LA)
@@ -351,7 +352,7 @@ def main():
     parser = argparse.ArgumentParser(description="HBProbe ESP32-P4 USB HS bulk benchmark")
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
-        "in", "dapin", "bridgein", "lain", "multiin", "triplein", "allin", "echo", "stats"
+        "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -366,6 +367,11 @@ def main():
     if args.direction == "bridgein":
         depth = args.async_depth if args.async_depth > 0 else 4
         test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
+                            [EP_BRIDGE_IN, EP_BRIDGE_IN1], INTERFACE_BRIDGE)
+        return
+    if args.direction == "bridgein1":
+        depth = args.async_depth if args.async_depth > 0 else 4
+        test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
                             [EP_BRIDGE_IN], INTERFACE_BRIDGE)
         return
     if args.direction in ("lain", "multiin", "triplein"):
@@ -376,7 +382,7 @@ def main():
     if args.direction == "allin":
         depth = args.async_depth if args.async_depth > 0 else 4
         test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
-                            [EP_IN, EP_BRIDGE_IN, EP_LA_IN0, EP_LA_IN1], None)
+                            [EP_IN, EP_BRIDGE_IN, EP_BRIDGE_IN1, EP_LA_IN0, EP_LA_IN1], None)
         return
     if args.direction in ("out", "dapout"):
         test_out_ep(INTERFACE_DAP, EP_OUT, "PC -> P4 DAP bulk OUT", args.seconds,

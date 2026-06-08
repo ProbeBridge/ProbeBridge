@@ -13,7 +13,7 @@ Workspace-level helper scripts for the ESP32-P4 project in `code/hbprobe`.
   - `MI_04`: `HBProbe Logic Analyzer`
 - Benchmark endpoints:
   - DAP OUT/IN: `0x01`, `0x81`
-  - Bridge OUT/IN: `0x02`, `0x07`, `0x82`
+  - Bridge OUT/IN: `0x02`, `0x07`, `0x82`, `0x87`
   - LA OUT/IN: `0x03`, `0x85`, `0x86`
 - Logic analyzer GPIO trace:
   - `CH5` / GPIO5: IN submit pulse
@@ -73,6 +73,7 @@ python .\code\hbprobe\tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py bridgeout -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py bridgeout1 -t 10 -s 262144
 python .\code\hbprobe\tools\hbprobe_bulk.py bridgein -t 10 -s 262144 --async-depth 8
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgein1 -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py lain -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py out -t 10 -s 1048576

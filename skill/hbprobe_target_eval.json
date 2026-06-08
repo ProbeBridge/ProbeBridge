@@ -26,7 +26,7 @@
     {
       "name": "cmsis_dap_v2_pc_to_device",
       "unit": "MB/s",
-      "measured": 36.35,
+      "measured": 35.99,
       "minimum": 12.5,
       "stretch": null,
       "status": "pass"
@@ -34,7 +34,7 @@
     {
       "name": "cmsis_dap_v2_device_to_pc",
       "unit": "MB/s",
-      "measured": 25.6,
+      "measured": 24.34,
       "minimum": 12.5,
       "stretch": null,
       "status": "pass"
@@ -74,7 +74,7 @@
     {
       "name": "hb_bridge_pc_to_device",
       "unit": "MB/s",
-      "measured": 31.92,
+      "measured": 31.69,
       "minimum": 40,
       "stretch": 50,
       "status": "fail"
@@ -82,18 +82,18 @@
     {
       "name": "hb_bridge_device_to_pc",
       "unit": "MB/s",
-      "measured": 25.63,
+      "measured": 40.2,
       "minimum": 40,
       "stretch": 50,
-      "status": "fail"
+      "status": "pass"
     },
     {
       "name": "logic_analyzer_device_to_pc",
       "unit": "MB/s",
-      "measured": 40.09,
+      "measured": 39.96,
       "minimum": 40,
       "stretch": 50,
-      "status": "pass"
+      "status": "fail"
     }
   ]
 }
