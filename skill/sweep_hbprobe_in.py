@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "code" / "hbprobe" / "tools" / "hbprobe_bulk.py"
-RATE_RE = re.compile(r"^(?P<name>.*): (?P<mib>[0-9.]+) MiB in (?P<seconds>[0-9.]+)s, (?P<mbps>[0-9.]+) Mbit/s$")
+RATE_RE = re.compile(r"^(?P<name>.*): (?P<mib>[0-9.]+) MiB in (?P<seconds>[0-9.]+)s, (?P<mb_per_s>[0-9.]+) MB/s$")
 
 
 def parse_int_list(text: str) -> list[int]:
@@ -56,7 +56,7 @@ def run_case(direction: str, seconds: float, chunk_size: int, async_depth: int, 
                 "name": match.group("name"),
                 "mib": float(match.group("mib")),
                 "seconds": float(match.group("seconds")),
-                "mbps": float(match.group("mbps")),
+                "mb_per_s": float(match.group("mb_per_s")),
             })
     return result
 
@@ -77,8 +77,8 @@ def main() -> int:
             for depth in parse_int_list(args.depths):
                 result = run_case(direction, args.seconds, chunk_size, depth, args.timeout_ms)
                 results.append(result)
-                mbps = result.get("mbps")
-                rate = f"{mbps:.2f} Mbit/s" if mbps is not None else "no rate"
+                mb_per_s = result.get("mb_per_s")
+                rate = f"{mb_per_s:.2f} MB/s" if mb_per_s is not None else "no rate"
                 print(f"{direction:8s} chunk={chunk_size:7d} depth={depth:2d} rc={result['returncode']} {rate}")
                 if result["returncode"] != 0:
                     print(result["stderr"])
@@ -87,13 +87,13 @@ def main() -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(results, indent=2), encoding="utf-8")
 
-    ok = [item for item in results if "mbps" in item]
+    ok = [item for item in results if "mb_per_s" in item]
     if ok:
-        best = max(ok, key=lambda item: item["mbps"])
+        best = max(ok, key=lambda item: item["mb_per_s"])
         print(
             "best: "
             f"{best['direction']} chunk={best['chunk_size']} depth={best['async_depth']} "
-            f"{best['mbps']:.2f} Mbit/s"
+            f"{best['mb_per_s']:.2f} MB/s"
         )
     print(f"wrote {output}")
     return 0

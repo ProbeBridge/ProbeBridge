@@ -1,0 +1,99 @@
+{
+  "default_units": "MB/s payload",
+  "summary": {
+    "pass": 2,
+    "fail": 3,
+    "missing": 6,
+    "stretch_pass": 0
+  },
+  "metrics": [
+    {
+      "name": "cdc_acm_pc_to_device",
+      "unit": "MB/s",
+      "measured": null,
+      "minimum": 3.75,
+      "stretch": null,
+      "status": "missing"
+    },
+    {
+      "name": "cdc_acm_device_to_pc",
+      "unit": "MB/s",
+      "measured": null,
+      "minimum": 3.75,
+      "stretch": null,
+      "status": "missing"
+    },
+    {
+      "name": "cmsis_dap_v2_pc_to_device",
+      "unit": "MB/s",
+      "measured": 29.77,
+      "minimum": 12.5,
+      "stretch": null,
+      "status": "pass"
+    },
+    {
+      "name": "cmsis_dap_v2_device_to_pc",
+      "unit": "MB/s",
+      "measured": 25.4,
+      "minimum": 12.5,
+      "stretch": null,
+      "status": "pass"
+    },
+    {
+      "name": "cmsis_dap_v2_debug_download_to_ram",
+      "unit": "MB/s",
+      "measured": null,
+      "minimum": 4.0,
+      "stretch": null,
+      "status": "missing"
+    },
+    {
+      "name": "cmsis_dap_v2_target_interface_clock",
+      "unit": "MHz",
+      "measured": null,
+      "minimum": 50,
+      "stretch": null,
+      "status": "missing"
+    },
+    {
+      "name": "swo_sustained_usb_stream",
+      "unit": "MB/s",
+      "measured": null,
+      "minimum": 12.5,
+      "stretch": null,
+      "status": "missing"
+    },
+    {
+      "name": "swo_decoded_payload",
+      "unit": "MB/s",
+      "measured": null,
+      "minimum": 10,
+      "stretch": null,
+      "status": "missing"
+    },
+    {
+      "name": "hb_bridge_pc_to_device",
+      "unit": "MB/s",
+      "measured": 29.65,
+      "minimum": 40,
+      "stretch": 50,
+      "status": "fail"
+    },
+    {
+      "name": "hb_bridge_device_to_pc",
+      "unit": "MB/s",
+      "measured": 25.42,
+      "minimum": 40,
+      "stretch": 50,
+      "status": "fail"
+    },
+    {
+      "name": "logic_analyzer_device_to_pc",
+      "unit": "MB/s",
+      "measured": 39.9,
+      "minimum": 40,
+      "stretch": 50,
+      "status": "fail"
+    }
+  ]
+}

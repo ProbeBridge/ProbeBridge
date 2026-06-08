@@ -52,6 +52,7 @@ Run one-way throughput tests:
 python tools\hbprobe_bulk.py out -t 10 -s 1048576
 python tools\hbprobe_bulk.py in -t 10 -s 1048576
 python tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
+python tools\hbprobe_bulk.py bridgeout -t 10 -s 262144
 python tools\hbprobe_bulk.py bridgein -t 10 -s 262144 --async-depth 8
 python tools\hbprobe_bulk.py lain -t 10 -s 262144 --async-depth 8
 python tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8
@@ -70,6 +71,14 @@ On Windows, three product processes should open the WinUSB device interface
 path for `MI_02`, `MI_03`, or `MI_04` by `DeviceInterfaceGUIDs`. The libusb
 benchmark script is for throughput measurement and opens by VID/PID, which is
 not the intended multi-process production access path.
+
+Run the product target suite from the workspace root:
+
+```powershell
+cd G:\agent_test_project\daplinkv2_hw
+python .\skill\stress_hbprobe.py --product-targets -t 10 -r 3 --timeout-ms 5000 --async-depth 8
+python .\skill\evaluate_hbprobe_targets.py
+```
 
 ## Notes
 

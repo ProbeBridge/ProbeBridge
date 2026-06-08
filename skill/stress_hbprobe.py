@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_DIR = ROOT / "code" / "hbprobe"
 BENCH = PROJECT_DIR / "tools" / "hbprobe_bulk.py"
-RATE_RE = re.compile(r"^(?P<name>.*): (?P<mib>[0-9.]+) MiB in (?P<seconds>[0-9.]+)s, (?P<mbps>[0-9.]+) Mbit/s$")
+RATE_RE = re.compile(r"^(?P<name>.*): (?P<mib>[0-9.]+) MiB in (?P<seconds>[0-9.]+)s, (?P<mb_per_s>[0-9.]+) MB/s$")
 
 
 def run_case(direction, seconds, chunk_size, timeout_ms, async_depth=0):
@@ -45,7 +45,7 @@ def run_case(direction, seconds, chunk_size, timeout_ms, async_depth=0):
                 "name": match.group("name"),
                 "mib": float(match.group("mib")),
                 "seconds": float(match.group("seconds")),
-                "mbps": float(match.group("mbps")),
+                "mb_per_s": float(match.group("mb_per_s")),
             })
     return result
 
@@ -57,6 +57,10 @@ def main():
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
     parser.add_argument("--timeout-ms", type=int, default=3000)
     parser.add_argument("--skip-echo", action="store_true")
+    parser.add_argument("--product-targets", action="store_true",
+                        help="run the independent-function target suite")
+    parser.add_argument("--bridge-out", action="store_true",
+                        help="also test the bridge OUT endpoint interface")
     parser.add_argument("--multi-in", action="store_true",
                         help="also test the LA/User dual-IN endpoint interface")
     parser.add_argument("--triple-in", action="store_true",
@@ -72,7 +76,13 @@ def main():
     parser.add_argument("-o", "--output", default=str(ROOT / "skill" / "hbprobe_stress_results.json"))
     args = parser.parse_args()
 
-    directions = ["stats", "out", "in"]
+    if args.product_targets:
+        directions = ["stats", "dapout", "in", "bridgeout", "bridgein", "lain"]
+        args.skip_echo = True
+    else:
+        directions = ["stats", "dapout", "in"]
+    if args.bridge_out:
+        directions.append("bridgeout")
     if args.bridge_in:
         directions.append("bridgein")
     if args.la_in:
@@ -90,12 +100,12 @@ def main():
     for idx in range(args.repeat):
         for direction in directions:
             case_seconds = 0.1 if direction == "stats" else args.seconds
-            async_depth = args.async_depth if direction in ("bridgein", "lain", "multiin", "triplein", "allin") else 0
+            async_depth = args.async_depth if direction in ("in", "bridgein", "lain", "multiin", "triplein", "allin") else 0
             result = run_case(direction, case_seconds, args.chunk_size, args.timeout_ms, async_depth)
             result["iteration"] = idx + 1
             print(f"[{idx + 1}/{args.repeat}] {direction}: rc={result['returncode']}")
-            if "mbps" in result:
-                print(f"  {result['mbps']:.2f} Mbit/s")
+            if "mb_per_s" in result:
+                print(f"  {result['mb_per_s']:.2f} MB/s")
             elif result["stdout"]:
                 print(f"  {result['stdout']}")
             if result["stderr"]:

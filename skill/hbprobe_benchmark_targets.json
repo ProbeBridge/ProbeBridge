@@ -1,0 +1,75 @@
+{
+  "units": "MB/s payload",
+  "notes": [
+    "USB HS 60 MB/s is signaling line rate. HS bulk payload ceiling is about 53.248 MB/s.",
+    "near_480 targets use 50 MB/s payload as the engineering pass threshold.",
+    "FT2232H parity is treated as 40 MB/s payload unless a measured board-specific reference is supplied.",
+    "Bidirectional targets are per direction when a function runs independently."
+  ],
+  "targets": {
+    "cdc_acm": {
+      "description": "DAPLink CDC ACM virtual serial port",
+      "rx_direction": "pc_to_device",
+      "tx_direction": "device_to_pc",
+      "minimum_rx_mb_per_s": 3.75,
+      "minimum_tx_mb_per_s": 3.75,
+      "status": "target_defined_measurement_not_implemented"
+    },
+    "cmsis_dap_v2": {
+      "description": "DAPLink v2 debug interface on MI_02, aligned to top-tier SEGGER J-Link Pro/Ultra class debug capability",
+      "jlink_reference": {
+        "models": [
+          "J-Link Pro PoE",
+          "J-Link Pro",
+          "J-Link Ultra"
+        ],
+        "download_speed_into_ram_mb_per_s": 4.0,
+        "max_target_interface_speed_mhz": 50,
+        "max_swo_speed_mhz": 100,
+        "max_vcom_speed_mbd": 10
+      },
+      "out_direction": "pc_to_device",
+      "in_direction": "device_to_pc",
+      "minimum_out_mb_per_s": 12.5,
+      "minimum_in_mb_per_s": 12.5,
+      "minimum_debug_download_mb_per_s": 4.0,
+      "minimum_target_interface_speed_mhz": 50,
+      "directions": {
+        "out": "dapout",
+        "in": "in"
+      }
+    },
+    "swo": {
+      "description": "SWO capture and USB forwarding path associated with DAPLink debug",
+      "reference_swo_speed_mhz": 100,
+      "raw_line_rate_mb_per_s": 12.5,
+      "minimum_sustained_stream_mb_per_s": 12.5,
+      "minimum_decoded_payload_mb_per_s": 10,
+      "status": "target_defined_measurement_not_implemented"
+    },
+    "hb_bridge": {
+      "description": "USB to I2C/GPIO/SPI bridge WinUSB interface on MI_03",
+      "out_direction": "pc_to_device",
+      "in_direction": "device_to_pc",
+      "minimum_out_mb_per_s": 40,
+      "minimum_in_mb_per_s": 40,
+      "stretch_out_mb_per_s": 50,
+      "stretch_in_mb_per_s": 50,
+      "ft2232h_parity_mb_per_s": 40,
+      "directions": {
+        "out": "bridgeout",
+        "in": "bridgein"
+      }
+    },
+    "logic_analyzer": {
+      "description": "LA RLE stream WinUSB interface on MI_04",
+      "in_direction": "device_to_pc",
+      "minimum_in_mb_per_s": 40,
+      "stretch_in_mb_per_s": 50,
+      "ft2232h_parity_mb_per_s": 40,
+      "directions": {
+        "in": "lain"
+      }
+    }
+  }
+}

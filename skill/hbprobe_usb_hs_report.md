@@ -1,4 +1,4 @@
-# HBProbe USB HS Report
+﻿# HBProbe USB HS Report
 
 Date: 2026-06-08
 
@@ -57,18 +57,18 @@ This explains the observed parent composite-device error when adding endpoint
 `0x88` while keeping CDC ACM and the older single-vendor-interface benchmark
 layout.
 
-## 480 Mbit/s Target Interpretation
+## 60 MB/s USB HS Target Interpretation
 
 The benchmark scripts report application payload bytes per second. For USB 2.0
-high speed bulk transfers, `480 Mbit/s` is the signaling line rate, not the
+high speed bulk transfers, `60 MB/s` is the signaling line rate, not the
 maximum bulk payload rate. With 512-byte HS bulk packets and the usual maximum
 of 13 packets per 125 us microframe, the payload ceiling is:
 
 ```text
-512 bytes * 13 packets * 8000 microframes/s * 8 = 425.984 Mbit/s
+512 bytes * 13 packets * 8000 microframes/s = 53.248 MB/s
 ```
 
-The current triple-IN result of about `323 Mbit/s` is therefore roughly 76% of
+The current triple-IN result of about `40.38 MB/s` is therefore roughly 76% of
 the practical HS bulk payload ceiling, not 67% of a reachable payload target.
 The remaining gap is most likely a combination of DWC2 endpoint service cost,
 interrupt/callback overhead, Windows/libusb scheduling, and FIFO partitioning
@@ -85,10 +85,10 @@ python .\skill\stress_hbprobe.py -t 5 -r 2 --skip-echo --timeout-ms 5000 --multi
 
 Results:
 
-- OUT: `239.38`, `238.84` Mbit/s
-- Single IN `0x81`: `185.21`, `184.79` Mbit/s
-- Dual IN `0x85+0x86`: `306.33`, `306.53` Mbit/s
-- Triple IN `0x85+0x86+0x87`: `323.19`, `322.77` Mbit/s
+- OUT: `29.92`, `29.86 MB/s`
+- Single IN `0x81`: `23.15`, `23.10 MB/s`
+- Dual IN `0x85+0x86`: `38.29`, `38.32 MB/s`
+- Triple IN `0x85+0x86+0x87`: `40.40`, `40.35 MB/s`
 
 After adding GPIO trace pulses and restoring the stable DAPLink composite
 descriptor, a short verification run produced:
@@ -97,10 +97,10 @@ descriptor, a short verification run produced:
 python .\skill\stress_hbprobe.py -t 3 -r 1 --skip-echo --timeout-ms 5000 --multi-in --triple-in --async-depth 8
 ```
 
-- OUT: `238.63` Mbit/s
-- Single IN `0x81`: `180.37` Mbit/s
-- Dual IN `0x85+0x86`: `304.99` Mbit/s
-- Triple IN `0x85+0x86+0x87`: `322.91` Mbit/s
+- OUT: `29.83 MB/s`
+- Single IN `0x81`: `22.55 MB/s`
+- Dual IN `0x85+0x86`: `38.12 MB/s`
+- Triple IN `0x85+0x86+0x87`: `40.36 MB/s`
 
 Windows enumeration after flashing:
 
@@ -120,7 +120,7 @@ python .\skill\capture_hbprobe_gpio.py --bench triplein --bench-seconds 0.5 --sa
 
 The dual-IN and triple-IN tests prove that multiple IN endpoints hide part of
 the single-endpoint scheduling gap, but they do not yet reach the approximate
-426 Mbit/s HS bulk payload ceiling. A fourth IN endpoint experiment (`0x88`)
+53.25 MB/s HS bulk payload ceiling. A fourth IN endpoint experiment (`0x88`)
 caused Windows to report the parent composite device in error state, so the
 checked-in firmware uses the three-extra-IN-endpoint design.
 
@@ -134,13 +134,13 @@ Parameter sweep:
   host has enough queued transfers.
 - `allin` was added to read all existing IN endpoints
   (`0x81+0x85+0x86+0x87`) without adding new descriptors. It measured about
-  `324.73` Mbit/s, so the bottleneck is not simply the number of host-read IN
+  `40.59 MB/s`, so the bottleneck is not simply the number of host-read IN
   endpoints.
 
 Firmware experiments:
 
 - Moving LA IN resubmit into TinyUSB `xfer_isr` built, flashed, and enumerated,
-  but did not improve throughput (`triplein` remained about `323.42` Mbit/s).
+  but did not improve throughput (`triplein` remained about `40.43 MB/s`).
   The checked-in firmware keeps the conservative task-level callback path.
 - Passing a P4 L2MEM non-cache alias (`0x8ff...`) as the DWC2 IN DMA buffer
   built and flashed, but the USB device did not enumerate. This experiment was
@@ -156,11 +156,11 @@ Final verification after reverting non-beneficial firmware experiments:
 python .\skill\stress_hbprobe.py -t 3 -r 1 --skip-echo --timeout-ms 5000 --multi-in --triple-in --all-in --async-depth 8
 ```
 
-- OUT: `238.95` Mbit/s
-- Single IN `0x81`: `180.23` Mbit/s
-- Dual IN `0x85+0x86`: `304.10` Mbit/s
-- Triple IN `0x85+0x86+0x87`: `323.62` Mbit/s
-- All existing IN `0x81+0x85+0x86+0x87`: `323.97` Mbit/s
+- OUT: `29.87 MB/s`
+- Single IN `0x81`: `22.53 MB/s`
+- Dual IN `0x85+0x86`: `38.01 MB/s`
+- Triple IN `0x85+0x86+0x87`: `40.45 MB/s`
+- All existing IN `0x81+0x85+0x86+0x87`: `40.50 MB/s`
 
 Short sweep:
 
@@ -168,7 +168,7 @@ Short sweep:
 python .\skill\sweep_hbprobe_in.py --directions triplein,allin --chunk-sizes 262144,1048576 --depths 4,8 --seconds 2
 ```
 
-- Best result: `allin`, chunk `262144`, depth `4`, `323.86` Mbit/s
+- Best result: `allin`, chunk `262144`, depth `4`, `40.48 MB/s`
 - Sweep output: `skill/hbprobe_in_sweep_results.json`
 
 ## Next Optimization Targets
@@ -224,11 +224,11 @@ Single-process bulk verification:
 python .\skill\stress_hbprobe.py -t 3 -r 1 --skip-echo --timeout-ms 5000 --bridge-in --la-in --all-in --async-depth 8
 ```
 
-- OUT: `236.45` Mbit/s
-- DAP IN `0x81`: `201.62` Mbit/s
-- Bridge IN `0x82`: `202.73` Mbit/s
-- LA IN `0x85+0x86`: `319.35` Mbit/s
-- All current IN endpoints: `326.33` Mbit/s
+- OUT: `29.56 MB/s`
+- DAP IN `0x81`: `25.20 MB/s`
+- Bridge IN `0x82`: `25.34 MB/s`
+- LA IN `0x85+0x86`: `39.92 MB/s`
+- All current IN endpoints: `40.79 MB/s`
 
 Short sweep under the new interface layout:
 
@@ -236,5 +236,78 @@ Short sweep under the new interface layout:
 python .\skill\sweep_hbprobe_in.py --directions in,bridgein,lain,allin --chunk-sizes 262144 --depths 4,8 --seconds 2
 ```
 
-- Best result: `allin`, chunk `262144`, depth `8`, `327.11` Mbit/s
-- LA dual-IN result: `318.99` to `319.78` Mbit/s
+- Best result: `allin`, chunk `262144`, depth `8`, `40.84 MB/s`
+- LA dual-IN result: `39.98 MB/s`
+
+## 2026-06-08 Product Benchmark Targets
+
+The benchmark target matrix is now tracked in:
+
+```text
+skill/hbprobe_benchmark_targets.json
+```
+
+Target policy:
+
+- CDC ACM: at least `3.75 MB/s` in each direction when running alone.
+- DAPLink v2 / CMSIS-DAP v2: align to top-tier SEGGER J-Link Pro/Ultra
+  debug capability, using `4.0 MB/s` RAM download, `50 MHz` target interface,
+  and `100 MHz` SWO as the reference class. The USB bulk transport guard is
+  `12.5 MB/s` in each direction so the DAP transport is not the bottleneck for
+  J-Link-class debug and SWO traffic.
+- SWO: `100 MHz` sample/line reference, equivalent to `12.5 MB/s` raw line
+  rate. The sustained USB stream target is `12.5 MB/s`, with `10 MB/s` decoded
+  payload as the engineering minimum.
+- HB Bridge: at least FT2232H-parity class `40 MB/s` in each direction,
+  with `50 MB/s` payload as the stretch target for near-HS-line-rate work.
+- LA: at least FT2232H-parity class `40 MB/s` IN, with `50 MB/s`
+  payload as the stretch target.
+
+SEGGER reference used for the DAPLink target:
+
+- Current SEGGER J-Link comparison lists J-Link Pro PoE, J-Link Pro, and
+  J-Link Ultra at `4.0 MB/s` download into RAM, `50 MHz` max target interface
+  speed, `100 MHz` max SWO speed, and `10 MBd` max VCOM speed.
+- Official reference pages checked on 2026-06-08:
+  `https://www.segger.com/products/debug-probes/j-link/` and
+  `https://www.segger.com/products/debug-probes/j-link/models/j-link-ultra/`.
+
+The `50 MB/s` stretch target is used instead of literal `60 MB/s`
+because the scripts report payload rate, while `60 MB/s` is the USB HS
+signaling rate. The HS bulk payload ceiling is about `53.25 MB/s`.
+
+Current product target run:
+
+```powershell
+python .\skill\stress_hbprobe.py --product-targets -t 3 -r 1 --timeout-ms 5000 --async-depth 8
+python .\skill\evaluate_hbprobe_targets.py
+```
+
+Results:
+
+- CDC ACM PC-to-device: `missing`, measurement path not implemented yet.
+- CDC ACM device-to-PC: `missing`, measurement path not implemented yet.
+- DAPLink v2 USB transport PC-to-device: `29.77 MB/s`, pass against the
+  `12.5 MB/s` J-Link-class transport guard.
+- DAPLink v2 USB transport device-to-PC: `25.40 MB/s`, pass against the
+  `12.5 MB/s` J-Link-class transport guard.
+- DAPLink v2 RAM download-to-target benchmark: `missing`, needed to prove
+  the `4.0 MB/s` J-Link-class debug-download target.
+- DAPLink v2 target interface clock benchmark: `missing`, needed to prove
+  the `50 MHz` J-Link-class SWD/JTAG target.
+- SWO sustained USB stream: `missing`, needed to prove `12.5 MB/s`.
+- SWO decoded payload: `missing`, needed to prove `10 MB/s`.
+- HB Bridge PC-to-device: `29.65 MB/s`, fail against `40 MB/s`.
+- HB Bridge device-to-PC: `25.42 MB/s`, fail against `40 MB/s`.
+- LA device-to-PC: `39.90 MB/s`, fail against FT2232H-parity class
+  `40 MB/s` and below the `50 MB/s` stretch target.
+
+Next benchmark work:
+
+- Add a CDC ACM throughput mode before judging the CDC target.
+- Add a SWO capture/forward benchmark before judging the J-Link-class SWO
+  target.
+- Optimize Bridge OUT/IN independently; current bridge paths are still using
+  generic benchmark buffers and do not meet the FT2232H-parity target.
+- Replace the static LA source with the planned CPU producer/RLE ring benchmark
+  so LA IN reflects the real sampling pipeline.

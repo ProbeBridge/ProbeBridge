@@ -35,6 +35,19 @@ python .\skill\flash_hbprobe.py -p COM23
 
 ## Stress Test
 
+Run the product target suite:
+
+```powershell
+python .\skill\stress_hbprobe.py --product-targets -t 10 -r 3 --timeout-ms 5000 --async-depth 8
+python .\skill\evaluate_hbprobe_targets.py
+```
+
+Product targets are defined in:
+
+```text
+skill/hbprobe_benchmark_targets.json
+```
+
 Run the standard test set:
 
 ```powershell
@@ -57,6 +70,7 @@ Direct one-off commands:
 
 ```powershell
 python .\code\hbprobe\tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgeout -t 10 -s 262144
 python .\code\hbprobe\tools\hbprobe_bulk.py bridgein -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py lain -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8

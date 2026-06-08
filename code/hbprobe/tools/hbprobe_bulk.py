@@ -99,8 +99,25 @@ def ctrl_stats(dev):
 
 def rate_line(name, total, elapsed):
     mib = total / (1024 * 1024)
-    mbps = total * 8 / elapsed / 1_000_000
-    return f"{name}: {mib:.2f} MiB in {elapsed:.3f}s, {mbps:.2f} Mbit/s"
+    mb_per_s = total / elapsed / 1_000_000
+    return f"{name}: {mib:.2f} MiB in {elapsed:.3f}s, {mb_per_s:.2f} MB/s"
+
+
+def test_out_ep(interface, ep_out, label, seconds, chunk_size, timeout_ms):
+    dev = find_device(interface)
+    ctrl_reset(dev)
+    ctrl_set_mode(dev, MODE_SINK)
+    payload = bytes((i & 0xFF for i in range(chunk_size)))
+    total = 0
+    deadline = time.perf_counter() + seconds
+    start = time.perf_counter()
+    while time.perf_counter() < deadline:
+        total += dev.write(ep_out, payload, timeout=timeout_ms)
+    elapsed = time.perf_counter() - start
+    ctrl_set_mode(dev, MODE_IDLE)
+    print(rate_line(label, total, elapsed))
+    print("device:", ctrl_stats(dev))
+    usb.util.release_interface(dev, interface)
 
 
 def test_out(dev, seconds, chunk_size, timeout_ms):
@@ -114,7 +131,7 @@ def test_out(dev, seconds, chunk_size, timeout_ms):
         total += dev.write(EP_OUT, payload, timeout=timeout_ms)
     elapsed = time.perf_counter() - start
     ctrl_set_mode(dev, MODE_IDLE)
-    print(rate_line("PC -> P4 bulk OUT", total, elapsed))
+    print(rate_line("PC -> P4 DAP bulk OUT", total, elapsed))
     print("device:", ctrl_stats(dev))
 
 
@@ -252,7 +269,8 @@ def test_echo(dev, seconds, chunk_size, timeout_ms):
 def main():
     parser = argparse.ArgumentParser(description="HBProbe ESP32-P4 USB HS bulk benchmark")
     parser.add_argument("direction", choices=(
-        "out", "in", "dapin", "bridgein", "lain", "multiin", "triplein", "allin", "echo", "stats"
+        "out", "dapout", "bridgeout", "laout",
+        "in", "dapin", "bridgein", "lain", "multiin", "triplein", "allin", "echo", "stats"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -279,10 +297,20 @@ def main():
         test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
                             [EP_IN, EP_BRIDGE_IN, EP_LA_IN0, EP_LA_IN1], None)
         return
+    if args.direction in ("out", "dapout"):
+        test_out_ep(INTERFACE_DAP, EP_OUT, "PC -> P4 DAP bulk OUT", args.seconds,
+                    args.chunk_size, args.timeout_ms)
+        return
+    if args.direction == "bridgeout":
+        test_out_ep(INTERFACE_BRIDGE, EP_BRIDGE_OUT, "PC -> P4 bridge bulk OUT",
+                    args.seconds, args.chunk_size, args.timeout_ms)
+        return
+    if args.direction == "laout":
+        test_out_ep(INTERFACE_LA, EP_LA_OUT, "PC -> P4 LA control bulk OUT",
+                    args.seconds, args.chunk_size, args.timeout_ms)
+        return
     dev = find_device()
-    if args.direction == "out":
-        test_out(dev, args.seconds, args.chunk_size, args.timeout_ms)
-    elif args.direction == "in":
+    if args.direction == "in":
         test_in(dev, args.seconds, args.chunk_size, args.timeout_ms)
     elif args.direction == "echo":
         test_echo(dev, args.seconds, min(args.chunk_size, 65536), args.timeout_ms)
