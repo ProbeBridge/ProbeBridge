@@ -470,3 +470,42 @@ Current interpretation:
   behavior.
 - CDC data IN now uses a very small TX FIFO. CDC throughput still needs its own
   benchmark before this FIFO patch can be considered production-safe.
+
+## 2026-06-08 FIFO Budget and Best Measured Speed
+
+DWC2 FIFO basis:
+
+- ESP32-P4 HS DWC2 FIFO RAM: `1024 words` / `4096 bytes`.
+- DMA descriptor reserve with TinyUSB `ep_count=16`: `32 words`.
+- FIFO allocation top after DMA reserve: `992 words`.
+- Shared OUT RX FIFO: `304 words` / `1216 bytes`.
+- Total allocated IN TX FIFO: `674 words` / `2696 bytes`.
+- RX + IN TX FIFO currently used: `978 words` / `3912 bytes`.
+- Remaining margin before `dfifo_top`: `14 words` / `56 bytes`.
+
+Current per-function FIFO and highest measured payload speed:
+
+| Function | Interface | Endpoints | Dedicated IN TX FIFO | OUT FIFO Use | Highest Measured Speed |
+| --- | --- | --- | ---: | --- | --- |
+| EP0 control | control | IN `0x80`, OUT `0x00` | `16 words` / `64 bytes` | shared RX FIFO | not benchmarked |
+| CDC ACM notify | `MI_00/MI_01` | notify IN `0x83` | `2 words` / `8 bytes` | none | not benchmarked |
+| CDC ACM data | `MI_00/MI_01` | OUT `0x04`, IN `0x84` | `16 words` / `64 bytes` | shared RX FIFO | not benchmarked; target is `3.75 MB/s` each direction |
+| CMSIS-DAP v2 | `MI_02` | OUT `0x01`, IN `0x81` | `128 words` / `512 bytes` | shared RX FIFO | OUT `35.99 MB/s`, IN `24.47 MB/s` |
+| DAP SWO stream | `MI_02` planned path | likely DAP-side IN stream | included in DAP IN budget unless a new endpoint is added | shared RX FIFO for control | not benchmarked; target is `12.5 MB/s` raw stream, `10 MB/s` decoded |
+| HB Bridge | `MI_03` | OUT `0x02+0x07`, IN `0x82+0x87` | `256 words` / `1024 bytes` | shared RX FIFO | OUT `31.69 MB/s`, IN `40.20 MB/s` |
+| Logic Analyzer | `MI_04` | OUT `0x03`, IN `0x85+0x86` | `256 words` / `1024 bytes` | shared RX FIFO for control | IN `40.15 MB/s` |
+
+Aggregate observations:
+
+- OUT endpoints do not each own a separate TX FIFO. They share the single DWC2
+  RX FIFO, so adding OUT endpoints increases scheduling/resubmit pressure more
+  than static FIFO use.
+- The current active high-bandwidth IN budget is DAP `128 words`, Bridge
+  `256 words`, and LA `256 words`, for `640 words` / `2560 bytes`.
+- Bridge and LA both use dual IN endpoints with one 512-byte packet of TX FIFO
+  per endpoint. This is why both can reach about `40 MB/s` IN in isolation.
+- CDC data IN is intentionally reduced to `16 words`; CDC throughput still
+  needs a dedicated test before this FIFO tradeoff is production-safe.
+- `allin` is not a product function, but the best aggregate IN measurement so
+  far is `40.93 MB/s`, showing that the current limit is below the theoretical
+  HS bulk payload ceiling of about `53.25 MB/s`.
