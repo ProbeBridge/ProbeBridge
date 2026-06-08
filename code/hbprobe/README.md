@@ -1,0 +1,80 @@
+# HBProbe ESP32-P4 USB HS Bulk Benchmark
+
+This is the first firmware slice for validating the ESP32-P4 native USB 2.0
+High-Speed device port with raw vendor bulk endpoints.
+
+## Device
+
+- VID: `0x0D28`
+- PID: `0x0205`
+- Interfaces: CDC ACM + CMSIS-DAP v2 compatible vendor bulk
+- Vendor bulk interface: `MI_02`
+- Bulk OUT: `0x01`
+- Bulk IN: `0x81`
+- Extra benchmark bulk IN endpoints on `MI_02`: `0x85`, `0x86`, `0x87`
+- HS bulk MPS: `512`
+- FS fallback MPS: `64`
+
+The ESP32-P4 HS port uses the chip's dedicated USB 2.0 D+/D- pins. Do not plug
+the PC test cable into the USB-Serial-JTAG or the USB 1.1 GPIO port if your
+board exposes multiple USB connectors.
+
+## Build and Flash
+
+Install ESP-IDF with ESP32-P4 support, then:
+
+```powershell
+cd G:\agent_test_project\daplinkv2_hw\code\hbprobe
+idf.py set-target esp32p4
+idf.py build
+idf.py -p COMx flash monitor
+```
+
+`esp_tinyusb` is pulled by the ESP-IDF component manager from
+`main/idf_component.yml`.
+
+## PC Benchmark
+
+Install the Python dependency:
+
+```powershell
+cd G:\agent_test_project\daplinkv2_hw\code\hbprobe
+python -m pip install -r tools\requirements.txt
+```
+
+On Windows this uses the DAPLink HS WinUSB descriptor path for `0D28:0205`, so
+manual Zadig binding should not be needed. The Python requirements include
+`libusb-package` on Windows so PyUSB can load a libusb backend DLL. Linux
+normally works without Zadig, but udev permissions may be needed.
+
+Run one-way throughput tests:
+
+```powershell
+python tools\hbprobe_bulk.py out -t 10 -s 1048576
+python tools\hbprobe_bulk.py in -t 10 -s 1048576
+python tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
+python tools\hbprobe_bulk.py multiin -t 10 -s 1048576 --async-depth 8
+python tools\hbprobe_bulk.py triplein -t 10 -s 1048576 --async-depth 8
+python tools\hbprobe_bulk.py echo -t 10 -s 65536
+python tools\hbprobe_bulk.py stats
+```
+
+`out` measures PC-to-P4 bulk OUT sink throughput. `in` measures P4-to-PC bulk IN
+source throughput on endpoint `0x81`. `multiin` reads endpoints `0x85` and
+`0x86` concurrently. `triplein` reads endpoints `0x85`, `0x86`, and `0x87`
+concurrently through the same WinUSB interface to test whether multiple IN
+endpoints hide single-endpoint scheduling gaps. `echo` verifies bidirectional
+data correctness but is not the maximum one-way bandwidth case.
+
+## Notes
+
+The benchmark uses the CMSIS-DAP v2 vendor bulk interface so the measurement is
+dominated by USB bulk transfer scheduling and TinyUSB/DWC2 buffering.
+`0D28:0205` matches the DAPLink HS bulk project in `G:\daplink_hs\daplink` and
+is used here only for local compatibility testing; allocate or license a
+production VID/PID before shipping hardware.
+
+The hot source path submits DMA-capable RAM buffers directly with
+`usbd_edpt_xfer()`. Local submit and transfer-complete callbacks are marked
+`IRAM_ATTR`, and benchmark buffers use `DMA_ATTR` so they are not placed in
+PSRAM or QSPI flash.

@@ -1,0 +1,44 @@
+#pragma once
+
+#include <stdint.h>
+
+#define HBPROBE_USB_VID 0x0D28
+#define HBPROBE_USB_PID 0x0205
+
+#define HBPROBE_BULK_EP_OUT 0x01
+#define HBPROBE_BULK_EP_IN  0x81
+
+#define HBPROBE_CDC_EP_NOTIF 0x83
+#define HBPROBE_CDC_EP_OUT   0x04
+#define HBPROBE_CDC_EP_IN    0x84
+
+#define HBPROBE_LA_EP_IN0 0x85
+#define HBPROBE_LA_EP_IN1 0x86
+#define HBPROBE_LA_EP_IN2 0x87
+
+#define HBPROBE_REQ_SET_MODE  0x01
+#define HBPROBE_REQ_RESET     0x02
+#define HBPROBE_REQ_GET_STATS 0x03
+#define HBPROBE_REQ_MS_OS_20  0x20
+
+typedef enum {
+    HBPROBE_MODE_IDLE = 0,
+    HBPROBE_MODE_SINK = 1,
+    HBPROBE_MODE_SOURCE = 2,
+    HBPROBE_MODE_ECHO = 3,
+} hbprobe_mode_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t mode;
+    uint64_t rx_bytes;
+    uint64_t tx_bytes;
+    uint64_t rx_packets;
+    uint64_t tx_packets;
+    uint64_t rx_dropped;
+    uint32_t usb_speed;
+    uint32_t reserved;
+} hbprobe_stats_t;
+
+#define HBPROBE_STATS_MAGIC 0x48535034u

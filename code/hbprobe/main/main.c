@@ -1,0 +1,386 @@
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "esp_attr.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hbprobe_usb.h"
+#include "tinyusb.h"
+#include "tinyusb_default_config.h"
+#include "tusb.h"
+#include "device/usbd_pvt.h"
+
+static const char *TAG = "hbprobe";
+
+#define VENDOR_ITF 2
+#define USB_ITF 0
+#define TX_CHUNK 65024
+#define RX_CHUNK 32768
+
+const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
+const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
+const char **hbprobe_usb_string_descriptor(void);
+int hbprobe_usb_string_descriptor_count(void);
+const uint8_t *hbprobe_usb_fs_config_descriptor(void);
+const uint8_t *hbprobe_usb_hs_config_descriptor(void);
+const uint8_t *hbprobe_usb_ms_os_20_descriptor(void);
+uint16_t hbprobe_usb_ms_os_20_descriptor_len(void);
+
+static volatile hbprobe_mode_t s_mode = HBPROBE_MODE_IDLE;
+static volatile bool s_vendor_open = false;
+static hbprobe_stats_t s_stats;
+static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_buf[RX_CHUNK] __attribute__((aligned(4)));
+
+static void fill_tx_pattern(void)
+{
+    for (size_t i = 0; i < sizeof(s_tx_buf); ++i) {
+        s_tx_buf[i] = (uint8_t)(i ^ (i >> 8) ^ 0xA5);
+    }
+}
+
+static void reset_stats(void)
+{
+    memset(&s_stats, 0, sizeof(s_stats));
+    s_stats.magic = HBPROBE_STATS_MAGIC;
+    s_stats.version = 1;
+    s_stats.mode = s_mode;
+}
+
+static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
+{
+    if (s_mode != HBPROBE_MODE_SOURCE || !s_vendor_open) {
+        return false;
+    }
+
+    if (!usbd_edpt_claim(0, ep_addr)) {
+        return false;
+    }
+
+    if (!usbd_edpt_xfer(0, ep_addr, s_tx_buf, sizeof(s_tx_buf))) {
+        usbd_edpt_release(0, ep_addr);
+        return false;
+    }
+
+    s_stats.tx_bytes += sizeof(s_tx_buf);
+    s_stats.tx_packets++;
+    return true;
+}
+
+static void IRAM_ATTR source_submit_all(void)
+{
+    source_submit_ep(HBPROBE_BULK_EP_IN);
+    source_submit_ep(HBPROBE_LA_EP_IN0);
+    source_submit_ep(HBPROBE_LA_EP_IN1);
+    source_submit_ep(HBPROBE_LA_EP_IN2);
+}
+
+static bool IRAM_ATTR sink_submit_out(void)
+{
+    if (!s_vendor_open) {
+        return false;
+    }
+    if (!usbd_edpt_claim(0, HBPROBE_BULK_EP_OUT)) {
+        return false;
+    }
+    if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_OUT, s_rx_buf, sizeof(s_rx_buf))) {
+        usbd_edpt_release(0, HBPROBE_BULK_EP_OUT);
+        return false;
+    }
+    return true;
+}
+
+static void device_event_handler(tinyusb_event_t *event, void *arg)
+{
+    (void)arg;
+    switch (event->id) {
+    case TINYUSB_EVENT_ATTACHED:
+        ESP_LOGI(TAG, "USB attached on rhport %u", event->rhport);
+        break;
+    case TINYUSB_EVENT_DETACHED:
+        ESP_LOGI(TAG, "USB detached on rhport %u", event->rhport);
+        break;
+    default:
+        break;
+    }
+}
+
+static void set_mode(hbprobe_mode_t mode)
+{
+    if (mode > HBPROBE_MODE_ECHO) {
+        mode = HBPROBE_MODE_IDLE;
+    }
+    s_mode = mode;
+    s_stats.mode = mode;
+    if (mode == HBPROBE_MODE_SOURCE) {
+        source_submit_all();
+    } else if (mode == HBPROBE_MODE_SINK || mode == HBPROBE_MODE_ECHO) {
+        sink_submit_out();
+    }
+}
+
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
+                                tusb_control_request_t const *request)
+{
+    if (stage != CONTROL_STAGE_SETUP ||
+        request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) {
+        return true;
+    }
+
+    switch (request->bRequest) {
+    case HBPROBE_REQ_SET_MODE:
+        set_mode((hbprobe_mode_t)request->wValue);
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_RESET:
+        reset_stats();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_GET_STATS:
+        s_stats.mode = s_mode;
+        s_stats.usb_speed = tud_speed_get();
+        return tud_control_xfer(rhport, request, &s_stats, sizeof(s_stats));
+
+    case HBPROBE_REQ_MS_OS_20:
+        return tud_control_xfer(rhport, request,
+                                (void *)hbprobe_usb_ms_os_20_descriptor(),
+                                hbprobe_usb_ms_os_20_descriptor_len());
+
+    default:
+        return false;
+    }
+}
+
+void tud_vendor_rx_cb(uint8_t itf, const uint8_t *buffer, uint16_t bufsize)
+{
+    (void)itf;
+
+    hbprobe_mode_t mode = s_mode;
+    if (mode == HBPROBE_MODE_SINK) {
+        s_stats.rx_bytes += bufsize;
+        s_stats.rx_packets++;
+        return;
+    }
+
+    if (mode == HBPROBE_MODE_ECHO) {
+        s_stats.rx_bytes += bufsize;
+        s_stats.rx_packets++;
+
+        uint32_t off = 0;
+        while (off < bufsize) {
+            uint32_t written = tud_vendor_n_write(USB_ITF, buffer + off, bufsize - off);
+            if (written == 0) {
+                s_stats.rx_dropped += bufsize - off;
+                break;
+            }
+            off += written;
+            s_stats.tx_bytes += written;
+        }
+        if (off > 0) {
+            tud_vendor_n_write_flush(USB_ITF);
+            s_stats.tx_packets++;
+        }
+    }
+}
+
+void IRAM_ATTR tud_vendor_tx_cb(uint8_t itf, uint32_t sent_bytes)
+{
+    (void)itf;
+    (void)sent_bytes;
+    source_submit_ep(HBPROBE_BULK_EP_IN);
+}
+
+static void la_init(void)
+{
+}
+
+static bool la_deinit(void)
+{
+    return true;
+}
+
+static void la_reset(uint8_t rhport)
+{
+    (void)rhport;
+    s_vendor_open = false;
+}
+
+static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, uint16_t max_len)
+{
+    if (desc_intf->bInterfaceNumber != VENDOR_ITF) {
+        return 0;
+    }
+
+    uint8_t const *p_desc = (uint8_t const *)desc_intf + desc_intf->bLength;
+    uint8_t const *desc_end = (uint8_t const *)desc_intf + max_len;
+
+    while (p_desc + 1 < desc_end) {
+        uint8_t const len = p_desc[0];
+        uint8_t const type = p_desc[1];
+        if (len == 0 || p_desc + len > desc_end) {
+            return 0;
+        }
+        if (type == TUSB_DESC_INTERFACE) {
+            break;
+        }
+        if (type == TUSB_DESC_ENDPOINT) {
+            tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
+            if (desc_ep->bEndpointAddress == HBPROBE_BULK_EP_OUT ||
+                desc_ep->bEndpointAddress == HBPROBE_BULK_EP_IN ||
+                desc_ep->bEndpointAddress == HBPROBE_LA_EP_IN0 ||
+                desc_ep->bEndpointAddress == HBPROBE_LA_EP_IN1 ||
+                desc_ep->bEndpointAddress == HBPROBE_LA_EP_IN2) {
+                TU_ASSERT(usbd_edpt_open(rhport, desc_ep), 0);
+            }
+        }
+        p_desc += len;
+    }
+
+    s_vendor_open = true;
+    sink_submit_out();
+    return (uint16_t)(p_desc - (uint8_t const *)desc_intf);
+}
+
+static bool la_control_xfer_cb(uint8_t rhport, uint8_t stage,
+                               tusb_control_request_t const *request)
+{
+    return tud_vendor_control_xfer_cb(rhport, stage, request);
+}
+
+static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
+                                 xfer_result_t result, uint32_t xferred_bytes)
+{
+    (void)rhport;
+    (void)result;
+    (void)xferred_bytes;
+
+    if (ep_addr == HBPROBE_BULK_EP_IN ||
+        ep_addr == HBPROBE_LA_EP_IN0 ||
+        ep_addr == HBPROBE_LA_EP_IN1 ||
+        ep_addr == HBPROBE_LA_EP_IN2) {
+        source_submit_ep(ep_addr);
+    } else if (ep_addr == HBPROBE_BULK_EP_OUT) {
+        if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
+            s_stats.rx_bytes += xferred_bytes;
+            s_stats.rx_packets++;
+        }
+        sink_submit_out();
+    }
+    return true;
+}
+
+usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
+{
+    static usbd_class_driver_t const s_driver[] = {
+        {
+            .name = "HBProbe LA",
+            .init = la_init,
+            .deinit = la_deinit,
+            .reset = la_reset,
+            .open = la_open,
+            .control_xfer_cb = la_control_xfer_cb,
+            .xfer_cb = la_xfer_cb,
+            .xfer_isr = NULL,
+            .sof = NULL,
+        },
+    };
+
+    *driver_count = sizeof(s_driver) / sizeof(s_driver[0]);
+    return s_driver;
+}
+
+static void bulk_worker_task(void *arg)
+{
+    (void)arg;
+    int64_t last_log_us = esp_timer_get_time();
+    uint64_t last_rx = 0;
+    uint64_t last_tx = 0;
+
+    while (true) {
+        if (!s_vendor_open) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        hbprobe_mode_t mode = s_mode;
+
+        if (mode == HBPROBE_MODE_SINK) {
+            taskYIELD();
+        } else if (mode == HBPROBE_MODE_ECHO) {
+            while (tud_vendor_n_available(USB_ITF) > 0) {
+                uint32_t n = tud_vendor_n_read(USB_ITF, s_rx_buf, sizeof(s_rx_buf));
+                if (n == 0) {
+                    break;
+                }
+                s_stats.rx_bytes += n;
+                s_stats.rx_packets++;
+
+                if (mode == HBPROBE_MODE_ECHO) {
+                    uint32_t off = 0;
+                    while (off < n) {
+                        uint32_t can_write = tud_vendor_n_write_available(USB_ITF);
+                        if (can_write == 0) {
+                            tud_vendor_n_write_flush(USB_ITF);
+                            taskYIELD();
+                            continue;
+                        }
+                        uint32_t chunk = n - off;
+                        if (chunk > can_write) {
+                            chunk = can_write;
+                        }
+                        uint32_t written = tud_vendor_n_write(USB_ITF, s_rx_buf + off, chunk);
+                        off += written;
+                        s_stats.tx_bytes += written;
+                        if (written == 0) {
+                            taskYIELD();
+                        }
+                    }
+                    tud_vendor_n_write_flush(USB_ITF);
+                    s_stats.tx_packets++;
+                }
+            }
+        }
+
+        if (mode != HBPROBE_MODE_SOURCE) {
+            taskYIELD();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - last_log_us >= 1000000) {
+            uint64_t rx_delta = s_stats.rx_bytes - last_rx;
+            uint64_t tx_delta = s_stats.tx_bytes - last_tx;
+            ESP_LOGI(TAG, "mode=%u speed=%u rx=%" PRIu64 " B/s tx=%" PRIu64 " B/s",
+                     (unsigned)s_mode, (unsigned)tud_speed_get(), rx_delta, tx_delta);
+            last_rx = s_stats.rx_bytes;
+            last_tx = s_stats.tx_bytes;
+            last_log_us = now_us;
+        }
+    }
+}
+
+void app_main(void)
+{
+    fill_tx_pattern();
+    reset_stats();
+
+    tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
+    tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 10, 1);
+    tusb_cfg.descriptor.device = hbprobe_usb_device_descriptor();
+    tusb_cfg.descriptor.qualifier = hbprobe_usb_qualifier_descriptor();
+    tusb_cfg.descriptor.string = hbprobe_usb_string_descriptor();
+    tusb_cfg.descriptor.string_count = hbprobe_usb_string_descriptor_count();
+    tusb_cfg.descriptor.full_speed_config = hbprobe_usb_fs_config_descriptor();
+    tusb_cfg.descriptor.high_speed_config = hbprobe_usb_hs_config_descriptor();
+
+    ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
+    ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
+
+    xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
+}
