@@ -13,6 +13,10 @@ Workspace-level helper scripts for the ESP32-P4 project in `code/hbprobe`.
   - single IN: `0x81`
   - dual IN: `0x85`, `0x86`
   - triple IN: `0x85`, `0x86`, `0x87`
+- Logic analyzer GPIO trace:
+  - `CH5` / GPIO5: IN submit pulse
+  - `CH6` / GPIO6: IN transfer-complete callback pulse
+  - `CH7` / GPIO7: endpoint claim/xfer failure pulse
 
 Install Python dependencies:
 
@@ -55,4 +59,19 @@ python .\code\hbprobe\tools\hbprobe_bulk.py multiin -t 10 -s 1048576 --async-dep
 python .\code\hbprobe\tools\hbprobe_bulk.py triplein -t 10 -s 1048576 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py out -t 10 -s 1048576
 python .\code\hbprobe\tools\hbprobe_bulk.py stats
+```
+
+## GPIO Logic Analyzer Capture
+
+Capture CH5/CH6/CH7 and automatically start a short triple-IN benchmark after
+the Kingst LA5016 is armed:
+
+```powershell
+python .\skill\capture_hbprobe_gpio.py --bench triplein --bench-seconds 1 --samplerate 100MHz --samples 5000000
+```
+
+The default trigger is `CH5=r`. Captures are written under:
+
+```text
+capture/hbprobe_gpio
 ```

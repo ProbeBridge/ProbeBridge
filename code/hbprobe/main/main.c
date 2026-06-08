@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -21,6 +22,9 @@ static const char *TAG = "hbprobe";
 #define USB_ITF 0
 #define TX_CHUNK 65024
 #define RX_CHUNK 32768
+#define TRACE_GPIO_SUBMIT GPIO_NUM_5
+#define TRACE_GPIO_DONE GPIO_NUM_6
+#define TRACE_GPIO_ERROR GPIO_NUM_7
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -36,6 +40,12 @@ static volatile bool s_vendor_open = false;
 static hbprobe_stats_t s_stats;
 static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_buf[RX_CHUNK] __attribute__((aligned(4)));
+
+static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
+{
+    gpio_set_level(gpio_num, 1);
+    gpio_set_level(gpio_num, 0);
+}
 
 static void fill_tx_pattern(void)
 {
@@ -59,11 +69,14 @@ static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
     }
 
     if (!usbd_edpt_claim(0, ep_addr)) {
+        trace_pulse(TRACE_GPIO_ERROR);
         return false;
     }
 
+    trace_pulse(TRACE_GPIO_SUBMIT);
     if (!usbd_edpt_xfer(0, ep_addr, s_tx_buf, sizeof(s_tx_buf))) {
         usbd_edpt_release(0, ep_addr);
+        trace_pulse(TRACE_GPIO_ERROR);
         return false;
     }
 
@@ -263,6 +276,7 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         ep_addr == HBPROBE_LA_EP_IN0 ||
         ep_addr == HBPROBE_LA_EP_IN1 ||
         ep_addr == HBPROBE_LA_EP_IN2) {
+        trace_pulse(TRACE_GPIO_DONE);
         source_submit_ep(ep_addr);
     } else if (ep_addr == HBPROBE_BULK_EP_OUT) {
         if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
@@ -367,6 +381,18 @@ static void bulk_worker_task(void *arg)
 
 void app_main(void)
 {
+    const gpio_config_t trace_gpio_config = {
+        .pin_bit_mask = BIT64(TRACE_GPIO_SUBMIT) | BIT64(TRACE_GPIO_DONE) | BIT64(TRACE_GPIO_ERROR),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&trace_gpio_config));
+    gpio_set_level(TRACE_GPIO_SUBMIT, 0);
+    gpio_set_level(TRACE_GPIO_DONE, 0);
+    gpio_set_level(TRACE_GPIO_ERROR, 0);
+
     fill_tx_pattern();
     reset_stats();
 
