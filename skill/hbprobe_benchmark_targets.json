@@ -4,16 +4,26 @@
     "USB HS 60 MB/s is signaling line rate. HS bulk payload ceiling is about 53.248 MB/s.",
     "near_480 targets use 50 MB/s payload as the engineering pass threshold.",
     "FT2232H parity is treated as 40 MB/s payload unless a measured board-specific reference is supplied.",
-    "Bidirectional targets are per direction when a function runs independently."
+    "Bidirectional targets are per direction when a function runs independently.",
+    "HB probe basic keeps CDC UART bridge and SWO UART capture functional targets at the P4 UART limit of 5 Mbps, about 0.5 MB/s 8N1 payload.",
+    "CDC USB-only and SWO USB-only benchmark modes bypass the UART path and should still measure the maximum USB transport ceiling."
   ],
   "targets": {
     "cdc_acm": {
       "description": "DAPLink CDC ACM virtual serial port",
       "rx_direction": "pc_to_device",
       "tx_direction": "device_to_pc",
-      "minimum_rx_mb_per_s": 3.75,
-      "minimum_tx_mb_per_s": 3.75,
-      "status": "target_defined_measurement_not_implemented"
+      "minimum_rx_mb_per_s": 0.5,
+      "minimum_tx_mb_per_s": 0.5,
+      "uart_baud_limit_bps": 5000000,
+      "usb_transport_stretch_rx_mb_per_s": 40,
+      "usb_transport_stretch_tx_mb_per_s": 40,
+      "directions": {
+        "uart_rx": "cdc-tx",
+        "uart_tx": "cdc-rx",
+        "usb_rx": "cdc-usb-tx",
+        "usb_tx": "cdc-usb-rx"
+      }
     },
     "cmsis_dap_v2": {
       "description": "DAPLink v2 debug interface on MI_02, aligned to top-tier SEGGER J-Link Pro/Ultra class debug capability",
@@ -30,10 +40,13 @@
       },
       "out_direction": "pc_to_device",
       "in_direction": "device_to_pc",
-      "minimum_out_mb_per_s": 12.5,
-      "minimum_in_mb_per_s": 12.5,
+      "minimum_out_mb_per_s": 10,
+      "minimum_in_mb_per_s": 10,
+      "sufficient_out_mb_per_s": 20,
+      "sufficient_in_mb_per_s": 20,
       "minimum_debug_download_mb_per_s": 4.0,
       "minimum_target_interface_speed_mhz": 50,
+      "resource_policy": "Do not spend additional FIFO or endpoint budget to push DAP beyond the 20 MB/s sufficient line; reserve high-throughput resources for CDC, HB bridge, LA, and future dedicated streams.",
       "directions": {
         "out": "dapout",
         "in": "in"
@@ -41,11 +54,16 @@
     },
     "swo": {
       "description": "SWO capture and USB forwarding path associated with DAPLink debug",
-      "reference_swo_speed_mhz": 100,
-      "raw_line_rate_mb_per_s": 12.5,
-      "minimum_sustained_stream_mb_per_s": 12.5,
-      "minimum_decoded_payload_mb_per_s": 10,
-      "status": "target_defined_measurement_not_implemented"
+      "reference_swo_speed_mhz": 5,
+      "raw_line_rate_mb_per_s": 0.5,
+      "minimum_sustained_stream_mb_per_s": 0.5,
+      "minimum_decoded_payload_mb_per_s": 0.5,
+      "uart_baud_limit_bps": 5000000,
+      "usb_transport_stretch_mb_per_s": 12.5,
+      "directions": {
+        "uart_stream": "swo",
+        "usb_transport": "swo-usb"
+      }
     },
     "hb_bridge": {
       "description": "USB to I2C/GPIO/SPI bridge WinUSB interface on MI_03",

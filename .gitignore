@@ -1,3 +1,14 @@
 __pycache__/
 *.py[cod]
 capture/
+code/h750tb/build/
+code/h750tb/Drivers/CMSIS/Core/
+code/h750tb/Drivers/CMSIS/Core_A/
+code/h750tb/Drivers/CMSIS/docs/
+code/h750tb/Drivers/CMSIS/DSP/
+code/h750tb/Drivers/CMSIS/NN/
+code/h750tb/Drivers/CMSIS/RTOS/
+code/h750tb/Drivers/CMSIS/RTOS2/
+code/h750tb/Drivers/CMSIS/Device/ST/STM32H7xx/Source/
+code/h750tb/Drivers/CMSIS/Device/ST/STM32H7xx/LICENSE.txt
+code/h750tb/Drivers/CMSIS/LICENSE.txt

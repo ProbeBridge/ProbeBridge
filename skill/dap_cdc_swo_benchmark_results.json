@@ -1,0 +1,9 @@
+{
+  "vendor": "Arm",
+  "product": "DAPLink CMSIS-DAP",
+  "serial": "0001A0000000",
+  "capabilities": "15",
+  "packet_size": 512,
+  "mode": "dap-info",
+  "timestamp": "2026-06-08T16:38:47+0800"
+}

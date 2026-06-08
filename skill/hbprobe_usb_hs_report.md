@@ -509,3 +509,92 @@ Aggregate observations:
 - `allin` is not a product function, but the best aggregate IN measurement so
   far is `40.93 MB/s`, showing that the current limit is below the theoretical
   HS bulk payload ceiling of about `53.25 MB/s`.
+
+## 2026-06-08 HB Probe Basic DAP/CDC/SWO Pass
+
+Scope correction:
+
+- This firmware pass is the **HB probe basic** profile.
+- The active USB descriptor is CDC ACM plus CMSIS-DAP v2 only:
+  - `MI_00/MI_01`: CDC ACM, interface string `HB Probe Basic CDC`.
+  - `MI_02`: WinUSB CMSIS-DAP v2, interface string `HB Probe Basic CMSIS-DAP v2`.
+- Bridge and LA product endpoints are intentionally not present in this basic
+  descriptor. Product-profile Bridge/LA measurements above remain historical
+  data from the full composite profile, not this basic firmware image.
+
+Build and flash:
+
+- ESP32-P4 build: pass.
+- Flash on `COM23`: pass.
+- Latest flashed image size: `0x91c80`; app partition free space remains `43%`.
+- Windows CDC port after re-enumeration: `COM26`.
+
+Windows CDC display name:
+
+- Firmware strings were changed to `HB Probe Basic` and `HB Probe Basic CDC`.
+- Windows still displays the inbox `usbser.sys` port as `USB Serial Device
+  (COM26)` / `USB 串行设备 (COM26)` on this machine.
+- Added `skill/set_hbprobe_cdc_friendly_name.ps1` for a local administrator
+  FriendlyName override such as `HB Probe Basic CDC (COM26)`. This is a local
+  Device Manager display-name override, not a USB descriptor requirement.
+
+DAPLink v2 status:
+
+```json
+{
+  "vendor": "Arm",
+  "product": "DAPLink CMSIS-DAP",
+  "serial": "0001A0000000",
+  "capabilities": "15",
+  "packet_size": 512
+}
+```
+
+Measured basic-profile throughput:
+
+| Path | Command | Result |
+| --- | --- | ---: |
+| EP0 stats control read | `benchmark_dap_cdc_swo.py ep0 -t 3` | `0.313 MB/s` |
+| CDC USB-only device-to-PC | `benchmark_dap_cdc_swo.py cdc-usb-rx --port COM26 -t 3` | `9.339 MB/s` |
+| CDC USB-only PC-to-device | `benchmark_dap_cdc_swo.py cdc-usb-tx --port COM26 -t 3` | `1.024 MB/s` |
+| CDC USB-only bidirectional | `benchmark_dap_cdc_swo.py cdc-usb-bidir --port COM26 -t 3` | RX `9.116 MB/s`, TX `2.279 MB/s` |
+| CMSIS-DAP `SWO_Data` synthetic USB transport | `benchmark_dap_cdc_swo.py swo-usb -t 3` | `3.627 MB/s` |
+| Raw CMSIS-DAP bulk OUT | `hbprobe_bulk.py out -t 3 -s 262144` | `35.81 MB/s` |
+| Raw CMSIS-DAP bulk IN | `hbprobe_bulk.py in -t 3 -s 524288 --async-depth 16` | `25.86 MB/s` |
+
+Interpretation:
+
+- DAP raw bulk IN/OUT is already far above the practical debug requirement.
+  The target file now treats `10 MB/s` as the DAP minimum and `20 MB/s` as the
+  sufficient line. Do not spend more FIFO or endpoint budget on DAP throughput;
+  reserve those resources for CDC, HB bridge, LA, and future dedicated streams.
+- The `SWO_Data` benchmark is a CMSIS-DAP command/response loop with about
+  `508` bytes per transaction, so `3.627 MB/s` reflects protocol polling
+  overhead rather than the USB HS bulk ceiling.
+- CDC ACM on Windows is limited by the `usbser.sys`/COM-port path and is not a
+  valid proxy for raw HS bulk maximum throughput. The real UART CDC and SWO
+  functional paths remain limited by the ESP32-P4 UART requirement of
+  `5 Mbps`, about `0.5 MB/s` of 8N1 payload.
+
+H750 target status:
+
+- `code/h750tb` Cube Makefile project builds successfully.
+- P4 CMSIS-DAP v2 is visible to pyOCD as `Arm HB Probe Basic`, serial
+  `0001A0000000`.
+- OpenOCD can open the CMSIS-DAP v2 interface and reports SWD/SWO-UART support,
+  but cannot read the STM32H750 DP IDR:
+
+```text
+Error: Error connecting DP: cannot read IDR
+```
+
+- Retried at `1000 kHz` and `100 kHz`; both failed the same way.
+- Attempted Kingst LA5016 capture on SWDIO `CH8`, SWCLK `CH9`, SWO `CH10` with
+  trigger `CH9=r`. The capture did not produce an `.sr` file, consistent with
+  no observed SWCLK trigger during the OpenOCD attempt. The next SWD debug step
+  should first verify P4 GPIO48 toggling with a simple GPIO/DAP_SWJ_Clock test,
+  then convert any successful capture using:
+
+```powershell
+python .\skill\sr_to_dsview_fast.py <input.sr> --force
+```

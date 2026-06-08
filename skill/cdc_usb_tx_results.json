@@ -1,0 +1,10 @@
+{
+  "direction": "cdc_usb_pc_to_device",
+  "port": "COM26",
+  "baud": 5000000,
+  "bytes": 3076096,
+  "seconds": 3.003282000310719,
+  "mb_per_s": 1.0242448094057592,
+  "mode": "cdc-usb-tx",
+  "timestamp": "2026-06-08T16:56:10+0800"
+}

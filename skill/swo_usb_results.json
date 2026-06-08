@@ -1,0 +1,11 @@
+{
+  "direction": "swo_synthetic_usb_transport",
+  "baud": 5000000,
+  "reads": 21420,
+  "bytes": 10881360,
+  "seconds": 3.00003350013867,
+  "mb_per_s": 3.6270794974446225,
+  "cleanup_warning": "failed to disable synthetic SWO mode: [Errno 13] Access denied (insufficient permissions)",
+  "mode": "swo-usb",
+  "timestamp": "2026-06-08T16:57:11+0800"
+}

@@ -25,6 +25,8 @@
 #define HBPROBE_REQ_SET_MODE  0x01
 #define HBPROBE_REQ_RESET     0x02
 #define HBPROBE_REQ_GET_STATS 0x03
+#define HBPROBE_REQ_SET_CDC_MODE 0x04
+#define HBPROBE_REQ_SET_SWO_SYNTHETIC 0x05
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -33,6 +35,14 @@ typedef enum {
     HBPROBE_MODE_SOURCE = 2,
     HBPROBE_MODE_ECHO = 3,
 } hbprobe_mode_t;
+
+typedef enum {
+    HBPROBE_CDC_MODE_UART = 0,
+    HBPROBE_CDC_MODE_SINK = 1,
+    HBPROBE_CDC_MODE_SOURCE = 2,
+    HBPROBE_CDC_MODE_ECHO = 3,
+    HBPROBE_CDC_MODE_BIDIR = 4,
+} hbprobe_cdc_mode_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

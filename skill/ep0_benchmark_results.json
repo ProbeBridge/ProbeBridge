@@ -1,0 +1,9 @@
+{
+  "direction": "ep0_device_to_pc",
+  "transfers": 16757,
+  "bytes": 938392,
+  "seconds": 3.000159699935466,
+  "mb_per_s": 0.31278068298170425,
+  "mode": "ep0",
+  "timestamp": "2026-06-08T16:55:56+0800"
+}

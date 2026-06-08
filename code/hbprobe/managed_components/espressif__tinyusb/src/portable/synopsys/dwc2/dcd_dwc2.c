@@ -181,14 +181,7 @@ TU_ATTR_ALWAYS_INLINE static inline uint16_t calc_device_grxfsiz(uint16_t larges
 
 static uint16_t tx_fifo_words_for_ep(uint8_t epnum, uint16_t default_words) {
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
-  // HBProbe ESP32-P4 HS composite needs seven non-control IN endpoints. Keep
-  // HS bulk endpoints at one 512-byte packet and shrink only CDC data IN.
-  switch (epnum) {
-    case 4: // CDC data IN 0x84
-      return tu_min16(default_words, 16);
-    default:
-      break;
-  }
+  (void) epnum;
 #endif
   return default_words;
 }

@@ -1,0 +1,72 @@
+#include "hbprobe_dap.h"
+
+#include <string.h>
+
+#include "DAP_config.h"
+#include "DAP.h"
+#include "driver/gpio.h"
+#include "esp_check.h"
+
+static const char *s_unique_id = "0001A0000000";
+static const char *s_version = "0.2.0";
+
+const char *info_get_unique_id(void)
+{
+    return s_unique_id;
+}
+
+const char *info_get_version(void)
+{
+    return s_version;
+}
+
+void hbprobe_dap_port_setup(void)
+{
+    const gpio_config_t swclk_config = {
+        .pin_bit_mask = BIT64(PIN_SWCLK_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&swclk_config);
+
+    const gpio_config_t swdio_config = {
+        .pin_bit_mask = BIT64(PIN_SWDIO_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&swdio_config);
+
+    gpio_set_level(PIN_SWCLK_GPIO, 1);
+    gpio_set_level(PIN_SWDIO_GPIO, 1);
+}
+
+uint8_t hbprobe_dap_reset_target(void)
+{
+    return 0;
+}
+
+void hbprobe_dap_init(void)
+{
+    hbprobe_dap_port_setup();
+    DAP_Setup();
+}
+
+size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,
+                                  uint8_t *response, size_t response_capacity)
+{
+    if (request_len == 0 || response_capacity == 0) {
+        return 0;
+    }
+
+    uint32_t counts = DAP_ProcessCommand(request, response);
+    size_t response_len = counts & 0xFFFFU;
+    if (response_len > response_capacity) {
+        response[0] = 0xFFU;
+        return 1;
+    }
+    return response_len;
+}

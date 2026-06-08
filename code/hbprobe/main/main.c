@@ -4,12 +4,15 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "driver/uart.h"
 #include "esp_attr.h"
+#include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hbprobe_dap.h"
 #include "hbprobe_usb.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
@@ -31,6 +34,11 @@ static const char *TAG = "hbprobe";
 #define TRACE_GPIO_SUBMIT GPIO_NUM_5
 #define TRACE_GPIO_DONE GPIO_NUM_6
 #define TRACE_GPIO_ERROR GPIO_NUM_7
+#define TARGET_UART UART_NUM_1
+#define TARGET_UART_RX_GPIO GPIO_NUM_26
+#define TARGET_UART_TX_GPIO GPIO_NUM_33
+#define TARGET_UART_DEFAULT_BAUD 5000000
+#define CDC_CHUNK 4096
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -42,13 +50,18 @@ const uint8_t *hbprobe_usb_ms_os_20_descriptor(void);
 uint16_t hbprobe_usb_ms_os_20_descriptor_len(void);
 
 static volatile hbprobe_mode_t s_mode = HBPROBE_MODE_IDLE;
+static volatile hbprobe_cdc_mode_t s_cdc_mode = HBPROBE_CDC_MODE_UART;
 static volatile uint32_t s_vendor_open_mask = 0;
 static hbprobe_stats_t s_stats;
 static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
 static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_dap_resp_buf[TX_CHUNK] __attribute__((aligned(64)));
+static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
+static volatile bool s_dap_response_busy;
 
 static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
 {
@@ -96,11 +109,17 @@ static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
 
 static void IRAM_ATTR source_submit_all(void)
 {
-    source_submit_ep(HBPROBE_BULK_EP_IN);
-    source_submit_ep(HBPROBE_BRIDGE_EP_IN);
-    source_submit_ep(HBPROBE_BRIDGE_EP_IN1);
-    source_submit_ep(HBPROBE_LA_EP_IN0);
-    source_submit_ep(HBPROBE_LA_EP_IN1);
+    if (s_vendor_open_mask & DAP_OPEN_BIT) {
+        source_submit_ep(HBPROBE_BULK_EP_IN);
+    }
+    if (s_vendor_open_mask & BRIDGE_OPEN_BIT) {
+        source_submit_ep(HBPROBE_BRIDGE_EP_IN);
+        source_submit_ep(HBPROBE_BRIDGE_EP_IN1);
+    }
+    if (s_vendor_open_mask & LA_OPEN_BIT) {
+        source_submit_ep(HBPROBE_LA_EP_IN0);
+        source_submit_ep(HBPROBE_LA_EP_IN1);
+    }
 }
 
 static uint8_t *IRAM_ATTR sink_buf_for_ep(uint8_t ep_addr)
@@ -132,12 +151,35 @@ static bool IRAM_ATTR sink_submit_out_ep(uint8_t ep_addr)
     return true;
 }
 
+static void target_uart_init(void)
+{
+    const uart_config_t uart_config = {
+        .baud_rate = TARGET_UART_DEFAULT_BAUD,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
+    };
+
+    ESP_ERROR_CHECK(uart_driver_install(TARGET_UART, 64 * 1024, 16 * 1024, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(TARGET_UART, &uart_config));
+    ESP_ERROR_CHECK(uart_set_pin(TARGET_UART, TARGET_UART_TX_GPIO, TARGET_UART_RX_GPIO,
+                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+}
+
 static void IRAM_ATTR sink_submit_all_out(void)
 {
-    sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-    sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT);
-    sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT1);
-    sink_submit_out_ep(HBPROBE_LA_EP_OUT);
+    if (s_vendor_open_mask & DAP_OPEN_BIT) {
+        sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+    }
+    if (s_vendor_open_mask & BRIDGE_OPEN_BIT) {
+        sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT);
+        sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT1);
+    }
+    if (s_vendor_open_mask & LA_OPEN_BIT) {
+        sink_submit_out_ep(HBPROBE_LA_EP_OUT);
+    }
 }
 
 static void device_event_handler(tinyusb_event_t *event, void *arg)
@@ -190,6 +232,18 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         s_stats.mode = s_mode;
         s_stats.usb_speed = tud_speed_get();
         return tud_control_xfer(rhport, request, &s_stats, sizeof(s_stats));
+
+    case HBPROBE_REQ_SET_CDC_MODE:
+        if (request->wValue <= HBPROBE_CDC_MODE_BIDIR) {
+            s_cdc_mode = (hbprobe_cdc_mode_t)request->wValue;
+        } else {
+            s_cdc_mode = HBPROBE_CDC_MODE_UART;
+        }
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_SET_SWO_SYNTHETIC:
+        hbprobe_swo_set_synthetic(request->wValue != 0);
+        return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_MS_OS_20:
         return tud_control_xfer(rhport, request,
@@ -330,7 +384,6 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
 {
     (void)rhport;
     (void)result;
-    (void)xferred_bytes;
 
     if (ep_addr == HBPROBE_BULK_EP_IN ||
         ep_addr == HBPROBE_BRIDGE_EP_IN ||
@@ -338,16 +391,49 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         ep_addr == HBPROBE_LA_EP_IN0 ||
         ep_addr == HBPROBE_LA_EP_IN1) {
         trace_pulse(TRACE_GPIO_DONE);
-        source_submit_ep(ep_addr);
+        if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
+            s_dap_response_busy = false;
+            sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+        } else {
+            source_submit_ep(ep_addr);
+        }
     } else if (ep_addr == HBPROBE_BULK_EP_OUT ||
                ep_addr == HBPROBE_BRIDGE_EP_OUT ||
                ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
                ep_addr == HBPROBE_LA_EP_OUT) {
-        if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
+        if (ep_addr == HBPROBE_BULK_EP_OUT &&
+            s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
+            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, sizeof(s_rx_dap_buf),
+                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                                ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+            if (rx_sync != ESP_OK) {
+                trace_pulse(TRACE_GPIO_ERROR);
+            }
+            size_t response_len = hbprobe_dap_process_packet(s_rx_dap_buf, xferred_bytes,
+                                                             s_dap_resp_buf, sizeof(s_dap_resp_buf));
+            if (response_len != 0 && usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
+                esp_err_t tx_sync = esp_cache_msync(s_dap_resp_buf, 512,
+                                                    ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                                    ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+                if (tx_sync != ESP_OK) {
+                    trace_pulse(TRACE_GPIO_ERROR);
+                }
+                s_dap_response_busy = true;
+                if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, s_dap_resp_buf, response_len)) {
+                    s_dap_response_busy = false;
+                    usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
+                    sink_submit_out_ep(ep_addr);
+                }
+            } else {
+                sink_submit_out_ep(ep_addr);
+            }
+        } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
             s_stats.rx_bytes += xferred_bytes;
             s_stats.rx_packets++;
+            sink_submit_out_ep(ep_addr);
+        } else {
+            sink_submit_out_ep(ep_addr);
         }
-        sink_submit_out_ep(ep_addr);
     }
     return true;
 }
@@ -443,6 +529,91 @@ static void bulk_worker_task(void *arg)
     }
 }
 
+void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *p_line_coding)
+{
+    (void)itf;
+    if (p_line_coding->bit_rate != 0) {
+        uart_set_baudrate(TARGET_UART, p_line_coding->bit_rate);
+    }
+}
+
+static void cdc_uart_task(void *arg)
+{
+    (void)arg;
+
+    while (true) {
+        hbprobe_cdc_mode_t cdc_mode = s_cdc_mode;
+
+        while (tud_cdc_available() > 0) {
+            uint32_t n = tud_cdc_read(s_cdc_rx_buf, sizeof(s_cdc_rx_buf));
+            if (n == 0) {
+                break;
+            }
+            s_stats.rx_bytes += n;
+            if (cdc_mode == HBPROBE_CDC_MODE_UART) {
+                int written = uart_write_bytes(TARGET_UART, s_cdc_rx_buf, n);
+                if (written <= 0) {
+                    s_stats.rx_dropped += n;
+                }
+            } else if (cdc_mode == HBPROBE_CDC_MODE_ECHO) {
+                uint32_t off = 0;
+                while (off < n) {
+                    uint32_t avail = tud_cdc_write_available();
+                    if (avail == 0) {
+                        tud_cdc_write_flush();
+                        taskYIELD();
+                        continue;
+                    }
+                    uint32_t chunk = n - off;
+                    if (chunk > avail) {
+                        chunk = avail;
+                    }
+                    uint32_t written = tud_cdc_write(s_cdc_rx_buf + off, chunk);
+                    off += written;
+                    s_stats.tx_bytes += written;
+                    if (written == 0) {
+                        taskYIELD();
+                    }
+                }
+                tud_cdc_write_flush();
+            }
+        }
+
+        int got = 0;
+        if (cdc_mode == HBPROBE_CDC_MODE_UART) {
+            got = uart_read_bytes(TARGET_UART, s_cdc_tx_buf, sizeof(s_cdc_tx_buf), 0);
+        } else if (cdc_mode == HBPROBE_CDC_MODE_SOURCE || cdc_mode == HBPROBE_CDC_MODE_BIDIR) {
+            memcpy(s_cdc_tx_buf, s_tx_buf, sizeof(s_cdc_tx_buf));
+            got = sizeof(s_cdc_tx_buf);
+        }
+
+        if (got > 0) {
+            uint32_t off = 0;
+            while (off < (uint32_t)got) {
+                uint32_t avail = tud_cdc_write_available();
+                if (avail == 0) {
+                    tud_cdc_write_flush();
+                    taskYIELD();
+                    continue;
+                }
+                uint32_t chunk = (uint32_t)got - off;
+                if (chunk > avail) {
+                    chunk = avail;
+                }
+                uint32_t n = tud_cdc_write(s_cdc_tx_buf + off, chunk);
+                off += n;
+                s_stats.tx_bytes += n;
+                if (n == 0) {
+                    taskYIELD();
+                }
+            }
+            tud_cdc_write_flush();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+    }
+}
+
 void app_main(void)
 {
     const gpio_config_t trace_gpio_config = {
@@ -459,6 +630,9 @@ void app_main(void)
 
     fill_tx_pattern();
     reset_stats();
+    target_uart_init();
+    hbprobe_swo_uart_init();
+    hbprobe_dap_init();
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
     tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 10, 1);
@@ -473,4 +647,5 @@ void app_main(void)
     ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
 
     xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(cdc_uart_task, "cdc_uart", 8192, NULL, 5, NULL, 0);
 }

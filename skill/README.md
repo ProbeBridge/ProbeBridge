@@ -7,14 +7,12 @@ Workspace-level helper scripts for the ESP32-P4 project in `code/hbprobe`.
 - ESP-IDF: `G:\esp32-s3\esp-idf`
 - Default flash port: `COM23`
 - USB device: `0D28:0205`
-- WinUSB interfaces:
-  - `MI_02`: `CMSIS-DAP v2`
-  - `MI_03`: `HBProbe Bridge`
-  - `MI_04`: `HBProbe Logic Analyzer`
-- Benchmark endpoints:
+- HB probe basic USB profile:
+  - `MI_00/MI_01`: CDC ACM, USB string `HB Probe Basic CDC`
+  - `MI_02`: WinUSB `HB Probe Basic CMSIS-DAP v2`
+- Basic benchmark endpoints:
   - DAP OUT/IN: `0x01`, `0x81`
-  - Bridge OUT/IN: `0x02`, `0x07`, `0x82`, `0x87`
-  - LA OUT/IN: `0x03`, `0x85`, `0x86`
+  - CDC OUT/IN: `0x04`, `0x84`
 - Logic analyzer GPIO trace:
   - `CH5` / GPIO5: IN submit pulse
   - `CH6` / GPIO6: IN transfer-complete callback pulse
@@ -32,6 +30,23 @@ python -m pip install libusb1
 ```powershell
 python .\skill\flash_hbprobe.py -p COM23
 ```
+
+## CDC COM Name
+
+The firmware exposes the product string `HB Probe Basic` and the CDC interface
+string `HB Probe Basic CDC`. Windows may still show the inbox `usbser.sys`
+port as `USB Serial Device (COMx)` in Device Manager unless a driver package or
+local FriendlyName override is installed.
+
+For a local development machine, run an elevated PowerShell and use:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\skill\set_hbprobe_cdc_friendly_name.ps1
+```
+
+This changes the current Windows device instance to a name like
+`HB Probe Basic CDC (COM26)`. It is a local display-name override, not a USB
+descriptor requirement and not a replacement for an optional production INF.
 
 ## Stress Test
 
@@ -114,3 +129,44 @@ The default trigger is `CH5=r`. Captures are written under:
 ```text
 capture/hbprobe_gpio
 ```
+
+Convert sigrok captures to DSView format before review:
+
+```powershell
+python .\skill\sr_to_dsview_fast.py <input.sr> -o <output.dsl> --force
+```
+
+Use the converted DSView file for waveform inspection.
+# HBProbe DAP/CDC/SWO Benchmarks
+
+Use `benchmark_dap_cdc_swo.py` for the DAPLink v2, EP0, CDC ACM, and SWO
+checks added for the ESP32-P4 + STM32H750 test setup.
+
+Examples:
+
+```powershell
+python .\skill\benchmark_dap_cdc_swo.py dap-info
+python .\skill\benchmark_dap_cdc_swo.py ep0 -t 3
+python .\skill\benchmark_dap_cdc_swo.py cdc-rx --port COM26 -t 3
+python .\skill\benchmark_dap_cdc_swo.py cdc-tx --port COM26 -t 3
+python .\skill\benchmark_dap_cdc_swo.py cdc-bidir --port COM26 -t 3
+python .\skill\benchmark_dap_cdc_swo.py swo --swo-baud 5000000 -t 3
+python .\skill\benchmark_dap_cdc_swo.py cdc-usb-rx --port COM26 -t 3
+python .\skill\benchmark_dap_cdc_swo.py cdc-usb-tx --port COM26 -t 3
+python .\skill\benchmark_dap_cdc_swo.py swo-usb -t 3
+```
+
+Signal mapping for this setup:
+
+- SWDIO: P4 GPIO47, LA CH8
+- SWCLK: P4 GPIO48, LA CH9
+- SWO: P4 GPIO53, LA CH10
+- H750 USART1 TX to P4 GPIO26
+- H750 USART1 RX to P4 GPIO33
+
+The H750 test firmware in `code/h750tb` emits deterministic USART1 and ITM SWO
+patterns for throughput tests. The real CDC UART bridge and SWO UART capture
+paths are configured for the P4 UART limit of `5 Mbps`, about `0.5 MB/s` of
+8N1 payload. The `cdc-usb-*` and `swo-usb` modes bypass the target UART path
+and measure the USB transport ceiling for HB probe basic. CDC speed is reported
+in decimal `MB/s`.

@@ -1,0 +1,12 @@
+{
+  "direction": "cdc_usb_bidirectional",
+  "port": "COM26",
+  "baud": 5000000,
+  "rx_bytes": 27365376,
+  "tx_bytes": 6840320,
+  "seconds": 3.002010100055486,
+  "rx_mb_per_s": 9.115684187569592,
+  "tx_mb_per_s": 2.2785799421106447,
+  "mode": "cdc-usb-bidir",
+  "timestamp": "2026-06-08T16:56:13+0800"
+}
