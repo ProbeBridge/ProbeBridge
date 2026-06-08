@@ -63,7 +63,7 @@ def run_case(direction: str, seconds: float, chunk_size: int, async_depth: int, 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sweep HBProbe IN benchmark chunk sizes and async depths.")
-    parser.add_argument("--directions", default="in,multiin,triplein,allin")
+    parser.add_argument("--directions", default="in,bridgein,lain,allin")
     parser.add_argument("--chunk-sizes", default="65536,131072,262144,524288,1048576")
     parser.add_argument("--depths", default="4,8,16")
     parser.add_argument("-t", "--seconds", type=float, default=2.0)

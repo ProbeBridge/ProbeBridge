@@ -1,0 +1,20 @@
+[
+  {
+    "name": "dap",
+    "returncode": 0,
+    "stdout": "{\"name\": \"dap\", \"mi\": \"MI_02\", \"path\": \"\\\\\\\\?\\\\usb#vid_0d28&pid_0205&mi_02#8&17241dfd&0&0002#{cdb3b5ad-293b-4663-aa36-1aae46463776}\", \"opened\": true}",
+    "stderr": ""
+  },
+  {
+    "name": "bridge",
+    "returncode": 0,
+    "stdout": "{\"name\": \"bridge\", \"mi\": \"MI_03\", \"path\": \"\\\\\\\\?\\\\usb#vid_0d28&pid_0205&mi_03#8&17241dfd&0&0003#{b9e3995d-84a2-4a5c-8c4d-1d4b8f5f0a31}\", \"opened\": true}",
+    "stderr": ""
+  },
+  {
+    "name": "la",
+    "returncode": 0,
+    "stdout": "{\"name\": \"la\", \"mi\": \"MI_04\", \"path\": \"\\\\\\\\?\\\\usb#vid_0d28&pid_0205&mi_04#8&17241dfd&0&0004#{6a3f0f4d-5b72-45e1-9d5a-7b86e2d0c451}\", \"opened\": true}",
+    "stderr": ""
+  }
+]

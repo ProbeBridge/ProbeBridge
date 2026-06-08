@@ -7,11 +7,10 @@ High-Speed device port with raw vendor bulk endpoints.
 
 - VID: `0x0D28`
 - PID: `0x0205`
-- Interfaces: CDC ACM + CMSIS-DAP v2 compatible vendor bulk
-- Vendor bulk interface: `MI_02`
-- Bulk OUT: `0x01`
-- Bulk IN: `0x81`
-- Extra benchmark bulk IN endpoints on `MI_02`: `0x85`, `0x86`, `0x87`
+- Interfaces: CDC ACM + three WinUSB vendor interfaces
+- DAP WinUSB interface: `MI_02`, OUT `0x01`, IN `0x81`
+- Bridge WinUSB interface: `MI_03`, OUT `0x02`, IN `0x82`
+- LA WinUSB interface: `MI_04`, OUT `0x03`, IN `0x85`, `0x86`
 - HS bulk MPS: `512`
 - FS fallback MPS: `64`
 
@@ -53,23 +52,29 @@ Run one-way throughput tests:
 python tools\hbprobe_bulk.py out -t 10 -s 1048576
 python tools\hbprobe_bulk.py in -t 10 -s 1048576
 python tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
-python tools\hbprobe_bulk.py multiin -t 10 -s 1048576 --async-depth 8
-python tools\hbprobe_bulk.py triplein -t 10 -s 1048576 --async-depth 8
+python tools\hbprobe_bulk.py bridgein -t 10 -s 262144 --async-depth 8
+python tools\hbprobe_bulk.py lain -t 10 -s 262144 --async-depth 8
+python tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8
 python tools\hbprobe_bulk.py echo -t 10 -s 65536
 python tools\hbprobe_bulk.py stats
 ```
 
 `out` measures PC-to-P4 bulk OUT sink throughput. `in` measures P4-to-PC bulk IN
-source throughput on endpoint `0x81`. `multiin` reads endpoints `0x85` and
-`0x86` concurrently. `triplein` reads endpoints `0x85`, `0x86`, and `0x87`
-concurrently through the same WinUSB interface to test whether multiple IN
-endpoints hide single-endpoint scheduling gaps. `echo` verifies bidirectional
-data correctness but is not the maximum one-way bandwidth case.
+source throughput on the DAP endpoint `0x81`. `bridgein` reads the Bridge
+endpoint `0x82`. `lain` reads LA endpoints `0x85` and `0x86` concurrently.
+`allin` claims all three vendor interfaces in one process and reads all current
+IN endpoints. `echo` verifies bidirectional data correctness but is not the
+maximum one-way bandwidth case.
+
+On Windows, three product processes should open the WinUSB device interface
+path for `MI_02`, `MI_03`, or `MI_04` by `DeviceInterfaceGUIDs`. The libusb
+benchmark script is for throughput measurement and opens by VID/PID, which is
+not the intended multi-process production access path.
 
 ## Notes
 
-The benchmark uses the CMSIS-DAP v2 vendor bulk interface so the measurement is
-dominated by USB bulk transfer scheduling and TinyUSB/DWC2 buffering.
+The benchmark uses vendor bulk interfaces so the measurement is dominated by
+USB bulk transfer scheduling and TinyUSB/DWC2 buffering.
 `0D28:0205` matches the DAPLink HS bulk project in `G:\daplink_hs\daplink` and
 is used here only for local compatibility testing; allocate or license a
 production VID/PID before shipping hardware.

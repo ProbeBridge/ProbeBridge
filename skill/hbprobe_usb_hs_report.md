@@ -6,12 +6,13 @@ Date: 2026-06-08
 
 - ESP32-P4 project: `code/hbprobe`
 - VID/PID: `0D28:0205`
-- Windows driver path: DAPLink CMSIS-DAP v2 compatible WinUSB on `MI_02`
 - CDC ACM remains on `MI_00/MI_01`
-- Benchmark bulk endpoints on `MI_02`:
-  - OUT: `0x01`
-  - IN: `0x81`
-  - extra IN endpoints: `0x85`, `0x86`, `0x87`
+- Windows WinUSB interfaces:
+  - `MI_02`: `CMSIS-DAP v2`, OUT `0x01`, IN `0x81`
+  - `MI_03`: `HBProbe Bridge`, OUT `0x02`, IN `0x82`
+  - `MI_04`: `HBProbe Logic Analyzer`, OUT `0x03`, IN `0x85`, `0x86`
+- The USB layout is now aligned to the product goal of three independent PC
+  processes: DAPLink, USB-to-I2C/GPIO/SPI bridge, and LA.
 
 ## Hot Path Placement
 
@@ -28,8 +29,12 @@ Date: 2026-06-08
 
 - Adding a separate `MI_03` vendor interface worked at the USB configuration level, but it needed a second WinUSB binding.
 - A second MS OS 2.0 function subset caused Windows to report a parent composite-device error on this setup.
-- The working design keeps a single WinUSB vendor interface (`MI_02`) and adds the extra IN endpoints there.
+- The early benchmark baseline kept a single WinUSB vendor interface (`MI_02`)
+  and added extra IN endpoints there.
 - A temporary single-interface / four-IN-endpoint profile also failed Windows enumeration on this host, so it was not kept.
+- Later product-shape descriptor work fixed the multi-function MS OS 2.0
+  descriptor lengths and bumped `bcdDevice` to `0x0105`. Windows now binds
+  `MI_02`, `MI_03`, and `MI_04` independently as WinUSB devices.
 
 ## Four-IN Failure Investigation
 
@@ -49,7 +54,8 @@ WinUSB binding itself.
   `dfifo_top >= request + GRXFSIZ` allocation check.
 
 This explains the observed parent composite-device error when adding endpoint
-`0x88` while keeping CDC ACM.
+`0x88` while keeping CDC ACM and the older single-vendor-interface benchmark
+layout.
 
 ## 480 Mbit/s Target Interpretation
 
@@ -174,3 +180,61 @@ python .\skill\sweep_hbprobe_in.py --directions triplein,allin --chunk-sizes 262
 - Verify DWC2 `GHWCFG2.arch` at runtime to confirm internal DMA mode.
 - Keep GPIO CH5/CH6/CH7 available for measuring submit/complete gaps during the
   next low-level DWC2 experiment.
+
+## 2026-06-08 Product USB Layout Pass
+
+Implemented and flashed a product-oriented composite device:
+
+```text
+MI_00/MI_01  CDC ACM
+MI_02        CMSIS-DAP v2 WinUSB
+MI_03        HBProbe Bridge WinUSB
+MI_04        HBProbe Logic Analyzer WinUSB
+```
+
+Endpoint budget:
+
+- DAP: OUT `0x01`, IN `0x81`
+- Bridge: OUT `0x02`, IN `0x82`
+- LA: OUT `0x03`, IN `0x85`, `0x86`
+
+Windows enumeration after flashing:
+
+- `USB Composite Device`: OK
+- `USB Serial Device (COM26)`: OK
+- `CMSIS-DAP v2`: OK on `MI_02`
+- `HBProbe Bridge`: OK on `MI_03`
+- `HBProbe Logic Analyzer`: OK on `MI_04`
+
+WinUSB process isolation:
+
+```powershell
+python .\skill\open_hbprobe_winusb_interfaces.py --seconds 3
+```
+
+Result: three separate child processes opened the DAP, Bridge, and LA WinUSB
+device interface paths concurrently. This validates the Windows access model
+needed by three product applications. The libusb benchmark path still opens the
+composite device by VID/PID and is not the intended proof for multi-process
+production access.
+
+Single-process bulk verification:
+
+```powershell
+python .\skill\stress_hbprobe.py -t 3 -r 1 --skip-echo --timeout-ms 5000 --bridge-in --la-in --all-in --async-depth 8
+```
+
+- OUT: `236.45` Mbit/s
+- DAP IN `0x81`: `201.62` Mbit/s
+- Bridge IN `0x82`: `202.73` Mbit/s
+- LA IN `0x85+0x86`: `319.35` Mbit/s
+- All current IN endpoints: `326.33` Mbit/s
+
+Short sweep under the new interface layout:
+
+```powershell
+python .\skill\sweep_hbprobe_in.py --directions in,bridgein,lain,allin --chunk-sizes 262144 --depths 4,8 --seconds 2
+```
+
+- Best result: `allin`, chunk `262144`, depth `8`, `327.11` Mbit/s
+- LA dual-IN result: `318.99` to `319.78` Mbit/s

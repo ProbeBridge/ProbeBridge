@@ -50,7 +50,7 @@ def run_benchmark(direction: str, seconds: float, timeout_ms: int, async_depth: 
         "--timeout-ms",
         str(timeout_ms),
     ]
-    if direction in ("in", "multiin", "triplein"):
+    if direction in ("in", "bridgein", "lain", "multiin", "triplein", "allin"):
         cmd.extend(["--async-depth", str(async_depth)])
     print("bench=" + " ".join(cmd))
     subprocess.run(cmd, cwd=ROOT, check=True)
@@ -75,7 +75,8 @@ def main() -> int:
     parser.add_argument("--capture-ratio", type=int, default=10)
     parser.add_argument("--capture-timeout", type=float, default=10.0)
     parser.add_argument("--arm-delay", type=float, default=0.5)
-    parser.add_argument("--bench", choices=("none", "in", "multiin", "triplein"), default="triplein")
+    parser.add_argument("--bench", choices=("none", "in", "bridgein", "lain", "multiin", "triplein", "allin"),
+                        default="lain")
     parser.add_argument("--bench-seconds", type=float, default=1.0)
     parser.add_argument("--bench-timeout-ms", type=int, default=5000)
     parser.add_argument("--async-depth", type=int, default=8)

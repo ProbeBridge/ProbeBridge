@@ -22,11 +22,14 @@ VID = 0x0D28
 PID = 0x0205
 EP_OUT = 0x01
 EP_IN = 0x81
+EP_BRIDGE_OUT = 0x02
+EP_BRIDGE_IN = 0x82
+EP_LA_OUT = 0x03
 EP_LA_IN0 = 0x85
 EP_LA_IN1 = 0x86
-EP_LA_IN2 = 0x87
 INTERFACE_DAP = 2
-INTERFACE_LA = 2
+INTERFACE_BRIDGE = 3
+INTERFACE_LA = 4
 
 REQ_SET_MODE = 0x01
 REQ_RESET = 0x02
@@ -133,6 +136,17 @@ def test_in_async(seconds, chunk_size, timeout_ms, async_depth):
     test_multi_in_async(seconds, chunk_size, timeout_ms, async_depth, [EP_IN], INTERFACE_DAP)
 
 
+def interfaces_for_endpoints(endpoints):
+    interfaces = []
+    if EP_IN in endpoints:
+        interfaces.append(INTERFACE_DAP)
+    if EP_BRIDGE_IN in endpoints:
+        interfaces.append(INTERFACE_BRIDGE)
+    if EP_LA_IN0 in endpoints or EP_LA_IN1 in endpoints:
+        interfaces.append(INTERFACE_LA)
+    return interfaces
+
+
 def test_multi_in_async(seconds, chunk_size, timeout_ms, async_depth, endpoints, interface=INTERFACE_LA):
     if usb1 is None:
         raise RuntimeError("async IN requires python-libusb1: python -m pip install libusb1")
@@ -142,12 +156,15 @@ def test_multi_in_async(seconds, chunk_size, timeout_ms, async_depth, endpoints,
     if handle is None:
         raise RuntimeError(f"device {VID:04x}:{PID:04x} not found")
 
+    interfaces = []
     try:
         try:
             handle.setConfiguration(1)
         except usb1.USBError:
             pass
-        handle.claimInterface(interface)
+        interfaces = interfaces_for_endpoints(endpoints) if interface is None else [interface]
+        for claimed_interface in interfaces:
+            handle.claimInterface(claimed_interface)
 
         def ctrl_out(request, value=0):
             handle.controlWrite(CTRL_OUT, request, value, 0, b"", timeout=timeout_ms)
@@ -206,7 +223,8 @@ def test_multi_in_async(seconds, chunk_size, timeout_ms, async_depth, endpoints,
         print(f"completed async transfers: {completed}")
     finally:
         try:
-            handle.releaseInterface(interface)
+            for claimed_interface in reversed(interfaces):
+                handle.releaseInterface(claimed_interface)
         finally:
             handle.close()
             context.close()
@@ -233,7 +251,9 @@ def test_echo(dev, seconds, chunk_size, timeout_ms):
 
 def main():
     parser = argparse.ArgumentParser(description="HBProbe ESP32-P4 USB HS bulk benchmark")
-    parser.add_argument("direction", choices=("out", "in", "multiin", "triplein", "allin", "echo", "stats"))
+    parser.add_argument("direction", choices=(
+        "out", "in", "dapin", "bridgein", "lain", "multiin", "triplein", "allin", "echo", "stats"
+    ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
     parser.add_argument("--timeout-ms", type=int, default=2000)
@@ -241,23 +261,23 @@ def main():
                         help="use this many queued libusb async transfers for IN")
     args = parser.parse_args()
 
-    if args.direction == "in" and args.async_depth > 0:
+    if args.direction in ("in", "dapin") and args.async_depth > 0:
         test_in_async(args.seconds, args.chunk_size, args.timeout_ms, args.async_depth)
         return
-    if args.direction == "multiin":
+    if args.direction == "bridgein":
+        depth = args.async_depth if args.async_depth > 0 else 4
+        test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
+                            [EP_BRIDGE_IN], INTERFACE_BRIDGE)
+        return
+    if args.direction in ("lain", "multiin", "triplein"):
         depth = args.async_depth if args.async_depth > 0 else 4
         test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
                             [EP_LA_IN0, EP_LA_IN1], INTERFACE_LA)
         return
-    if args.direction == "triplein":
-        depth = args.async_depth if args.async_depth > 0 else 4
-        test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
-                            [EP_LA_IN0, EP_LA_IN1, EP_LA_IN2], INTERFACE_LA)
-        return
     if args.direction == "allin":
         depth = args.async_depth if args.async_depth > 0 else 4
         test_multi_in_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
-                            [EP_IN, EP_LA_IN0, EP_LA_IN1, EP_LA_IN2], INTERFACE_LA)
+                            [EP_IN, EP_BRIDGE_IN, EP_LA_IN0, EP_LA_IN1], None)
         return
     dev = find_device()
     if args.direction == "out":

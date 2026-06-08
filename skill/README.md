@@ -7,12 +7,14 @@ Workspace-level helper scripts for the ESP32-P4 project in `code/hbprobe`.
 - ESP-IDF: `G:\esp32-s3\esp-idf`
 - Default flash port: `COM23`
 - USB device: `0D28:0205`
-- WinUSB interface: `MI_02`
+- WinUSB interfaces:
+  - `MI_02`: `CMSIS-DAP v2`
+  - `MI_03`: `HBProbe Bridge`
+  - `MI_04`: `HBProbe Logic Analyzer`
 - Benchmark endpoints:
-  - OUT: `0x01`
-  - single IN: `0x81`
-  - dual IN: `0x85`, `0x86`
-  - triple IN: `0x85`, `0x86`, `0x87`
+  - DAP OUT/IN: `0x01`, `0x81`
+  - Bridge OUT/IN: `0x02`, `0x82`
+  - LA OUT/IN: `0x03`, `0x85`, `0x86`
 - Logic analyzer GPIO trace:
   - `CH5` / GPIO5: IN submit pulse
   - `CH6` / GPIO6: IN transfer-complete callback pulse
@@ -39,10 +41,10 @@ Run the standard test set:
 python .\skill\stress_hbprobe.py -t 10 -r 3 --skip-echo
 ```
 
-Run single-IN plus dual-IN tests:
+Run DAP, Bridge, and LA tests:
 
 ```powershell
-python .\skill\stress_hbprobe.py -t 10 -r 3 --skip-echo --multi-in --triple-in --all-in --async-depth 8
+python .\skill\stress_hbprobe.py -t 10 -r 3 --skip-echo --bridge-in --la-in --all-in --async-depth 8
 ```
 
 Results are written to:
@@ -55,12 +57,24 @@ Direct one-off commands:
 
 ```powershell
 python .\code\hbprobe\tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
-python .\code\hbprobe\tools\hbprobe_bulk.py multiin -t 10 -s 1048576 --async-depth 8
-python .\code\hbprobe\tools\hbprobe_bulk.py triplein -t 10 -s 1048576 --async-depth 8
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgein -t 10 -s 262144 --async-depth 8
+python .\code\hbprobe\tools\hbprobe_bulk.py lain -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8
 python .\code\hbprobe\tools\hbprobe_bulk.py out -t 10 -s 1048576
 python .\code\hbprobe\tools\hbprobe_bulk.py stats
 ```
+
+Validate that three Windows processes can open the three WinUSB interfaces at
+the same time:
+
+```powershell
+python .\skill\open_hbprobe_winusb_interfaces.py --seconds 3
+```
+
+The high-speed benchmark script uses libusb, which opens the composite device
+by VID/PID and is not the correct Windows API for proving three-process
+multi-interface access. Product applications should open their interface path
+by the `DeviceInterfaceGUIDs` assigned to `MI_02`, `MI_03`, or `MI_04`.
 
 Sweep IN benchmark parameters:
 
@@ -76,7 +90,7 @@ Capture CH5/CH6/CH7 and automatically start a short triple-IN benchmark after
 the Kingst LA5016 is armed:
 
 ```powershell
-python .\skill\capture_hbprobe_gpio.py --bench triplein --bench-seconds 1 --samplerate 100MHz --samples 5000000
+python .\skill\capture_hbprobe_gpio.py --bench lain --bench-seconds 1 --samplerate 100MHz --samples 5000000
 ```
 
 The default trigger is `CH5=r`. Captures are written under:

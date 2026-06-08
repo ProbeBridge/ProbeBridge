@@ -18,7 +18,13 @@
 
 static const char *TAG = "hbprobe";
 
-#define VENDOR_ITF 2
+#define DAP_ITF 2
+#define BRIDGE_ITF 3
+#define LA_ITF 4
+#define DAP_OPEN_BIT BIT0
+#define BRIDGE_OPEN_BIT BIT1
+#define LA_OPEN_BIT BIT2
+#define ANY_VENDOR_OPEN_BITS (DAP_OPEN_BIT | BRIDGE_OPEN_BIT | LA_OPEN_BIT)
 #define USB_ITF 0
 #define TX_CHUNK 65024
 #define RX_CHUNK 32768
@@ -36,10 +42,12 @@ const uint8_t *hbprobe_usb_ms_os_20_descriptor(void);
 uint16_t hbprobe_usb_ms_os_20_descriptor_len(void);
 
 static volatile hbprobe_mode_t s_mode = HBPROBE_MODE_IDLE;
-static volatile bool s_vendor_open = false;
+static volatile uint32_t s_vendor_open_mask = 0;
 static hbprobe_stats_t s_stats;
 static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
 
 static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
 {
@@ -64,7 +72,7 @@ static void reset_stats(void)
 
 static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
 {
-    if (s_mode != HBPROBE_MODE_SOURCE || !s_vendor_open) {
+    if (s_mode != HBPROBE_MODE_SOURCE || s_vendor_open_mask == 0) {
         return false;
     }
 
@@ -88,24 +96,42 @@ static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
 static void IRAM_ATTR source_submit_all(void)
 {
     source_submit_ep(HBPROBE_BULK_EP_IN);
+    source_submit_ep(HBPROBE_BRIDGE_EP_IN);
     source_submit_ep(HBPROBE_LA_EP_IN0);
     source_submit_ep(HBPROBE_LA_EP_IN1);
-    source_submit_ep(HBPROBE_LA_EP_IN2);
 }
 
-static bool IRAM_ATTR sink_submit_out(void)
+static uint8_t *IRAM_ATTR sink_buf_for_ep(uint8_t ep_addr)
 {
-    if (!s_vendor_open) {
+    if (ep_addr == HBPROBE_BRIDGE_EP_OUT) {
+        return s_rx_bridge_buf;
+    }
+    if (ep_addr == HBPROBE_LA_EP_OUT) {
+        return s_rx_la_buf;
+    }
+    return s_rx_dap_buf;
+}
+
+static bool IRAM_ATTR sink_submit_out_ep(uint8_t ep_addr)
+{
+    if (s_vendor_open_mask == 0) {
         return false;
     }
-    if (!usbd_edpt_claim(0, HBPROBE_BULK_EP_OUT)) {
+    if (!usbd_edpt_claim(0, ep_addr)) {
         return false;
     }
-    if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_OUT, s_rx_buf, sizeof(s_rx_buf))) {
-        usbd_edpt_release(0, HBPROBE_BULK_EP_OUT);
+    if (!usbd_edpt_xfer(0, ep_addr, sink_buf_for_ep(ep_addr), RX_CHUNK)) {
+        usbd_edpt_release(0, ep_addr);
         return false;
     }
     return true;
+}
+
+static void IRAM_ATTR sink_submit_all_out(void)
+{
+    sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+    sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT);
+    sink_submit_out_ep(HBPROBE_LA_EP_OUT);
 }
 
 static void device_event_handler(tinyusb_event_t *event, void *arg)
@@ -133,7 +159,7 @@ static void set_mode(hbprobe_mode_t mode)
     if (mode == HBPROBE_MODE_SOURCE) {
         source_submit_all();
     } else if (mode == HBPROBE_MODE_SINK || mode == HBPROBE_MODE_ECHO) {
-        sink_submit_out();
+        sink_submit_all_out();
     }
 }
 
@@ -220,12 +246,42 @@ static bool la_deinit(void)
 static void la_reset(uint8_t rhport)
 {
     (void)rhport;
-    s_vendor_open = false;
+    s_vendor_open_mask = 0;
+}
+
+static bool vendor_itf_supported(uint8_t itf)
+{
+    return itf == DAP_ITF || itf == BRIDGE_ITF || itf == LA_ITF;
+}
+
+static uint32_t vendor_itf_bit(uint8_t itf)
+{
+    if (itf == DAP_ITF) {
+        return DAP_OPEN_BIT;
+    }
+    if (itf == BRIDGE_ITF) {
+        return BRIDGE_OPEN_BIT;
+    }
+    if (itf == LA_ITF) {
+        return LA_OPEN_BIT;
+    }
+    return 0;
+}
+
+static bool vendor_ep_supported(uint8_t ep_addr)
+{
+    return ep_addr == HBPROBE_BULK_EP_OUT ||
+           ep_addr == HBPROBE_BULK_EP_IN ||
+           ep_addr == HBPROBE_BRIDGE_EP_OUT ||
+           ep_addr == HBPROBE_BRIDGE_EP_IN ||
+           ep_addr == HBPROBE_LA_EP_OUT ||
+           ep_addr == HBPROBE_LA_EP_IN0 ||
+           ep_addr == HBPROBE_LA_EP_IN1;
 }
 
 static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, uint16_t max_len)
 {
-    if (desc_intf->bInterfaceNumber != VENDOR_ITF) {
+    if (!vendor_itf_supported(desc_intf->bInterfaceNumber)) {
         return 0;
     }
 
@@ -243,19 +299,15 @@ static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, 
         }
         if (type == TUSB_DESC_ENDPOINT) {
             tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
-            if (desc_ep->bEndpointAddress == HBPROBE_BULK_EP_OUT ||
-                desc_ep->bEndpointAddress == HBPROBE_BULK_EP_IN ||
-                desc_ep->bEndpointAddress == HBPROBE_LA_EP_IN0 ||
-                desc_ep->bEndpointAddress == HBPROBE_LA_EP_IN1 ||
-                desc_ep->bEndpointAddress == HBPROBE_LA_EP_IN2) {
+            if (vendor_ep_supported(desc_ep->bEndpointAddress)) {
                 TU_ASSERT(usbd_edpt_open(rhport, desc_ep), 0);
             }
         }
         p_desc += len;
     }
 
-    s_vendor_open = true;
-    sink_submit_out();
+    s_vendor_open_mask |= vendor_itf_bit(desc_intf->bInterfaceNumber);
+    sink_submit_all_out();
     return (uint16_t)(p_desc - (uint8_t const *)desc_intf);
 }
 
@@ -273,17 +325,19 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
     (void)xferred_bytes;
 
     if (ep_addr == HBPROBE_BULK_EP_IN ||
+        ep_addr == HBPROBE_BRIDGE_EP_IN ||
         ep_addr == HBPROBE_LA_EP_IN0 ||
-        ep_addr == HBPROBE_LA_EP_IN1 ||
-        ep_addr == HBPROBE_LA_EP_IN2) {
+        ep_addr == HBPROBE_LA_EP_IN1) {
         trace_pulse(TRACE_GPIO_DONE);
         source_submit_ep(ep_addr);
-    } else if (ep_addr == HBPROBE_BULK_EP_OUT) {
+    } else if (ep_addr == HBPROBE_BULK_EP_OUT ||
+               ep_addr == HBPROBE_BRIDGE_EP_OUT ||
+               ep_addr == HBPROBE_LA_EP_OUT) {
         if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
             s_stats.rx_bytes += xferred_bytes;
             s_stats.rx_packets++;
         }
-        sink_submit_out();
+        sink_submit_out_ep(ep_addr);
     }
     return true;
 }
@@ -316,7 +370,7 @@ static void bulk_worker_task(void *arg)
     uint64_t last_tx = 0;
 
     while (true) {
-        if (!s_vendor_open) {
+        if (s_vendor_open_mask == 0) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
@@ -327,7 +381,7 @@ static void bulk_worker_task(void *arg)
             taskYIELD();
         } else if (mode == HBPROBE_MODE_ECHO) {
             while (tud_vendor_n_available(USB_ITF) > 0) {
-                uint32_t n = tud_vendor_n_read(USB_ITF, s_rx_buf, sizeof(s_rx_buf));
+                uint32_t n = tud_vendor_n_read(USB_ITF, s_rx_dap_buf, sizeof(s_rx_dap_buf));
                 if (n == 0) {
                     break;
                 }
@@ -347,7 +401,7 @@ static void bulk_worker_task(void *arg)
                         if (chunk > can_write) {
                             chunk = can_write;
                         }
-                        uint32_t written = tud_vendor_n_write(USB_ITF, s_rx_buf + off, chunk);
+                        uint32_t written = tud_vendor_n_write(USB_ITF, s_rx_dap_buf + off, chunk);
                         off += written;
                         s_stats.tx_bytes += written;
                         if (written == 0) {

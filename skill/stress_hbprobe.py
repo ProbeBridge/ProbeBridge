@@ -60,7 +60,11 @@ def main():
     parser.add_argument("--multi-in", action="store_true",
                         help="also test the LA/User dual-IN endpoint interface")
     parser.add_argument("--triple-in", action="store_true",
-                        help="also test three concurrent LA/User IN endpoints")
+                        help="compatibility alias for the LA dual-IN endpoint interface")
+    parser.add_argument("--bridge-in", action="store_true",
+                        help="also test the bridge IN endpoint interface")
+    parser.add_argument("--la-in", action="store_true",
+                        help="also test the LA dual-IN endpoint interface")
     parser.add_argument("--all-in", action="store_true",
                         help="also test all four existing IN endpoints")
     parser.add_argument("--async-depth", type=int, default=4,
@@ -69,6 +73,10 @@ def main():
     args = parser.parse_args()
 
     directions = ["stats", "out", "in"]
+    if args.bridge_in:
+        directions.append("bridgein")
+    if args.la_in:
+        directions.append("lain")
     if args.multi_in:
         directions.append("multiin")
     if args.triple_in:
@@ -82,7 +90,7 @@ def main():
     for idx in range(args.repeat):
         for direction in directions:
             case_seconds = 0.1 if direction == "stats" else args.seconds
-            async_depth = args.async_depth if direction in ("multiin", "triplein", "allin") else 0
+            async_depth = args.async_depth if direction in ("bridgein", "lain", "multiin", "triplein", "allin") else 0
             result = run_case(direction, case_seconds, args.chunk_size, args.timeout_ms, async_depth)
             result["iteration"] = idx + 1
             print(f"[{idx + 1}/{args.repeat}] {direction}: rc={result['returncode']}")
