@@ -100,7 +100,7 @@ def main():
     for idx in range(args.repeat):
         for direction in directions:
             case_seconds = 0.1 if direction == "stats" else args.seconds
-            async_depth = args.async_depth if direction in ("in", "bridgein", "lain", "multiin", "triplein", "allin") else 0
+            async_depth = args.async_depth if direction in ("in", "bridgeout", "bridgein", "lain", "multiin", "triplein", "allin") else 0
             result = run_case(direction, case_seconds, args.chunk_size, args.timeout_ms, async_depth)
             result["iteration"] = idx + 1
             print(f"[{idx + 1}/{args.repeat}] {direction}: rc={result['returncode']}")

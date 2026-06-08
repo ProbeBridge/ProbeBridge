@@ -47,6 +47,7 @@ static hbprobe_stats_t s_stats;
 static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
 
 static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
@@ -106,6 +107,9 @@ static uint8_t *IRAM_ATTR sink_buf_for_ep(uint8_t ep_addr)
     if (ep_addr == HBPROBE_BRIDGE_EP_OUT) {
         return s_rx_bridge_buf;
     }
+    if (ep_addr == HBPROBE_BRIDGE_EP_OUT1) {
+        return s_rx_bridge1_buf;
+    }
     if (ep_addr == HBPROBE_LA_EP_OUT) {
         return s_rx_la_buf;
     }
@@ -131,6 +135,7 @@ static void IRAM_ATTR sink_submit_all_out(void)
 {
     sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
     sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT);
+    sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT1);
     sink_submit_out_ep(HBPROBE_LA_EP_OUT);
 }
 
@@ -274,6 +279,7 @@ static bool vendor_ep_supported(uint8_t ep_addr)
            ep_addr == HBPROBE_BULK_EP_IN ||
            ep_addr == HBPROBE_BRIDGE_EP_OUT ||
            ep_addr == HBPROBE_BRIDGE_EP_IN ||
+           ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
            ep_addr == HBPROBE_LA_EP_OUT ||
            ep_addr == HBPROBE_LA_EP_IN0 ||
            ep_addr == HBPROBE_LA_EP_IN1;
@@ -332,6 +338,7 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         source_submit_ep(ep_addr);
     } else if (ep_addr == HBPROBE_BULK_EP_OUT ||
                ep_addr == HBPROBE_BRIDGE_EP_OUT ||
+               ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
                ep_addr == HBPROBE_LA_EP_OUT) {
         if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
             s_stats.rx_bytes += xferred_bytes;

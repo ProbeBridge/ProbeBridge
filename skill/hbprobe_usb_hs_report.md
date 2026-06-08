@@ -311,3 +311,71 @@ Next benchmark work:
   generic benchmark buffers and do not meet the FT2232H-parity target.
 - Replace the static LA source with the planned CPU producer/RLE ring benchmark
   so LA IN reflects the real sampling pipeline.
+
+## 2026-06-08 Bridge Multi-Endpoint Pass
+
+Endpoint budget finding:
+
+- ESP32-P4 HS DWC2 is configured in TinyUSB as `ep_count=16`,
+  `ep_in_count=8`, FIFO RAM `4096` bytes.
+- Current stable product layout already uses IN endpoint numbers `1` through
+  `6`: DAP `0x81`, Bridge `0x82`, CDC notify `0x83`, CDC data `0x84`, and LA
+  `0x85/0x86`.
+- Adding Bridge `0x07/0x87` as a second OUT/IN pair built and flashed, but
+  Windows enumerated the parent composite device in error state. This matches
+  the earlier `0x88` failure pattern and indicates the practical limit is the
+  DWC2 IN endpoint/TX FIFO budget, not simply USB descriptor syntax.
+- The checked-in version therefore keeps Bridge single-IN `0x82` and adds only
+  a second Bridge OUT endpoint `0x07`. `bcdDevice` was bumped to `0x0106`.
+
+Current Bridge endpoint layout:
+
+```text
+Bridge OUT: 0x02, 0x07
+Bridge IN:  0x82
+```
+
+Validation:
+
+- Firmware build: pass.
+- Flash on `COM23`: pass.
+- Windows enumeration: pass after removing the extra Bridge IN.
+- Three-process WinUSB open test: pass for DAP, Bridge, and LA.
+
+Benchmark updates:
+
+```powershell
+python .\skill\stress_hbprobe.py --product-targets -t 3 -r 1 --timeout-ms 5000 --async-depth 8
+python .\skill\evaluate_hbprobe_targets.py
+```
+
+Product-suite result:
+
+- DAPLink v2 USB transport PC-to-device: `36.35 MB/s`, pass.
+- DAPLink v2 USB transport device-to-PC: `25.60 MB/s`, pass.
+- Bridge PC-to-device with dual OUT: `31.92 MB/s`, fail against `40 MB/s`.
+- Bridge device-to-PC with single IN: `25.63 MB/s`, fail against `40 MB/s`.
+- LA device-to-PC: `40.09 MB/s`, pass against `40 MB/s`.
+
+One-off Bridge OUT comparison:
+
+```powershell
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgeout1 -t 3 -s 262144 --timeout-ms 5000
+python .\code\hbprobe\tools\hbprobe_bulk.py bridgeout -t 3 -s 262144 --timeout-ms 5000 --async-depth 4
+```
+
+- Single Bridge OUT `0x02`: `30.41 MB/s`.
+- Dual Bridge OUT `0x02+0x07`: best short run `35.15 MB/s`.
+
+Interpretation:
+
+- Adding the second OUT endpoint helps, but not enough to meet the `40 MB/s`
+  bridge target. The remaining OUT bottleneck is likely OUT transfer completion
+  and resubmit cadence, RX FIFO pressure, and host/libusb scheduling.
+- Bridge IN remains single-endpoint-limited because adding another IN endpoint
+  breaks enumeration in the current CDC+DAP+Bridge+LA composite shape.
+- For Bridge IN to reach FT2232H-parity while LA keeps dual IN, the next
+  useful direction is not adding more fixed IN endpoints. Better options are:
+  use an ISR fast path for immediate single-IN resubmit, reduce per-transfer
+  overhead, or define an alternate high-performance bridge/LA profile that
+  reallocates IN endpoint budget when LA is not active.

@@ -24,6 +24,7 @@ EP_OUT = 0x01
 EP_IN = 0x81
 EP_BRIDGE_OUT = 0x02
 EP_BRIDGE_IN = 0x82
+EP_BRIDGE_OUT1 = 0x07
 EP_LA_OUT = 0x03
 EP_LA_IN0 = 0x85
 EP_LA_IN1 = 0x86
@@ -247,6 +248,86 @@ def test_multi_in_async(seconds, chunk_size, timeout_ms, async_depth, endpoints,
             context.close()
 
 
+def test_multi_out_async(seconds, chunk_size, timeout_ms, async_depth, endpoints, interface=INTERFACE_BRIDGE):
+    if usb1 is None:
+        raise RuntimeError("async OUT requires python-libusb1: python -m pip install libusb1")
+
+    context = usb1.USBContext()
+    handle = context.openByVendorIDAndProductID(VID, PID)
+    if handle is None:
+        raise RuntimeError(f"device {VID:04x}:{PID:04x} not found")
+
+    try:
+        try:
+            handle.setConfiguration(1)
+        except usb1.USBError:
+            pass
+        handle.claimInterface(interface)
+
+        def ctrl_out(request, value=0):
+            handle.controlWrite(CTRL_OUT, request, value, 0, b"", timeout=timeout_ms)
+
+        ctrl_out(REQ_RESET)
+        ctrl_out(REQ_SET_MODE, MODE_SINK)
+
+        total = 0
+        completed = {ep: 0 for ep in endpoints}
+        stop = False
+        deadline = time.perf_counter() + seconds
+        payload = bytes((i & 0xFF for i in range(chunk_size)))
+
+        def on_complete(transfer):
+            nonlocal total, completed, stop
+            status = transfer.getStatus()
+            endpoint = transfer.getEndpoint()
+            if status == usb1.TRANSFER_COMPLETED:
+                total += transfer.getActualLength()
+                completed[endpoint] += 1
+                if time.perf_counter() < deadline:
+                    transfer.submit()
+                else:
+                    stop = True
+            elif status in (usb1.TRANSFER_CANCELLED, usb1.TRANSFER_NO_DEVICE):
+                stop = True
+            else:
+                raise RuntimeError(f"async OUT transfer failed: status={status}")
+
+        transfers = []
+        for endpoint in endpoints:
+            for _ in range(async_depth):
+                transfer = handle.getTransfer()
+                transfer.setBulk(endpoint, payload, callback=on_complete, timeout=timeout_ms)
+                transfer.submit()
+                transfers.append(transfer)
+
+        start = time.perf_counter()
+        while not stop:
+            context.handleEventsTimeout(0.05)
+            if time.perf_counter() >= deadline:
+                stop = True
+
+        for transfer in transfers:
+            if transfer.isSubmitted():
+                try:
+                    transfer.cancel()
+                except usb1.USBError:
+                    pass
+        while any(transfer.isSubmitted() for transfer in transfers):
+            context.handleEventsTimeout(0.05)
+
+        elapsed = time.perf_counter() - start
+        ctrl_out(REQ_SET_MODE, MODE_IDLE)
+        ep_names = ",".join(f"0x{endpoint:02x}" for endpoint in endpoints)
+        print(rate_line(f"PC -> P4 bulk OUT async depth {async_depth} eps {ep_names}", total, elapsed))
+        print(f"completed async transfers: {completed}")
+    finally:
+        try:
+            handle.releaseInterface(interface)
+        finally:
+            handle.close()
+            context.close()
+
+
 def test_echo(dev, seconds, chunk_size, timeout_ms):
     ctrl_reset(dev)
     ctrl_set_mode(dev, MODE_ECHO)
@@ -269,14 +350,14 @@ def test_echo(dev, seconds, chunk_size, timeout_ms):
 def main():
     parser = argparse.ArgumentParser(description="HBProbe ESP32-P4 USB HS bulk benchmark")
     parser.add_argument("direction", choices=(
-        "out", "dapout", "bridgeout", "laout",
+        "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "lain", "multiin", "triplein", "allin", "echo", "stats"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
     parser.add_argument("--timeout-ms", type=int, default=2000)
     parser.add_argument("--async-depth", type=int, default=0,
-                        help="use this many queued libusb async transfers for IN")
+                        help="use this many queued libusb async transfers for async endpoints")
     args = parser.parse_args()
 
     if args.direction in ("in", "dapin") and args.async_depth > 0:
@@ -302,6 +383,11 @@ def main():
                     args.chunk_size, args.timeout_ms)
         return
     if args.direction == "bridgeout":
+        depth = args.async_depth if args.async_depth > 0 else 4
+        test_multi_out_async(args.seconds, args.chunk_size, args.timeout_ms, depth,
+                             [EP_BRIDGE_OUT, EP_BRIDGE_OUT1], INTERFACE_BRIDGE)
+        return
+    if args.direction == "bridgeout1":
         test_out_ep(INTERFACE_BRIDGE, EP_BRIDGE_OUT, "PC -> P4 bridge bulk OUT",
                     args.seconds, args.chunk_size, args.timeout_ms)
         return

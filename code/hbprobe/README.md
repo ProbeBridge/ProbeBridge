@@ -9,7 +9,7 @@ High-Speed device port with raw vendor bulk endpoints.
 - PID: `0x0205`
 - Interfaces: CDC ACM + three WinUSB vendor interfaces
 - DAP WinUSB interface: `MI_02`, OUT `0x01`, IN `0x81`
-- Bridge WinUSB interface: `MI_03`, OUT `0x02`, IN `0x82`
+- Bridge WinUSB interface: `MI_03`, OUT `0x02`, `0x07`, IN `0x82`
 - LA WinUSB interface: `MI_04`, OUT `0x03`, IN `0x85`, `0x86`
 - HS bulk MPS: `512`
 - FS fallback MPS: `64`
@@ -52,7 +52,8 @@ Run one-way throughput tests:
 python tools\hbprobe_bulk.py out -t 10 -s 1048576
 python tools\hbprobe_bulk.py in -t 10 -s 1048576
 python tools\hbprobe_bulk.py in -t 10 -s 1048576 --async-depth 8
-python tools\hbprobe_bulk.py bridgeout -t 10 -s 262144
+python tools\hbprobe_bulk.py bridgeout -t 10 -s 262144 --async-depth 8
+python tools\hbprobe_bulk.py bridgeout1 -t 10 -s 262144
 python tools\hbprobe_bulk.py bridgein -t 10 -s 262144 --async-depth 8
 python tools\hbprobe_bulk.py lain -t 10 -s 262144 --async-depth 8
 python tools\hbprobe_bulk.py allin -t 10 -s 262144 --async-depth 8
@@ -61,8 +62,10 @@ python tools\hbprobe_bulk.py stats
 ```
 
 `out` measures PC-to-P4 bulk OUT sink throughput. `in` measures P4-to-PC bulk IN
-source throughput on the DAP endpoint `0x81`. `bridgein` reads the Bridge
-endpoint `0x82`. `lain` reads LA endpoints `0x85` and `0x86` concurrently.
+source throughput on the DAP endpoint `0x81`. `bridgeout` writes both Bridge
+OUT endpoints `0x02` and `0x07` concurrently; `bridgeout1` keeps the old
+single-OUT comparison. `bridgein` reads the Bridge endpoint `0x82`. `lain`
+reads LA endpoints `0x85` and `0x86` concurrently.
 `allin` claims all three vendor interfaces in one process and reads all current
 IN endpoints. `echo` verifies bidirectional data correctness but is not the
 maximum one-way bandwidth case.
