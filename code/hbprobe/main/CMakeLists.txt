@@ -8,4 +8,5 @@ idf_component_register(
         "cmsis_dap/SW_DP.c"
         "cmsis_dap/DAP_vendor_stub.c"
     INCLUDE_DIRS "." "cmsis_dap"
+    REQUIRES esp_driver_gpio esp_driver_uart esp_hw_support esp_mm esp_timer
 )

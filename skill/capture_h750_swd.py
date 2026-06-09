@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -42,11 +43,26 @@ def run_cmd(cmd: str, timeout: float | None = None) -> subprocess.CompletedProce
     return cp
 
 
+def openocd_scripts_dir() -> Path | None:
+    exe = shutil.which("openocd")
+    if not exe:
+        return None
+    path = Path(exe).resolve()
+    for parent in path.parents:
+        candidate = parent / "openocd" / "scripts"
+        if (candidate / "interface" / "cmsis-dap.cfg").exists():
+            return candidate
+    return None
+
+
 def openocd_command() -> str:
+    script_dir = openocd_scripts_dir()
+    script_arg = f'-s "{script_dir}" ' if script_dir else ""
     return (
-        'openocd -f interface/cmsis-dap.cfg '
-        '-c "cmsis_dap_backend usb_bulk; transport select swd; adapter speed 100" '
+        f'openocd {script_arg}-f interface/cmsis-dap.cfg '
+        '-c "cmsis-dap backend usb_bulk; transport select swd" '
         '-f target/stm32h7x.cfg '
+        '-c "adapter speed 100" '
         '-c "init; dap info; shutdown"'
     )
 
@@ -68,6 +84,8 @@ def main() -> int:
     parser.add_argument("--capture-timeout", type=float, default=30.0)
     parser.add_argument("--stimulus", default=None)
     parser.add_argument("--openocd", action="store_true", help="Use a default OpenOCD SWD probe command as stimulus.")
+    parser.add_argument("--allow-stimulus-fail", action="store_true",
+                        help="Keep and analyze the capture even if the stimulus command fails.")
     parser.add_argument("--no-stimulus", action="store_true")
     parser.add_argument("--no-trigger", action="store_true", help="Capture immediately instead of waiting for CH9.")
     args = parser.parse_args()
@@ -102,7 +120,11 @@ def main() -> int:
                 stimulus = openocd_command()
             if stimulus is None:
                 stimulus = f'"{sys.executable}" .\\skill\\pulse_swd.py --clock 100000 --loops 64 --bits 128'
-            run_cmd(stimulus, timeout=args.capture_timeout)
+            try:
+                run_cmd(stimulus, timeout=args.capture_timeout)
+            except SystemExit:
+                if not args.allow_stimulus_fail:
+                    raise
         stdout, stderr = proc.communicate(timeout=args.capture_timeout)
     except subprocess.TimeoutExpired:
         proc.kill()

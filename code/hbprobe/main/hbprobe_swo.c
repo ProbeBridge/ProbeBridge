@@ -15,9 +15,10 @@ static uint8_t s_swo_mode;
 static uint8_t s_swo_status;
 static uint32_t s_swo_baudrate = 5000000U;
 static bool s_swo_synthetic;
+static bool s_swo_uart_installed;
 static uint32_t s_swo_synthetic_seed;
 
-void hbprobe_swo_uart_init(void)
+static bool swo_uart_start(void)
 {
     const uart_config_t uart_config = {
         .baud_rate = (int)s_swo_baudrate,
@@ -28,10 +29,35 @@ void hbprobe_swo_uart_init(void)
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    uart_driver_install(HBPROBE_SWO_UART, HBPROBE_SWO_RX_BUFFER_SIZE, 0, 0, NULL, 0);
-    uart_param_config(HBPROBE_SWO_UART, &uart_config);
-    uart_set_pin(HBPROBE_SWO_UART, UART_PIN_NO_CHANGE, HBPROBE_SWO_RX_GPIO,
-                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (!s_swo_uart_installed) {
+        if (uart_driver_install(HBPROBE_SWO_UART, HBPROBE_SWO_RX_BUFFER_SIZE, 0, 0, NULL, 0) != ESP_OK) {
+            return false;
+        }
+        s_swo_uart_installed = true;
+    }
+    if (uart_param_config(HBPROBE_SWO_UART, &uart_config) != ESP_OK ||
+        uart_set_pin(HBPROBE_SWO_UART, UART_PIN_NO_CHANGE, HBPROBE_SWO_RX_GPIO,
+                     UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
+        return false;
+    }
+    uart_flush_input(HBPROBE_SWO_UART);
+    uart_enable_rx_intr(HBPROBE_SWO_UART);
+    return true;
+}
+
+static void swo_uart_stop(void)
+{
+    if (s_swo_uart_installed) {
+        uart_disable_rx_intr(HBPROBE_SWO_UART);
+        uart_flush_input(HBPROBE_SWO_UART);
+        uart_driver_delete(HBPROBE_SWO_UART);
+        s_swo_uart_installed = false;
+    }
+}
+
+void hbprobe_swo_uart_init(void)
+{
+    s_swo_uart_installed = false;
 }
 
 void hbprobe_swo_set_synthetic(bool enabled)
@@ -47,6 +73,9 @@ void hbprobe_swo_set_synthetic(bool enabled)
 
 static uint32_t swo_buffered_count(void)
 {
+    if (!s_swo_uart_installed) {
+        return 0;
+    }
     size_t count = 0;
     uart_get_buffered_data_len(HBPROBE_SWO_UART, &count);
     if (count > 0xFFFFFFFFU) {
@@ -74,6 +103,9 @@ uint32_t SWO_Mode(const uint8_t *request, uint8_t *response)
     if (mode == DAP_SWO_OFF || mode == DAP_SWO_UART) {
         s_swo_mode = mode;
         s_swo_status = 0;
+        if (mode == DAP_SWO_OFF) {
+            swo_uart_stop();
+        }
         response[0] = DAP_OK;
     } else {
         response[0] = DAP_ERROR;
@@ -92,7 +124,7 @@ uint32_t SWO_Baudrate(const uint8_t *request, uint8_t *response)
     }
     if (baudrate == 0 || s_swo_mode != DAP_SWO_UART) {
         baudrate = 0;
-    } else if (uart_set_baudrate(HBPROBE_SWO_UART, baudrate) == ESP_OK) {
+    } else if (!s_swo_uart_installed || uart_set_baudrate(HBPROBE_SWO_UART, baudrate) == ESP_OK) {
         s_swo_baudrate = baudrate;
     } else {
         baudrate = 0;
@@ -114,10 +146,16 @@ uint32_t SWO_Control(const uint8_t *request, uint8_t *response)
     }
 
     if (active) {
-        uart_flush_input(HBPROBE_SWO_UART);
+        if (!s_swo_synthetic && !swo_uart_start()) {
+            response[0] = DAP_ERROR;
+            return (1U << 16) | 1U;
+        }
         s_swo_status = DAP_SWO_CAPTURE_ACTIVE;
     } else {
         s_swo_status = 0;
+        if (!s_swo_synthetic) {
+            swo_uart_stop();
+        }
     }
     response[0] = DAP_OK;
     return (1U << 16) | 1U;
@@ -189,6 +227,7 @@ uint32_t SWO_Mode_UART(uint32_t enable)
 {
     if (!enable) {
         s_swo_status = 0;
+        swo_uart_stop();
     }
     return 1U;
 }

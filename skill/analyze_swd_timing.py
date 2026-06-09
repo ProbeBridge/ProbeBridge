@@ -5,6 +5,7 @@ import argparse
 import configparser
 import io
 import re
+import statistics
 import struct
 import zipfile
 from pathlib import Path
@@ -98,7 +99,12 @@ def main() -> int:
 
     periods = [b - a for a, b in zip(rising, rising[1:])][:args.limit]
     avg_period = sum(periods) / len(periods)
+    median_period = statistics.median(periods)
+    burst_periods = [p for p in periods if p <= median_period * 3]
+    burst_avg_period = sum(burst_periods) / len(burst_periods) if burst_periods else avg_period
     freq = samplerate / avg_period
+    burst_freq = samplerate / burst_avg_period
+    median_freq = samplerate / median_period
     high_widths: list[int] = []
     low_widths: list[int] = []
     for rise in rising[:args.limit]:
@@ -111,7 +117,9 @@ def main() -> int:
 
     high_avg = sum(high_widths) / len(high_widths) if high_widths else 0.0
     low_avg = sum(low_widths) / len(low_widths) if low_widths else 0.0
-    print(f"SWCLK timing: freq={freq / 1e3:.3f} kHz period={avg_period / samplerate * 1e6:.3f} us")
+    print(f"SWCLK timing: window_avg={freq / 1e3:.3f} kHz period={avg_period / samplerate * 1e6:.3f} us")
+    print(f"SWCLK burst: avg={burst_freq / 1e3:.3f} kHz median={median_freq / 1e3:.3f} kHz "
+          f"period={burst_avg_period / samplerate * 1e6:.3f} us samples={len(burst_periods)}")
     if high_avg and low_avg:
         duty = high_avg / (high_avg + low_avg) * 100.0
         print(f"SWCLK duty: high={high_avg / samplerate * 1e6:.3f} us low={low_avg / samplerate * 1e6:.3f} us duty={duty:.1f}%")

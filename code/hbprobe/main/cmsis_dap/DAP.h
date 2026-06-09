@@ -335,8 +335,10 @@ extern void     DAP_Setup (void);
 #define DELAY_SLOW_CYCLES       3U      // Number of cycles for one iteration
 #endif
 __STATIC_FORCEINLINE void PIN_DELAY_SLOW (uint32_t delay) {
-  uint32_t count = delay;
-  while (--count);
+  volatile uint32_t count = delay;
+  while (count-- != 0U) {
+    __NOP();
+  }
 }
 
 // Fixed delay for fast clock generation

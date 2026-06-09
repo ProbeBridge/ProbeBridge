@@ -9,6 +9,7 @@
 #include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_ldo_regulator.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -72,6 +73,19 @@ static DMA_ATTR uint8_t s_dap_resp_buf[TX_CHUNK] __attribute__((aligned(64)));
 static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static volatile bool s_dap_response_busy;
+static esp_ldo_channel_handle_t s_ldo_vo4;
+
+static void board_power_init(void)
+{
+    const esp_ldo_channel_config_t ldo4_config = {
+        .chan_id = 4,
+        .voltage_mv = 3300,
+        .flags.adjustable = true,
+    };
+
+    ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo4_config, &s_ldo_vo4));
+    ESP_LOGI(TAG, "ESP_LDO_VO4 configured to 3.3 V for VDDPST_5/SWD pins");
+}
 
 static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
 {
@@ -665,6 +679,8 @@ static void cdc_uart_task(void *arg)
 
 void app_main(void)
 {
+    board_power_init();
+
 #if HBPROBE_PIN_TOGGLE_TEST
     pin_toggle_test_loop();
 #endif

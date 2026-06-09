@@ -89,7 +89,7 @@ static void MX_USB_OTG_FS_PCD_Init(void);
 static void HBTest_Init(void);
 static void HBTest_Service(void);
 static void HBTest_SWO_Init(uint32_t baudrate);
-static void HBTest_SWO_WriteByte(uint8_t value);
+static uint32_t HBTest_SWO_WriteByte(uint8_t value);
 
 /* USER CODE END PFP */
 
@@ -860,7 +860,11 @@ static void HBTest_Service(void)
 
   for (uint32_t i = 0; i < 256U; ++i)
   {
-    HBTest_SWO_WriteByte((uint8_t)(hbtest_swo_seed++));
+    if (HBTest_SWO_WriteByte((uint8_t)(hbtest_swo_seed)) == 0U)
+    {
+      break;
+    }
+    hbtest_swo_seed++;
   }
 }
 
@@ -880,16 +884,19 @@ static void HBTest_SWO_Init(uint32_t baudrate)
   ITM->TER = 1U;
 }
 
-static void HBTest_SWO_WriteByte(uint8_t value)
+static uint32_t HBTest_SWO_WriteByte(uint8_t value)
 {
   if (((ITM->TCR & ITM_TCR_ITMENA_Msk) != 0UL) &&
       ((ITM->TER & 1UL) != 0UL))
   {
-    while (ITM->PORT[0U].u32 == 0UL)
+    if (ITM->PORT[0U].u32 == 0UL)
     {
+      return 0U;
     }
     ITM->PORT[0U].u8 = value;
+    return 1U;
   }
+  return 0U;
 }
 
 /* USER CODE END 4 */
