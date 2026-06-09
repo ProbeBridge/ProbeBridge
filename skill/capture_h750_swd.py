@@ -78,7 +78,7 @@ def main() -> int:
     parser.add_argument("--threshold", default="0.9-0.9")
     parser.add_argument("--capture-ratio", type=int, default=1)
     parser.add_argument("--driver", default="auto")
-    parser.add_argument("--channels", default="CH8,CH9,CH10")
+    parser.add_argument("--channels", default="CH8,CH9,CH10,CH11")
     parser.add_argument("--trigger", default="CH9=r")
     parser.add_argument("--arm-delay", type=float, default=0.5)
     parser.add_argument("--capture-timeout", type=float, default=30.0)

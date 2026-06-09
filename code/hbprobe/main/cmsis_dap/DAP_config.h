@@ -38,6 +38,7 @@
 
 #define PIN_SWCLK_GPIO GPIO_NUM_48
 #define PIN_SWDIO_GPIO GPIO_NUM_47
+#define PIN_nRESET_GPIO GPIO_NUM_24
 
 void hbprobe_dap_port_setup(void);
 uint8_t hbprobe_dap_reset_target(void);
@@ -97,14 +98,23 @@ __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 #define PIN_TDO_IN() 1U
 #define PIN_nTRST_IN() 1U
 #define PIN_nTRST_OUT(bit) (void)(bit)
-#define PIN_nRESET_IN() 1U
-#define PIN_nRESET_OUT(bit) (void)(bit)
+
+__STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_nRESET_IN(void)
+{
+    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_nRESET_GPIO);
+}
+
+__STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
+{
+    gpio_ll_set_level(&GPIO, PIN_nRESET_GPIO, bit & 1U);
+}
 
 #define PORT_SWD_SETUP() hbprobe_dap_port_setup()
 #define PORT_JTAG_SETUP() hbprobe_dap_port_setup()
 #define PORT_OFF() do { \
     gpio_set_direction(PIN_SWCLK_GPIO, GPIO_MODE_INPUT); \
     gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_INPUT); \
+    gpio_set_level(PIN_nRESET_GPIO, 1); \
 } while (0)
 
 #define LED_CONNECTED_OUT(value) (void)(value)

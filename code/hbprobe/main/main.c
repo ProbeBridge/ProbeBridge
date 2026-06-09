@@ -73,6 +73,8 @@ static DMA_ATTR uint8_t s_dap_resp_buf[TX_CHUNK] __attribute__((aligned(64)));
 static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static volatile bool s_dap_response_busy;
+static volatile uint32_t s_dap_request_len;
+static TaskHandle_t s_dap_worker_task_handle;
 static esp_ldo_channel_handle_t s_ldo_vo4;
 
 static void board_power_init(void)
@@ -242,6 +244,49 @@ static void IRAM_ATTR sink_submit_all_out(void)
     }
     if (s_vendor_open_mask & LA_OPEN_BIT) {
         sink_submit_out_ep(HBPROBE_LA_EP_OUT);
+    }
+}
+
+static void dap_worker_task(void *arg)
+{
+    (void)arg;
+
+    while (true) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        const uint32_t request_len = s_dap_request_len;
+        if (request_len == 0) {
+            sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            continue;
+        }
+
+        esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, sizeof(s_rx_dap_buf),
+                                            ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                            ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+        if (rx_sync != ESP_OK) {
+            trace_pulse(TRACE_GPIO_ERROR);
+        }
+
+        size_t response_len = hbprobe_dap_process_packet(s_rx_dap_buf, request_len,
+                                                         s_dap_resp_buf, sizeof(s_dap_resp_buf));
+        s_dap_request_len = 0;
+
+        if (response_len != 0 && usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
+            esp_err_t tx_sync = esp_cache_msync(s_dap_resp_buf, 512,
+                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                                ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+            if (tx_sync != ESP_OK) {
+                trace_pulse(TRACE_GPIO_ERROR);
+            }
+            s_dap_response_busy = true;
+            if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, s_dap_resp_buf, response_len)) {
+                s_dap_response_busy = false;
+                usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
+                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            }
+        } else {
+            sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+        }
     }
 }
 
@@ -466,28 +511,11 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                ep_addr == HBPROBE_LA_EP_OUT) {
         if (ep_addr == HBPROBE_BULK_EP_OUT &&
             s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
-            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, sizeof(s_rx_dap_buf),
-                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                                ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-            if (rx_sync != ESP_OK) {
-                trace_pulse(TRACE_GPIO_ERROR);
-            }
-            size_t response_len = hbprobe_dap_process_packet(s_rx_dap_buf, xferred_bytes,
-                                                             s_dap_resp_buf, sizeof(s_dap_resp_buf));
-            if (response_len != 0 && usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
-                esp_err_t tx_sync = esp_cache_msync(s_dap_resp_buf, 512,
-                                                    ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                                    ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-                if (tx_sync != ESP_OK) {
-                    trace_pulse(TRACE_GPIO_ERROR);
-                }
-                s_dap_response_busy = true;
-                if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, s_dap_resp_buf, response_len)) {
-                    s_dap_response_busy = false;
-                    usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
-                    sink_submit_out_ep(ep_addr);
-                }
+            s_dap_request_len = xferred_bytes;
+            if (s_dap_worker_task_handle) {
+                xTaskNotifyGive(s_dap_worker_task_handle);
             } else {
+                trace_pulse(TRACE_GPIO_ERROR);
                 sink_submit_out_ep(ep_addr);
             }
         } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
@@ -715,6 +743,7 @@ void app_main(void)
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
     ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
 
+    xTaskCreatePinnedToCore(dap_worker_task, "dap_worker", 8192, NULL, 9, &s_dap_worker_task_handle, 0);
     xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
     xTaskCreatePinnedToCore(cdc_uart_task, "cdc_uart", 8192, NULL, 5, NULL, 0);
 }

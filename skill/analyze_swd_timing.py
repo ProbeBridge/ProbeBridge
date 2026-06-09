@@ -69,6 +69,43 @@ def level(samples: list[int], bit: int, idx: int) -> bool:
     return bool(samples[idx] & (1 << bit))
 
 
+def swd_ack_name(ack: int) -> str:
+    return {
+        0b001: "OK",
+        0b010: "WAIT",
+        0b100: "FAULT",
+    }.get(ack, f"invalid_{ack:03b}")
+
+
+def summarize_swd_packets(samples: list[int], swdio_bit: int, rising: list[int], limit: int) -> None:
+    bits = [1 if level(samples, swdio_bit, idx) else 0 for idx in rising[:limit]]
+    counts: dict[str, int] = {}
+    examples: list[str] = []
+
+    i = 0
+    while i + 12 < len(bits):
+        req = bits[i:i + 8]
+        parity = (req[1] + req[2] + req[3] + req[4]) & 1
+        if req[0] == 1 and req[6] == 0 and req[7] == 1 and req[5] == parity:
+            ack_bits = bits[i + 9:i + 12]
+            ack = ack_bits[0] | (ack_bits[1] << 1) | (ack_bits[2] << 2)
+            name = swd_ack_name(ack)
+            counts[name] = counts.get(name, 0) + 1
+            if len(examples) < 12:
+                ap = req[1]
+                rn_w = req[2]
+                addr = (req[3] << 2) | (req[4] << 3)
+                examples.append(f"{i}: {'AP' if ap else 'DP'} {'R' if rn_w else 'W'} A={addr:#x} ACK={name}")
+            i += 12
+        else:
+            i += 1
+
+    if counts:
+        summary = " ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+        print(f"SWD packets: {summary}")
+        print("SWD examples: " + "; ".join(examples))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Summarize SWD timing from CH8/CH9/CH10 sigrok SR capture.")
     parser.add_argument("sr")
@@ -134,6 +171,8 @@ def main() -> int:
             stable += 1
     if checked:
         print(f"SWDIO around SWCLK rising: stable={stable}/{checked} ({stable / checked * 100.0:.1f}%)")
+
+    summarize_swd_packets(samples, swdio_bit, rising, args.limit)
 
     return 0
 

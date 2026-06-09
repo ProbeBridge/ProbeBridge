@@ -189,8 +189,11 @@ analyzer does not stop before OpenOCD starts issuing SWD transactions:
 ```powershell
 python .\skill\capture_h750_swd.py --name h750_openocd_swd `
   --samplerate 100MHz --samples 10000000 --capture-timeout 30 `
-  --threshold 0.9-0.9 --channels CH8,CH9,CH10 --trigger CH9=r --openocd
+  --threshold 0.9-0.9 --channels CH8,CH9,CH10,CH11 --trigger CH9=r --openocd
 ```
+
+GPIO24 drives H750 NRST and is connected to LA CH11. Use `--trigger CH11=f`
+when the capture must be aligned to target reset assertion.
 
 For minimal pin-path testing, temporarily set `HBPROBE_PIN_TOGGLE_TEST` to `1`
 in `code\hbprobe\main\main.c`, flash on `COM23`, and capture without a trigger:

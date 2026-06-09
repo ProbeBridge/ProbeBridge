@@ -27,6 +27,10 @@
 
 #include "DAP_config.h"
 #include "DAP.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 
 #if defined(__CC_ARM)
 #pragma push
@@ -74,6 +78,7 @@ __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
   uint32_t val;
   uint32_t n;
 
+  taskENTER_CRITICAL(&s_swd_mux);
   val = 0U;
   n = 0U;
   while (count--) {
@@ -90,6 +95,7 @@ __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
     val >>= 1;
     n--;
   }
+  taskEXIT_CRITICAL(&s_swd_mux);
 }
 #endif
 
@@ -110,6 +116,7 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
     n = 64U;
   }
 
+  taskENTER_CRITICAL(&s_swd_mux);
   if (info & SWD_SEQUENCE_DIN) {
     while (n) {
       val = 0U;
@@ -130,6 +137,7 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
       }
     }
   }
+  taskEXIT_CRITICAL(&s_swd_mux);
 }
 #endif
 
@@ -283,11 +291,16 @@ SWD_TransferFunction(Slow)
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
 __WEAK uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
+  uint8_t ack;
+
+  taskENTER_CRITICAL(&s_swd_mux);
   if (DAP_Data.fast_clock) {
-    return SWD_TransferFast(request, data);
+    ack = SWD_TransferFast(request, data);
   } else {
-    return SWD_TransferSlow(request, data);
+    ack = SWD_TransferSlow(request, data);
   }
+  taskEXIT_CRITICAL(&s_swd_mux);
+  return ack;
 }
 
 

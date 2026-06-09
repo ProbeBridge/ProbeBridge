@@ -57,3 +57,117 @@ cannot force a reliable target reset through hardware.
 
 Next required hardware action: power-cycle the H750 target board only, then
 immediately re-flash the rebuilt non-blocking H750 SWO firmware through HBProbe.
+
+## Post power-cycle investigation
+
+H750 was power-cycled and P4 firmware was rebuilt/flashed again on COM23.
+
+- H750 programming through HBProbe succeeded once after power-cycle:
+  OpenOCD detected `SWD DPIDR 0x6ba02477`, detected Cortex-M7, programmed
+  `code/h750tb/build/h750tb.elf`, verified it, and reset the target.
+- Later OpenOCD runs remained intermittent:
+  DPIDR and AP2 examination often succeeded, but CPU/AP0 examination failed on
+  SCS/CoreSight reads such as `0xe000ed00`, `0xe000ed04`, `0xe000edf0`, and
+  `0xe0000e80`.
+- Capture
+  `capture/h750_swd/h750_swd_dap_worker_20260609_102833.dsl` shows SWCLK burst
+  average about `104.7 kHz`; SWO edges on CH10 are present.
+- The lightweight SWD scanner in `skill/analyze_swd_timing.py` now reports
+  request/ACK candidates. It is intentionally approximate, but the captures show
+  many non-OK/WAIT/FAULT ACK candidates during failing OpenOCD sessions.
+
+## Documentation check
+
+Sources checked:
+
+- Arm ADIv5.0 to ADIv5.2 Architecture Specification, section B4:
+  valid SWD responses are OK, WAIT, and FAULT, with ACK transmitted LSB-first.
+  AP reads are posted and the final result is returned by a following AP read or
+  DP `RDBUFF`. Arm also states that after protocol errors the target can enter a
+  protocol error or lockout state and recovery requires line reset.
+- Arm CMSIS-DAP 2.1.1 command reference:
+  `DAP_Transfer` response bits encode OK/WAIT/FAULT/NO_ACK and protocol error;
+  `DAP_TransferConfigure` idle cycles only adds extra clocks after transfers.
+- ST RM0433 / STM32H7 debug training:
+  DBGMCU is on the debug APB bus and debugger access goes through AP2. OpenOCD's
+  `target/stm32h7x.cfg` matches this: it accesses DBGMCU at `0xE00E1000` via
+  AP2, while CPU/SCS/CoreSight reads use the Cortex-M7/AP0 path.
+
+Current conclusion:
+
+- The root cause is not USB enumeration, the DAPLink v2 descriptor, or P4
+  VDDPST_5 power. DPIDR is stable once the full SWJ JTAG-to-SWD sequence is sent.
+- The failure is concentrated in AP0 MEM-AP / Cortex-M7 debug memory
+  transactions. AP2/DBGMCU can often be reached, which agrees with ST's AP2
+  debug-bus description and explains why OpenOCD may get past AP2 but fail while
+  examining the CPU.
+- Direct CMSIS-DAP probing confirms the same shape: after a full SWJ sequence,
+  DPIDR reads as `0x6ba02477`, CTRL/STAT can reach `0xf8000040`, and AP0 IDR can
+  be read, but subsequent AP transactions can still fall into `NO_ACK`.
+- Forcing one idle clock after every transfer did not improve the failure and was
+  reverted. Moving DAP execution out of the TinyUSB xfer callback and protecting
+  SWD bitbang sections with a FreeRTOS critical section were kept as structural
+  improvements for the next recovery-state implementation.
+
+Next firmware direction:
+
+- Add explicit protocol-error recovery in the CMSIS-DAP path: on invalid ACK,
+  parity error, or `NO_ACK`, stop driving SWDIO for the possible data phase,
+  issue a line reset plus JTAG-to-SWD sequence, clear DP sticky flags, power up
+  debug again, then retry only safe DP/AP setup transactions.
+- Add a real target nRESET pin in the HBProbe basic pin map if hardware routing
+  is available. Without nRESET, OpenOCD cannot do connect-under-reset or force a
+  deterministic H750 recovery after a bad AP0 transaction.
+
+## NRST added on GPIO24
+
+User wiring update:
+
+- P4 GPIO24 -> H750 NRST
+- LA CH11 -> H750 NRST
+
+Firmware changes:
+
+- `PIN_nRESET_GPIO` is now GPIO24.
+- CMSIS-DAP `PIN_nRESET_IN()` / `PIN_nRESET_OUT()` are implemented.
+- GPIO24 is configured as open-drain with pull-up enabled. Writing `0` asserts
+  reset; writing `1` releases reset.
+- `DAP_ResetTarget()` now asserts NRST for about 10 ms, releases it, then waits
+  about 50 ms.
+- The capture wrapper default channels now include `CH11`, and
+  `skill/openocd_h750_reset_halt.py` provides a reusable reset/halt stimulus for
+  CH11-triggered captures.
+
+Verification:
+
+- Direct CMSIS-DAP `DAP_ResetTarget` returned `0a0001`, meaning command OK and
+  target reset sequence executed.
+- CH11-triggered capture:
+  `capture/h750_swd/h750_nrst_reset_halt_20260609_104439.dsl`
+  - CH11 reset edge captured.
+  - OpenOCD `init; reset halt; shutdown` succeeded.
+  - CPU examination succeeded and H750 halted at `pc: 0x08005414`.
+- Full OpenOCD programming with explicit reset/halt succeeded:
+  `adapter speed 100; init; reset halt; program code/h750tb/build/h750tb.elf verify reset exit`
+  exited `0`, programmed the image, and reported `Verified OK`.
+
+Root-cause update:
+
+- The main blocker was lack of deterministic H750 hardware reset. Once NRST was
+  available, OpenOCD could halt the Cortex-M7 before the running test firmware or
+  a previous SWD protocol error left AP0/CoreSight access unreliable.
+- SWD physical/power basics are valid: DPIDR remains `0x6ba02477`, AP2
+  examination succeeds, CPU examination succeeds after reset/halt.
+
+Official DAPLink reuse / license note:
+
+- Local DAPLink source at `G:\daplink_hs\daplink` is licensed under Apache-2.0.
+  Source files such as `source\daplink\cmsis-dap\SW_DP.c` carry
+  `SPDX-License-Identifier: Apache-2.0`.
+- Apache-2.0 is permissive and can generally be used in closed-source products,
+  provided copyright notices, license text, required notices, and modification
+  notices are preserved.
+- Current integration keeps the CMSIS-DAP protocol implementation aligned with
+  DAPLink: `DAP.c` matches the local DAPLink copy, and `SW_DP.c` keeps the same
+  SWD protocol logic. P4-specific work is isolated in `DAP_config.h`,
+  `hbprobe_dap.c`, and USB/task glue in `main.c`.
