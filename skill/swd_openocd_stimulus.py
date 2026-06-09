@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+from pathlib import Path
+
+import usb.core
+import usb.util
+
+try:
+    import libusb_package
+except ImportError:
+    libusb_package = None
+
+
+VID = 0x0D28
+PID = 0x0205
+INTERFACE_DAP = 2
+REQ_SET_SWD_SPI_ACCEL = 0x07
+
+
+def find_device():
+    backend = libusb_package.get_libusb1_backend() if libusb_package else None
+    dev = usb.core.find(idVendor=VID, idProduct=PID, backend=backend)
+    if dev is None:
+        raise SystemExit(f"USB device {VID:04x}:{PID:04x} not found")
+    try:
+        dev.set_configuration()
+    except usb.core.USBError:
+        pass
+    return dev
+
+
+def set_swd_spi_accel(enabled: bool, clock_khz: int, timeout_ms: int) -> None:
+    dev = find_device()
+    try:
+        dev.ctrl_transfer(0x40, REQ_SET_SWD_SPI_ACCEL, 1 if enabled else 0, clock_khz, None, timeout=timeout_ms)
+    finally:
+        usb.util.dispose_resources(dev)
+
+
+def openocd_scripts_dir() -> str | None:
+    exe = shutil.which("openocd")
+    if not exe:
+        return None
+    path = Path(exe).resolve()
+    for parent in path.parents:
+        candidate = parent / "openocd" / "scripts"
+        if (candidate / "interface" / "cmsis-dap.cfg").exists():
+            return str(candidate)
+    return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Set HB Probe SWD SPI mode and run one OpenOCD SWD transaction.")
+    parser.add_argument("--spi-accel", choices=("on", "off"), default="off")
+    parser.add_argument("--spi-khz", type=int, default=1000)
+    parser.add_argument("--adapter-khz", type=int, default=100)
+    parser.add_argument("--timeout-ms", type=int, default=2000)
+    args = parser.parse_args()
+
+    set_swd_spi_accel(args.spi_accel == "on", args.spi_khz, args.timeout_ms)
+
+    cmd = ["openocd"]
+    scripts = openocd_scripts_dir()
+    if scripts:
+        cmd += ["-s", scripts]
+    cmd += [
+        "-f", "interface/cmsis-dap.cfg",
+        "-c", f"cmsis-dap backend usb_bulk; transport select swd; adapter speed {args.adapter_khz}",
+        "-f", "target/stm32h7x.cfg",
+        "-c", "init; dap info; shutdown",
+    ]
+    return subprocess.run(cmd, check=False).returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

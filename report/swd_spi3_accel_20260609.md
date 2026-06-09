@@ -72,6 +72,30 @@ Captured files retained under `capture\swd_spi3` and converted to DSView `.dsl`.
 - 60 MHz is the highest confirmed normal SPI3 SWCLK result in this test pass.
 - Requests at 64/70/80 MHz are non-monotonic and select unexpected lower effective clocks. This looks like ESP-IDF/P4 SPI3 clock-divider or clock-source selection behavior, not an SWD pin wiring issue.
 
+## 2026-06-09 SW-DP Decode Fix
+
+After manual DSView inspection, the SPI mode0 prototype was found to be a bad fit for the CMSIS-DAP GPIO SWD idle convention:
+
+- GPIO bitbang leaves SWCLK high.
+- SPI mode0 idles SCLK low.
+- Restoring GPIO after a mode0 SPI transaction can create an extra low-to-high SWCLK edge at the end of each sequence.
+- That extra edge can shift DSView SWD decode bit boundaries.
+
+The SPI3 device was changed to mode3. In mode3, SCLK idles high, starts with a falling edge, and presents data for the following rising edge. This matches the existing CMSIS-DAP bitbang convention more closely and avoids the extra rising edge when GPIO control is restored.
+
+Important decode note:
+
+- The `pulse_swd.py --fill 0xAA` captures are deterministic waveform stress patterns, not valid SW-DP request/ACK transactions. DSView protocol decode can fail on those captures even when timing is electrically correct.
+- For protocol decode validation, use an OpenOCD capture.
+
+New validation captures:
+
+| Mode | Result | Capture |
+| --- | --- | --- |
+| GPIO OpenOCD baseline | OpenOCD read `SWD DPIDR 0x6ba02477`; local analyzer decoded `OK=363`, `WAIT=66`, `FAULT=8` | `swd_gpio_openocd_baseline_20260609_152318.sr/.dsl` |
+| SPI3 mode3 enabled, 1 MHz sequence accel | OpenOCD read `SWD DPIDR 0x6ba02477`; local analyzer decoded `OK=362`, `WAIT=66`, `FAULT=8` | `swd_spi3_mode3_openocd_1m_20260609_152352.sr/.dsl` |
+| SPI3 mode3 1 MHz pattern | 1 MHz SWCLK burst, SWDIO stable at rising edge, pattern-only capture | `swd_spi3_mode3_1m_swj_20260609_152119.sr/.dsl` |
+
 ## Next Work
 
 - Read or expose the SPI driver's actual selected frequency for each request, then map valid SPI3 clock bins instead of accepting arbitrary kHz.

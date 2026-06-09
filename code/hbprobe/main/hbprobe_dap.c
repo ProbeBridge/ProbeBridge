@@ -124,7 +124,7 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 
     const spi_device_interface_config_t dev_cfg = {
         .clock_speed_hz = (int)clock_hz,
-        .mode = 0,
+        .mode = 3,
         .spics_io_num = -1,
         .queue_size = 1,
         .flags = SPI_DEVICE_TXBIT_LSBFIRST,
