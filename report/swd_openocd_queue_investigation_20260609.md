@@ -15,7 +15,12 @@ Using 1 MB SRAM or 16 MB QSPI as a larger payload will not expose the real SWD e
   - write: `0.0524 MB/s`
   - read: `0.0523 MB/s`
   - verify: pass
-- A 1 MB AXI SRAM check at `0x24000000` failed at `0x24080000`, so that address range cannot currently be used as one contiguous 1 MB benchmark window through OpenOCD without first validating H750 SRAM bank accessibility.
+- A 1 MB AXI SRAM check at `0x24000000` failed at `0x24080000`. This test did not use a RAM loader; it used OpenOCD `load_image`/`dump_image` direct SWD memory access. The failure address is exactly the end of the H750 AXI SRAM window declared by the Cube linker script:
+  - `DTCMRAM`: `0x20000000`, `128K`
+  - `RAM`: `0x24000000`, `512K`
+  - `RAM_D2`: `0x30000000`, `288K`
+  - `RAM_D3`: `0x38000000`, `64K`
+  Therefore the board has about 1 MB SRAM total, but it is not one contiguous 1 MB range starting at `0x24000000`.
 - `code/hbprobe/main/cmsis_dap/DAP_config.h` reports:
   - `DAP_PACKET_SIZE = 512`
   - `DAP_PACKET_COUNT = 8`
