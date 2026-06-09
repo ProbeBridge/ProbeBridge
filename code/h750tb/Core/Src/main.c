@@ -79,7 +79,8 @@ typedef struct
 #define HBTEST_SWO_LAR   (*(volatile uint32_t *)(HBTEST_SWO_BASE + 0xFB0UL))
 #define HBTEST_SWTF_CTRL (*(volatile uint32_t *)(HBTEST_SWTF_BASE + 0x000UL))
 #define HBTEST_SWTF_LAR  (*(volatile uint32_t *)(HBTEST_SWTF_BASE + 0xFB0UL))
-#define HBTEST_ITM_STIM0 (*(volatile uint32_t *)0xE0000000UL)
+#define HBTEST_ITM_STIM0_READY (*(volatile uint32_t *)0xE0000000UL)
+#define HBTEST_ITM_STIM0_U8 (*(volatile uint8_t *)0xE0000000UL)
 
 /* USER CODE END PD */
 
@@ -115,6 +116,9 @@ static uint32_t hbtest_uart_seed;
 static uint32_t hbtest_swo_seed;
 static uint32_t hbtest_qspi_report_last_ms;
 static uint32_t hbtest_qspi_report_count;
+volatile uint32_t hbtest_swo_stream_enable;
+volatile uint32_t hbtest_swo_stream_bytes_per_service = 256U;
+volatile uint32_t hbtest_uart_stream_enable;
 
 /* USER CODE END PV */
 
@@ -1109,7 +1113,9 @@ static void HBTest_Service(void)
 {
   HAL_StatusTypeDef status;
 
-  if (hbtest_qspi_report_count < 10U)
+  if ((hbtest_qspi_report_count < 10U) &&
+      (hbtest_swo_stream_enable == 0U) &&
+      (hbtest_uart_stream_enable == 0U))
   {
     uint32_t now = HAL_GetTick();
     if ((now - hbtest_qspi_report_last_ms) >= 1000U)
@@ -1121,20 +1127,33 @@ static void HBTest_Service(void)
     return;
   }
 
-  status = HAL_UART_Receive(&huart1, hbtest_uart_rx, sizeof(hbtest_uart_rx), 0);
-  if (status == HAL_OK)
+  if (hbtest_uart_stream_enable != 0U)
   {
-    HAL_UART_Transmit(&huart1, hbtest_uart_rx, sizeof(hbtest_uart_rx), 10);
+    status = HAL_UART_Receive(&huart1, hbtest_uart_rx, sizeof(hbtest_uart_rx), 0);
+    if (status == HAL_OK)
+    {
+      HAL_UART_Transmit(&huart1, hbtest_uart_rx, sizeof(hbtest_uart_rx), 10);
+    }
+
+    for (uint32_t i = 0; i < sizeof(hbtest_uart_tx); ++i)
+    {
+      hbtest_uart_tx[i] = (uint8_t)(hbtest_uart_seed + i);
+    }
+    hbtest_uart_seed += sizeof(hbtest_uart_tx);
+    HAL_UART_Transmit(&huart1, hbtest_uart_tx, sizeof(hbtest_uart_tx), 10);
   }
 
-  for (uint32_t i = 0; i < sizeof(hbtest_uart_tx); ++i)
+  if (hbtest_swo_stream_enable == 0U)
   {
-    hbtest_uart_tx[i] = (uint8_t)(hbtest_uart_seed + i);
+    return;
   }
-  hbtest_uart_seed += sizeof(hbtest_uart_tx);
-  HAL_UART_Transmit(&huart1, hbtest_uart_tx, sizeof(hbtest_uart_tx), 10);
 
-  for (uint32_t i = 0; i < 256U; ++i)
+  uint32_t swo_count = hbtest_swo_stream_bytes_per_service;
+  if (swo_count > 4096U)
+  {
+    swo_count = 4096U;
+  }
+  for (uint32_t i = 0; i < swo_count; ++i)
   {
     if (HBTest_SWO_WriteByte((uint8_t)(hbtest_swo_seed)) == 0U)
     {
@@ -1255,9 +1274,10 @@ static void HBTest_SWO_Init(uint32_t baudrate)
 static uint32_t HBTest_SWO_WriteByte(uint8_t value)
 {
   if (((ITM->TCR & ITM_TCR_ITMENA_Msk) != 0UL) &&
-      ((ITM->TER & 1UL) != 0UL))
+      ((ITM->TER & 1UL) != 0UL) &&
+      (HBTEST_ITM_STIM0_READY != 0UL))
   {
-    HBTEST_ITM_STIM0 = value;
+    HBTEST_ITM_STIM0_U8 = value;
     return 1U;
   }
   return 0U;
@@ -1272,6 +1292,10 @@ int __io_putchar(int ch)
 static void HBTest_SWO_WriteString(const char *text)
 {
   (void)HAL_UART_Transmit(&huart1, (uint8_t *)text, (uint16_t)strlen(text), 100);
+  if (hbtest_swo_stream_enable == 0U)
+  {
+    return;
+  }
   while (*text != '\0')
   {
     uint32_t timeout = 100000U;

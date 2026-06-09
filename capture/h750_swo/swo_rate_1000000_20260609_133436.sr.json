@@ -1,0 +1,27 @@
+{
+  "sr": "capture\\h750_swo\\swo_rate_1000000_20260609_133436.sr",
+  "returncode": 0,
+  "exists": true,
+  "size": 87719,
+  "stdout_tail": "",
+  "stderr_tail": "sr: kingst-la2016: Manufacture date fails checksum test.\n",
+  "command": [
+    "sigrok-cli",
+    "--driver",
+    "kingst-la2016:conn=1.21",
+    "--config",
+    "samplerate=100MHz",
+    "--config",
+    "voltage_threshold=0.9-0.9",
+    "--config",
+    "captureratio=1",
+    "--channels",
+    "CH8,CH9,CH10,CH11",
+    "--samples",
+    "10000000",
+    "--output-file",
+    "capture\\h750_swo\\swo_rate_1000000_20260609_133436.sr",
+    "--triggers",
+    "CH10=r"
+  ]
+}
