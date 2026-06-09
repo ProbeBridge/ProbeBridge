@@ -357,6 +357,10 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         hbprobe_swo_set_rx_backend((uint8_t)request->wValue);
         return tud_control_status(rhport, request);
 
+    case HBPROBE_REQ_SET_SWD_SPI_ACCEL:
+        hbprobe_swd_spi_accel_set(request->wValue != 0, request->wIndex);
+        return tud_control_status(rhport, request);
+
     case HBPROBE_REQ_MS_OS_20:
         return tud_control_xfer(rhport, request,
                                 (void *)hbprobe_usb_ms_os_20_descriptor(),

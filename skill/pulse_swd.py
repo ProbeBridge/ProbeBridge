@@ -20,6 +20,8 @@ INTERFACE_DAP = 2
 EP_DAP_OUT = 0x01
 EP_DAP_IN = 0x81
 
+REQ_SET_SWD_SPI_ACCEL = 0x07
+
 ID_DAP_CONNECT = 0x02
 ID_DAP_DISCONNECT = 0x03
 ID_DAP_SWJ_CLOCK = 0x11
@@ -40,6 +42,10 @@ def find_device():
         pass
     usb.util.claim_interface(dev, INTERFACE_DAP)
     return dev
+
+
+def set_swd_spi_accel(dev, enabled: bool, clock_khz: int, timeout_ms: int) -> None:
+    dev.ctrl_transfer(0x40, REQ_SET_SWD_SPI_ACCEL, 1 if enabled else 0, clock_khz, None, timeout=timeout_ms)
 
 
 def dap_xfer(dev, payload: bytes | list[int], timeout_ms: int) -> bytes:
@@ -79,12 +85,18 @@ def main() -> int:
     parser.add_argument("--bits", type=int, default=128)
     parser.add_argument("--fill", type=lambda x: int(x, 0), default=0xA5)
     parser.add_argument("--mode", choices=("swj", "swd"), default="swj")
+    parser.add_argument("--spi-accel", choices=("keep", "on", "off"), default="keep",
+                        help="Enable or disable the experimental SPI3 SWD output-sequence accelerator.")
+    parser.add_argument("--spi-khz", type=int, default=1000,
+                        help="SPI3 SWCLK target in kHz when --spi-accel on is used; firmware clamps to 100..80000.")
     parser.add_argument("--delay", type=float, default=0.02)
     parser.add_argument("--timeout-ms", type=int, default=2000)
     args = parser.parse_args()
 
     dev = find_device()
     try:
+        if args.spi_accel != "keep":
+            set_swd_spi_accel(dev, args.spi_accel == "on", args.spi_khz, args.timeout_ms)
         expect_connect(dap_xfer(dev, [ID_DAP_CONNECT, DAP_PORT_SWD], args.timeout_ms))
         expect_ok(dap_xfer(dev, [ID_DAP_SWJ_CLOCK] + list(struct.pack("<I", args.clock)), args.timeout_ms),
                   ID_DAP_SWJ_CLOCK)

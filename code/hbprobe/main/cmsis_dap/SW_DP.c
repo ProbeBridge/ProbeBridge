@@ -27,6 +27,7 @@
 
 #include "DAP_config.h"
 #include "DAP.h"
+#include "hbprobe_dap.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -77,6 +78,10 @@ static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
   uint32_t val;
   uint32_t n;
+
+  if (hbprobe_swd_spi_sequence_out(count, data)) {
+    return;
+  }
 
   taskENTER_CRITICAL(&s_swd_mux);
   val = 0U;
@@ -129,6 +134,11 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
       *swdi++ = (uint8_t)val;
     }
   } else {
+    taskEXIT_CRITICAL(&s_swd_mux);
+    if (hbprobe_swd_spi_sequence_out(n, swdo)) {
+      return;
+    }
+    taskENTER_CRITICAL(&s_swd_mux);
     while (n) {
       val = *swdo++;
       for (k = 8U; k && n; k--, n--) {
