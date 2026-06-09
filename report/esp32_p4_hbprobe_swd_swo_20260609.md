@@ -281,3 +281,38 @@ Conclusion update:
 - Next recommended test is true CoreSight SWO at the lowest possible H750
   divider (`CODR=8191`, about `58.6 kbaud`) with P4 UART non-inverted first,
   then inverted only if LA confirms physical idle-low.
+
+## Arm SWO definition notes
+
+Sources checked:
+
+- Arm CoreSight TPIU-M Technical Reference Manual, document
+  `102427_0001_02_en`, section `3.4-3.6`.
+- Arm CMSIS-DAP SWO command reference.
+
+Arm TPIU-M definition:
+
+- TPIU-M supports three trace output modes selected by `TPIU_SPPR.TXMODE`:
+  parallel trace, SWO UART/NRZ, and SWO Manchester.
+- `TPIU_SPPR.TXMODE = 0b10` selects asynchronous SWO using NRZ encoding.
+- In UART/NRZ SWO mode, `swo` can change at the symbol rate. Gross bit rate is
+  one bit per symbol.
+- UART/NRZ SWO carries 8 data bits with a start bit and stop bit overhead, and
+  data is sent LSB first.
+- The Arm timing diagram shows the UART/NRZ line in idle state, then start bit,
+  `d[0]` through `d[7]`, stop bit, and idle again. The shown idle/stop level is
+  high and the start bit is low, matching standard non-inverted UART receive.
+- `TPIU_ACPR.SWOSCALER` is a 13-bit prescaler. Symbol rate is:
+  `traceclkin / (SWOSCALER + 1)`.
+
+Implications for HBProbe:
+
+- P4 UART RX should be configured as normal non-inverted UART for Arm SWO
+  UART/NRZ unless the board or target adds inversion externally.
+- A P4 RX pull-up can bias an undriven/tri-stated line high, but it cannot
+  override an actively driven low SWO output.
+- If H750 SWO appears idle-low on the analyzer, that is not the expected
+  UART/NRZ idle state from the Arm timing diagram. Likely causes to check are
+  target pin mode not yet switched to SWO, SWO block disabled/clock-gated,
+  low-power/debug clock state, external loading, or the analyzer trigger window
+  catching a disabled/held state rather than active NRZ SWO idle.
