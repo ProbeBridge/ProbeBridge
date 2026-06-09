@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
+#include "DAP_queue.h"
 #include "hbprobe_dap.h"
 #include "hbprobe_usb.h"
 #include "soc/gpio_struct.h"
@@ -69,12 +70,10 @@ static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
 static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_dap_resp_buf[TX_CHUNK] __attribute__((aligned(64)));
 static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
-static volatile bool s_dap_response_busy;
-static volatile uint32_t s_dap_request_len;
-static TaskHandle_t s_dap_worker_task_handle;
+static DMA_ATTR DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
+static volatile bool s_dap_response_idle = true;
 static esp_ldo_channel_handle_t s_ldo_vo4;
 
 static void board_power_init(void)
@@ -247,47 +246,36 @@ static void IRAM_ATTR sink_submit_all_out(void)
     }
 }
 
-static void dap_worker_task(void *arg)
+static bool dap_send_next_response(void)
 {
-    (void)arg;
+    uint8_t *send_buf = NULL;
+    size_t send_len = 0;
 
-    while (true) {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-
-        const uint32_t request_len = s_dap_request_len;
-        if (request_len == 0) {
-            sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-            continue;
-        }
-
-        esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, sizeof(s_rx_dap_buf),
-                                            ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                            ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-        if (rx_sync != ESP_OK) {
-            trace_pulse(TRACE_GPIO_ERROR);
-        }
-
-        size_t response_len = hbprobe_dap_process_packet(s_rx_dap_buf, request_len,
-                                                         s_dap_resp_buf, sizeof(s_dap_resp_buf));
-        s_dap_request_len = 0;
-
-        if (response_len != 0 && usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
-            esp_err_t tx_sync = esp_cache_msync(s_dap_resp_buf, 512,
-                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                                ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-            if (tx_sync != ESP_OK) {
-                trace_pulse(TRACE_GPIO_ERROR);
-            }
-            s_dap_response_busy = true;
-            if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, s_dap_resp_buf, response_len)) {
-                s_dap_response_busy = false;
-                usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
-                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-            }
-        } else {
-            sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-        }
+    if (!DAP_queue_get_send_buf(&s_dap_cmd_queue, &send_buf, &send_len)) {
+        s_dap_response_idle = true;
+        return false;
     }
+
+    if (send_len == 0 || !usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
+        s_dap_response_idle = true;
+        return false;
+    }
+
+    esp_err_t tx_sync = esp_cache_msync(send_buf, send_len,
+                                        ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    if (tx_sync != ESP_OK) {
+        trace_pulse(TRACE_GPIO_ERROR);
+    }
+
+    s_dap_response_idle = false;
+    if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, send_buf, send_len)) {
+        usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
+        s_dap_response_idle = true;
+        return false;
+    }
+
+    return true;
 }
 
 static void device_event_handler(tinyusb_event_t *event, void *arg)
@@ -423,6 +411,8 @@ static void la_reset(uint8_t rhport)
 {
     (void)rhport;
     s_vendor_open_mask = 0;
+    DAP_queue_init(&s_dap_cmd_queue);
+    s_dap_response_idle = true;
 }
 
 static bool vendor_itf_supported(uint8_t itf)
@@ -508,8 +498,9 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         ep_addr == HBPROBE_LA_EP_IN1) {
         trace_pulse(TRACE_GPIO_DONE);
         if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
-            s_dap_response_busy = false;
-            sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            if (!dap_send_next_response()) {
+                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            }
         } else {
             source_submit_ep(ep_addr);
         }
@@ -519,13 +510,21 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                ep_addr == HBPROBE_LA_EP_OUT) {
         if (ep_addr == HBPROBE_BULK_EP_OUT &&
             s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
-            s_dap_request_len = xferred_bytes;
-            if (s_dap_worker_task_handle) {
-                xTaskNotifyGive(s_dap_worker_task_handle);
-            } else {
+            uint8_t *response_buf = NULL;
+            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, xferred_bytes,
+                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                                ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+            if (rx_sync != ESP_OK) {
                 trace_pulse(TRACE_GPIO_ERROR);
-                sink_submit_out_ep(ep_addr);
             }
+
+            if (!DAP_queue_execute_buf(&s_dap_cmd_queue, s_rx_dap_buf, xferred_bytes, &response_buf)) {
+                trace_pulse(TRACE_GPIO_ERROR);
+            } else if (s_dap_response_idle) {
+                (void)dap_send_next_response();
+            }
+
+            sink_submit_out_ep(ep_addr);
         } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
             s_stats.rx_bytes += xferred_bytes;
             s_stats.rx_packets++;
@@ -735,6 +734,8 @@ void app_main(void)
 
     fill_tx_pattern();
     reset_stats();
+    DAP_queue_init(&s_dap_cmd_queue);
+    s_dap_response_idle = true;
     target_uart_init();
     hbprobe_swo_uart_init();
     hbprobe_dap_init();
@@ -751,7 +752,6 @@ void app_main(void)
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
     ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
 
-    xTaskCreatePinnedToCore(dap_worker_task, "dap_worker", 8192, NULL, 9, &s_dap_worker_task_handle, 0);
     xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
     xTaskCreatePinnedToCore(cdc_uart_task, "cdc_uart", 8192, NULL, 5, NULL, 0);
 }
