@@ -40,6 +40,22 @@ Using 1 MB SRAM or 16 MB QSPI as a larger payload will not expose the real SWD e
 
 The current SPI3 mode accelerates only selected output bit sequences. SWD reads still include direction changes, ACK sampling, AP/DP turnaround, response assembly, and a USB command/response boundary. Therefore increasing SWCLK or increasing benchmark block length cannot by itself approach the expected high-speed SWD throughput.
 
+## OpenOCD Loader Notes
+
+- The OpenOCD `stm32h7x.cfg` target script does configure a built-in flash programming work area:
+  - `work-area-phys = 0x20000000`
+  - `work-area-size = 0x10000`
+  - internal flash driver: `flash bank ... stm32h7x`
+- This work area is for OpenOCD flash programming operations. It is not automatically used by plain `load_image` / `dump_image` memory benchmarks.
+- The failed 1 MB SRAM benchmark at `0x24080000` therefore was not caused by a missing RAM loader. It failed because the test crossed the end of the valid 512 KB AXI SRAM window at `0x24000000`.
+- Local Keil installation state:
+  - Found only the Pack index cache: `C:\Keil_v5\ARM\PACK\.Web\Keil.STM32H7xx_DFP.pdsc`
+  - No installed `STM32H7xx_DFP` pack contents were found under `C:\Keil_v5\ARM\PACK\...`
+  - No local H750 `.FLM` file was found in the installed Pack tree
+- The cached `.pdsc` does show the algorithms that Keil would use if the pack were installed:
+  - internal flash: `CMSIS/Flash/STM32H7x_2048.FLM`
+  - several board-specific external QSPI algorithms such as `STM32H7xx_MT25TL01G.FLM`
+
 ## Recommended Next Changes
 
 1. Implement a real CMSIS-DAP packet ring:
