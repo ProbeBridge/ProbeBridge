@@ -51,8 +51,13 @@ typedef struct
 typedef struct
 {
   uint8_t id[3];
+  uint8_t sr1;
+  uint8_t sr2;
+  uint8_t quad[16];
   HAL_StatusTypeDef status;
+  HAL_StatusTypeDef quad_status;
   uint32_t error;
+  uint32_t quad_error;
 } HBTest_QspiResult;
 
 /* USER CODE END PTD */
@@ -60,9 +65,9 @@ typedef struct
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define HBTEST_UART_BLOCK_SIZE 1024U
-#define HBTEST_SWO_BAUD 4800U
+#define HBTEST_SWO_BAUD 58594U
 #define HBTEST_PB3_BOOT_MARKER 0U
-#define HBTEST_PB3_GPIO_UART_4800_TEST 1U
+#define HBTEST_PB3_GPIO_UART_4800_TEST 0U
 #define HBTEST_QSPI_EXPECTED_ID0 0xEFU
 #define HBTEST_QSPI_EXPECTED_ID1 0x40U
 #define HBTEST_QSPI_EXPECTED_ID2 0x18U
@@ -985,10 +990,65 @@ static HAL_StatusTypeDef HBTest_QSPI_Command0(uint8_t instruction)
   return HAL_QSPI_Command(&hqspi, &cmd, 50);
 }
 
-static HBTest_QspiResult HBTest_QSPI_ReadJedecId(const HBTest_QspiCandidate *candidate)
+static HAL_StatusTypeDef HBTest_QSPI_Read1(uint8_t instruction, uint8_t *data, uint32_t length)
 {
-  HBTest_QspiResult result = {{0xFFU, 0xFFU, 0xFFU}, HAL_ERROR, 0U};
   QSPI_CommandTypeDef cmd = {0};
+
+  cmd.Instruction = instruction;
+  cmd.InstructionMode = QSPI_INSTRUCTION_1_LINE;
+  cmd.AddressMode = QSPI_ADDRESS_NONE;
+  cmd.AlternateByteMode = QSPI_ALTERNATE_BYTES_NONE;
+  cmd.DataMode = QSPI_DATA_1_LINE;
+  cmd.NbData = length;
+  cmd.DummyCycles = 0U;
+  cmd.DdrMode = QSPI_DDR_MODE_DISABLE;
+  cmd.DdrHoldHalfCycle = QSPI_DDR_HHC_ANALOG_DELAY;
+  cmd.SIOOMode = QSPI_SIOO_INST_EVERY_CMD;
+
+  if (HAL_QSPI_Command(&hqspi, &cmd, 50) != HAL_OK)
+  {
+    return HAL_ERROR;
+  }
+  return HAL_QSPI_Receive(&hqspi, data, 50);
+}
+
+static HAL_StatusTypeDef HBTest_QSPI_ReadQuadOutput(uint32_t address, uint8_t *data, uint32_t length)
+{
+  QSPI_CommandTypeDef cmd = {0};
+
+  cmd.Instruction = 0x6BU;
+  cmd.InstructionMode = QSPI_INSTRUCTION_1_LINE;
+  cmd.Address = address;
+  cmd.AddressMode = QSPI_ADDRESS_1_LINE;
+  cmd.AddressSize = QSPI_ADDRESS_24_BITS;
+  cmd.AlternateByteMode = QSPI_ALTERNATE_BYTES_NONE;
+  cmd.DataMode = QSPI_DATA_4_LINES;
+  cmd.NbData = length;
+  cmd.DummyCycles = 8U;
+  cmd.DdrMode = QSPI_DDR_MODE_DISABLE;
+  cmd.DdrHoldHalfCycle = QSPI_DDR_HHC_ANALOG_DELAY;
+  cmd.SIOOMode = QSPI_SIOO_INST_EVERY_CMD;
+
+  if (HAL_QSPI_Command(&hqspi, &cmd, 50) != HAL_OK)
+  {
+    return HAL_ERROR;
+  }
+  return HAL_QSPI_Receive(&hqspi, data, 50);
+}
+
+static HBTest_QspiResult HBTest_QSPI_ReadCandidate(const HBTest_QspiCandidate *candidate)
+{
+  HBTest_QspiResult result = {
+    {0xFFU, 0xFFU, 0xFFU},
+    0xFFU,
+    0xFFU,
+    {0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU,
+     0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU},
+    HAL_ERROR,
+    HAL_ERROR,
+    0U,
+    0U
+  };
 
   HAL_QSPI_DeInit(&hqspi);
   HBTest_QSPI_AllCandidatePinsAnalog();
@@ -1017,23 +1077,12 @@ static HBTest_QspiResult HBTest_QSPI_ReadJedecId(const HBTest_QspiCandidate *can
   (void)HBTest_QSPI_Command0(0x99U);
   HAL_Delay(2);
 
-  cmd.Instruction = 0x9FU;
-  cmd.InstructionMode = QSPI_INSTRUCTION_1_LINE;
-  cmd.AddressMode = QSPI_ADDRESS_NONE;
-  cmd.AlternateByteMode = QSPI_ALTERNATE_BYTES_NONE;
-  cmd.DataMode = QSPI_DATA_1_LINE;
-  cmd.NbData = 3U;
-  cmd.DummyCycles = 0U;
-  cmd.DdrMode = QSPI_DDR_MODE_DISABLE;
-  cmd.DdrHoldHalfCycle = QSPI_DDR_HHC_ANALOG_DELAY;
-  cmd.SIOOMode = QSPI_SIOO_INST_EVERY_CMD;
-
-  result.status = HAL_QSPI_Command(&hqspi, &cmd, 50);
-  if (result.status == HAL_OK)
-  {
-    result.status = HAL_QSPI_Receive(&hqspi, result.id, 50);
-  }
+  result.status = HBTest_QSPI_Read1(0x9FU, result.id, sizeof(result.id));
   result.error = hqspi.ErrorCode;
+  (void)HBTest_QSPI_Read1(0x05U, &result.sr1, 1U);
+  (void)HBTest_QSPI_Read1(0x35U, &result.sr2, 1U);
+  result.quad_status = HBTest_QSPI_ReadQuadOutput(0U, result.quad, sizeof(result.quad));
+  result.quad_error = hqspi.ErrorCode;
   (void)HAL_QSPI_Abort(&hqspi);
   return result;
 }
@@ -1170,7 +1219,7 @@ static void HBTest_SWO_Init(uint32_t baudrate)
   __HAL_RCC_GPIOB_CLK_ENABLE();
   GPIO_InitStruct.Pin = GPIO_PIN_3;
   GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
   GPIO_InitStruct.Alternate = GPIO_AF0_TRACE;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
@@ -1226,6 +1275,7 @@ int __io_putchar(int ch)
 
 static void HBTest_SWO_WriteString(const char *text)
 {
+  (void)HAL_UART_Transmit(&huart1, (uint8_t *)text, (uint16_t)strlen(text), 100);
   while (*text != '\0')
   {
     uint32_t timeout = 100000U;
@@ -1306,8 +1356,21 @@ static void HBTest_QSPI_PrintReport(void)
     HBTest_SWO_WriteHex8(result->id[2]);
     HBTest_SWO_WriteString(" st=");
     HBTest_SWO_WriteHex8((uint8_t)result->status);
+    HBTest_SWO_WriteString(" sr1=");
+    HBTest_SWO_WriteHex8(result->sr1);
+    HBTest_SWO_WriteString(" sr2=");
+    HBTest_SWO_WriteHex8(result->sr2);
+    HBTest_SWO_WriteString(" qst=");
+    HBTest_SWO_WriteHex8((uint8_t)result->quad_status);
+    HBTest_SWO_WriteString(" q0=");
+    for (uint32_t j = 0; j < sizeof(result->quad); ++j)
+    {
+      HBTest_SWO_WriteHex8(result->quad[j]);
+    }
     HBTest_SWO_WriteString(" err=0x");
     HBTest_SWO_WriteHex32(result->error);
+    HBTest_SWO_WriteString(" qerr=0x");
+    HBTest_SWO_WriteHex32(result->quad_error);
     if (HBTest_QSPI_IdMatches(result) != 0U)
     {
       HBTest_SWO_WriteString(" MATCH");
@@ -1321,7 +1384,7 @@ static void HBTest_QSPI_Scan(void)
 {
   for (uint32_t i = 0; i < (sizeof(hbtest_qspi_candidates) / sizeof(hbtest_qspi_candidates[0])); ++i)
   {
-    hbtest_qspi_results[i] = HBTest_QSPI_ReadJedecId(&hbtest_qspi_candidates[i]);
+    hbtest_qspi_results[i] = HBTest_QSPI_ReadCandidate(&hbtest_qspi_candidates[i]);
   }
   HBTest_QSPI_PrintReport();
 }

@@ -207,3 +207,25 @@ python .\skill\capture_h750_swd.py --name min_pin_toggle_mirror_5_10 `
 
 The wrapper writes both `.sr` and DSView `.dsl` files under
 `capture\h750_swd`.
+
+## H750 SWO rate and QSPI scan
+
+Sweep true CoreSight SWO rates through the P4 CMSIS-DAP `SWO_Data` path:
+
+```powershell
+$openocd='C:\Users\dev\AppData\Local\Microsoft\WinGet\Packages\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\xpack-openocd-0.12.0-7\bin\openocd.exe'
+$scripts='C:\Users\dev\AppData\Local\Microsoft\WinGet\Packages\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\xpack-openocd-0.12.0-7\openocd\scripts'
+python .\skill\swo_rate_sweep.py --openocd $openocd --openocd-scripts $scripts `
+  --rates 58594,115200,500000,1000000,2000000,5000000 -t 3
+```
+
+Read the H750 W25Q128 QSPI candidate scan through the P4 CDC UART bridge:
+
+```powershell
+python .\skill\read_h750_qspi_uart.py --openocd $openocd `
+  --openocd-scripts $scripts --out skill\h750_qspi_scan_uart1_quad.txt
+```
+
+The QSPI scan prints JEDEC ID, status registers, and a quad-output read sample.
+Single-line JEDEC ID cannot distinguish IO3; use the quad sample to choose the
+real IO3 pin.

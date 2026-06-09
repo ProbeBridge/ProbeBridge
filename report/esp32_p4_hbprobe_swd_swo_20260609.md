@@ -316,3 +316,80 @@ Implications for HBProbe:
   target pin mode not yet switched to SWO, SWO block disabled/clock-gated,
   low-power/debug clock state, external loading, or the analyzer trigger window
   catching a disabled/held state rather than active NRZ SWO idle.
+
+## SWO rate sweep and QSPI pin scan update
+
+Date: 2026-06-09
+
+Firmware and scripts changed:
+
+- `code/h750tb/Core/Src/main.c`
+  - H750 PB3 is configured as AF0 TRACE with pull-up.
+  - H750 SWO output is mirrored to USART1 so QSPI scan text can still be
+    collected through P4 CDC while the SWO receive path is under debug.
+  - QSPI scan now records JEDEC ID, status registers `SR1/SR2`, and a 16-byte
+    `0x6B` quad-output read sample from address `0`.
+- `skill/swo_rate_sweep.py`
+  - Uses OpenOCD to set H750 `SWO_CODR` for each baudrate, then reads P4
+    CMSIS-DAP `DAP_SWO_Data`.
+- `skill/read_h750_qspi_uart.py`
+  - Drains stale P4 CDC/UART data, resets H750 through OpenOCD, and stores a
+    filtered QSCAN text report plus raw capture bytes.
+
+Build and flash:
+
+- H750 build passed: `mingw32-make -j4`.
+- H750 flash/verify through HBProbe CMSIS-DAP/OpenOCD passed.
+
+SWO stable-rate result through the current P4 `DAP_SWO_Data` path:
+
+| H750 actual baud | Prescaler | Duration | P4 bytes read | Result |
+| ---: | ---: | ---: | ---: | --- |
+| 58,600.9 | 8190 | 3 s | 0 | FAIL |
+| 115,218.4 | 4165 | 3 s | 0 | FAIL |
+| 500,000 | 959 | 3 s | 0 | FAIL |
+| 1,000,000 | 479 | 3 s | 0 | FAIL |
+| 2,000,000 | 239 | 3 s | 0 | FAIL |
+| 5,000,000 | 95 | 3 s | 0 | FAIL |
+
+Current SWO conclusion:
+
+- No true CoreSight SWO baudrate is stable through P4 `DAP_SWO_Data` yet.
+- The known-good 4800 baud test was a GPIO 8N1 bitbang validation on the same
+  PB3/GPIO53 net, not true CoreSight SWO.
+- True CoreSight SWO cannot be set to 4800 baud with H750 running at 480 MHz
+  because `SWO_CODR/SWOSCALER` is 13-bit. The lowest achievable true SWO rate
+  at this clock is about 58.6 kbaud.
+- Previous LA captures proved H750 can generate SWO waveforms, so the current
+  product blocker remains the P4 SWO receive path or the exact signal seen at
+  P4 GPIO53 during real CoreSight SWO.
+
+QSPI scan result:
+
+- Device: board-marked W25Q128, JEDEC ID `EF4018`.
+- Confirmed pins:
+  - `CLK = PB2`
+  - `NCS = PB6`
+  - `IO0 = PD11`
+  - `IO1 = PD12`
+  - `IO2 = PE2`
+  - `IO3 = PD13`
+
+Evidence:
+
+- Candidate `BK1_PB6_PD11_PD12_PD13`:
+  - `id=EF4018`, `sr1=00`, `sr2=02`
+  - `0x6B` quad-output sample:
+    `33372E342E302E323800E078E078E078`
+  - The sample starts with ASCII-like bytes: `37.4.0.28`.
+- Candidate `BK1_PB6_PD11_PD12_PA1`:
+  - Also returns `id=EF4018`, because JEDEC ID is a single-line command and
+    does not exercise IO3.
+  - `0x6B` quad-output sample:
+    `BBBFAEBCAEB8AEBAB888E8F8E8F8E8F8`
+  - This is consistent with bit corruption from using the wrong IO3 pin.
+
+Stored test artifacts:
+
+- `skill/swo_rate_sweep_results.json`
+- `skill/h750_qspi_scan_uart1_quad.txt`
