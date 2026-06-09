@@ -21,19 +21,58 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stddef.h>
 #include <string.h>
 
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef struct
+{
+  GPIO_TypeDef *port;
+  uint16_t pin;
+  uint8_t alternate;
+  const char *name;
+} HBTest_QspiPin;
+
+typedef struct
+{
+  const char *name;
+  uint32_t flash_id;
+  HBTest_QspiPin clk;
+  HBTest_QspiPin ncs;
+  HBTest_QspiPin io0;
+  HBTest_QspiPin io1;
+  HBTest_QspiPin io2;
+  HBTest_QspiPin io3;
+} HBTest_QspiCandidate;
+
+typedef struct
+{
+  uint8_t id[3];
+  HAL_StatusTypeDef status;
+  uint32_t error;
+} HBTest_QspiResult;
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define HBTEST_UART_BLOCK_SIZE 1024U
-#define HBTEST_SWO_BAUD 5000000U
+#define HBTEST_SWO_BAUD 2000000U
+#define HBTEST_PB3_BOOT_MARKER 0U
+#define HBTEST_QSPI_EXPECTED_ID0 0xEFU
+#define HBTEST_QSPI_EXPECTED_ID1 0x40U
+#define HBTEST_QSPI_EXPECTED_ID2 0x18U
+#define HBTEST_CORESIGHT_UNLOCK 0xC5ACCE55U
+#define HBTEST_SWO_BASE 0x5C003000UL
+#define HBTEST_SWTF_BASE 0x5C004000UL
+#define HBTEST_SWO_CODR  (*(volatile uint32_t *)(HBTEST_SWO_BASE + 0x010UL))
+#define HBTEST_SWO_SPPR  (*(volatile uint32_t *)(HBTEST_SWO_BASE + 0x0F0UL))
+#define HBTEST_SWO_LAR   (*(volatile uint32_t *)(HBTEST_SWO_BASE + 0xFB0UL))
+#define HBTEST_SWTF_CTRL (*(volatile uint32_t *)(HBTEST_SWTF_BASE + 0x000UL))
+#define HBTEST_SWTF_LAR  (*(volatile uint32_t *)(HBTEST_SWTF_BASE + 0xFB0UL))
 
 /* USER CODE END PD */
 
@@ -67,6 +106,8 @@ static uint8_t hbtest_uart_rx[HBTEST_UART_BLOCK_SIZE];
 static uint8_t hbtest_uart_tx[HBTEST_UART_BLOCK_SIZE];
 static uint32_t hbtest_uart_seed;
 static uint32_t hbtest_swo_seed;
+static uint32_t hbtest_qspi_report_last_ms;
+static uint32_t hbtest_qspi_report_count;
 
 /* USER CODE END PV */
 
@@ -88,8 +129,14 @@ static void MX_USB_OTG_FS_PCD_Init(void);
 /* USER CODE BEGIN PFP */
 static void HBTest_Init(void);
 static void HBTest_Service(void);
+static void HBTest_PB3_PulseBootMarker(void);
 static void HBTest_SWO_Init(uint32_t baudrate);
 static uint32_t HBTest_SWO_WriteByte(uint8_t value);
+static void HBTest_SWO_WriteString(const char *text);
+static void HBTest_SWO_WriteHex8(uint8_t value);
+static void HBTest_SWO_WriteHex32(uint32_t value);
+static void HBTest_QSPI_Scan(void);
+static void HBTest_QSPI_PrintReport(void);
 
 /* USER CODE END PFP */
 
@@ -832,18 +879,192 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+static const HBTest_QspiPin HB_QSPI_PB2_AF9 = {GPIOB, GPIO_PIN_2, GPIO_AF9_QUADSPI, "PB2"};
+static const HBTest_QspiPin HB_QSPI_PB6_AF10 = {GPIOB, GPIO_PIN_6, GPIO_AF10_QUADSPI, "PB6"};
+static const HBTest_QspiPin HB_QSPI_PB10_AF9 = {GPIOB, GPIO_PIN_10, GPIO_AF9_QUADSPI, "PB10"};
+static const HBTest_QspiPin HB_QSPI_PC9_AF9 = {GPIOC, GPIO_PIN_9, GPIO_AF9_QUADSPI, "PC9"};
+static const HBTest_QspiPin HB_QSPI_PC10_AF9 = {GPIOC, GPIO_PIN_10, GPIO_AF9_QUADSPI, "PC10"};
+static const HBTest_QspiPin HB_QSPI_PC11_AF9 = {GPIOC, GPIO_PIN_11, GPIO_AF9_QUADSPI, "PC11"};
+static const HBTest_QspiPin HB_QSPI_PD11_AF9 = {GPIOD, GPIO_PIN_11, GPIO_AF9_QUADSPI, "PD11"};
+static const HBTest_QspiPin HB_QSPI_PD12_AF9 = {GPIOD, GPIO_PIN_12, GPIO_AF9_QUADSPI, "PD12"};
+static const HBTest_QspiPin HB_QSPI_PD13_AF9 = {GPIOD, GPIO_PIN_13, GPIO_AF9_QUADSPI, "PD13"};
+static const HBTest_QspiPin HB_QSPI_PE2_AF9 = {GPIOE, GPIO_PIN_2, GPIO_AF9_QUADSPI, "PE2"};
+static const HBTest_QspiPin HB_QSPI_PE7_AF10 = {GPIOE, GPIO_PIN_7, GPIO_AF10_QUADSPI, "PE7"};
+static const HBTest_QspiPin HB_QSPI_PE8_AF10 = {GPIOE, GPIO_PIN_8, GPIO_AF10_QUADSPI, "PE8"};
+static const HBTest_QspiPin HB_QSPI_PE9_AF10 = {GPIOE, GPIO_PIN_9, GPIO_AF10_QUADSPI, "PE9"};
+static const HBTest_QspiPin HB_QSPI_PE10_AF10 = {GPIOE, GPIO_PIN_10, GPIO_AF10_QUADSPI, "PE10"};
+static const HBTest_QspiPin HB_QSPI_PA1_AF9 = {GPIOA, GPIO_PIN_1, GPIO_AF9_QUADSPI, "PA1"};
+
+#define HB_QSPI_BK1(name, ncs, io0, io1, io3) \
+  {name, QSPI_FLASH_ID_1, HB_QSPI_PB2_AF9, ncs, io0, io1, HB_QSPI_PE2_AF9, io3}
+
+static const HBTest_QspiCandidate hbtest_qspi_candidates[] = {
+  HB_QSPI_BK1("BK1_PB6_PD11_PD12_PD13", HB_QSPI_PB6_AF10, HB_QSPI_PD11_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB6_PD11_PC10_PD13", HB_QSPI_PB6_AF10, HB_QSPI_PD11_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB6_PC9_PD12_PD13", HB_QSPI_PB6_AF10, HB_QSPI_PC9_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB6_PC9_PC10_PD13", HB_QSPI_PB6_AF10, HB_QSPI_PC9_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB10_PD11_PD12_PD13", HB_QSPI_PB10_AF9, HB_QSPI_PD11_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB10_PD11_PC10_PD13", HB_QSPI_PB10_AF9, HB_QSPI_PD11_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB10_PC9_PD12_PD13", HB_QSPI_PB10_AF9, HB_QSPI_PC9_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB10_PC9_PC10_PD13", HB_QSPI_PB10_AF9, HB_QSPI_PC9_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PD13_AF9),
+  HB_QSPI_BK1("BK1_PB6_PD11_PD12_PA1", HB_QSPI_PB6_AF10, HB_QSPI_PD11_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB6_PD11_PC10_PA1", HB_QSPI_PB6_AF10, HB_QSPI_PD11_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB6_PC9_PD12_PA1", HB_QSPI_PB6_AF10, HB_QSPI_PC9_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB6_PC9_PC10_PA1", HB_QSPI_PB6_AF10, HB_QSPI_PC9_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB10_PD11_PD12_PA1", HB_QSPI_PB10_AF9, HB_QSPI_PD11_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB10_PD11_PC10_PA1", HB_QSPI_PB10_AF9, HB_QSPI_PD11_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB10_PC9_PD12_PA1", HB_QSPI_PB10_AF9, HB_QSPI_PC9_AF9, HB_QSPI_PD12_AF9, HB_QSPI_PA1_AF9),
+  HB_QSPI_BK1("BK1_PB10_PC9_PC10_PA1", HB_QSPI_PB10_AF9, HB_QSPI_PC9_AF9, HB_QSPI_PC10_AF9, HB_QSPI_PA1_AF9),
+  {"BK2_PC11_PE7_PE8_PE9_PE10", QSPI_FLASH_ID_2, HB_QSPI_PB2_AF9, HB_QSPI_PC11_AF9,
+   HB_QSPI_PE7_AF10, HB_QSPI_PE8_AF10, HB_QSPI_PE9_AF10, HB_QSPI_PE10_AF10},
+};
+
+static HBTest_QspiResult hbtest_qspi_results[sizeof(hbtest_qspi_candidates) / sizeof(hbtest_qspi_candidates[0])];
+
+static void HBTest_QSPI_AllCandidatePinsAnalog(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+  GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+
+  GPIO_InitStruct.Pin = GPIO_PIN_1;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_6 | GPIO_PIN_10;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = GPIO_PIN_9 | GPIO_PIN_10 | GPIO_PIN_11;
+  HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = GPIO_PIN_11 | GPIO_PIN_12 | GPIO_PIN_13;
+  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9 | GPIO_PIN_10;
+  HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
+}
+
+static void HBTest_QSPI_PinAF(const HBTest_QspiPin *pin, uint32_t pull)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+  GPIO_InitStruct.Pin = pin->pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = pull;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  GPIO_InitStruct.Alternate = pin->alternate;
+  HAL_GPIO_Init(pin->port, &GPIO_InitStruct);
+}
+
+static void HBTest_QSPI_ApplyPins(const HBTest_QspiCandidate *candidate)
+{
+  HBTest_QSPI_AllCandidatePinsAnalog();
+  HBTest_QSPI_PinAF(&candidate->clk, GPIO_NOPULL);
+  HBTest_QSPI_PinAF(&candidate->ncs, GPIO_PULLUP);
+  HBTest_QSPI_PinAF(&candidate->io0, GPIO_NOPULL);
+  HBTest_QSPI_PinAF(&candidate->io1, GPIO_PULLUP);
+  HBTest_QSPI_PinAF(&candidate->io2, GPIO_PULLUP);
+  HBTest_QSPI_PinAF(&candidate->io3, GPIO_PULLUP);
+}
+
+static HAL_StatusTypeDef HBTest_QSPI_Command0(uint8_t instruction)
+{
+  QSPI_CommandTypeDef cmd = {0};
+
+  cmd.Instruction = instruction;
+  cmd.InstructionMode = QSPI_INSTRUCTION_1_LINE;
+  cmd.AddressMode = QSPI_ADDRESS_NONE;
+  cmd.AlternateByteMode = QSPI_ALTERNATE_BYTES_NONE;
+  cmd.DataMode = QSPI_DATA_NONE;
+  cmd.DummyCycles = 0;
+  cmd.DdrMode = QSPI_DDR_MODE_DISABLE;
+  cmd.DdrHoldHalfCycle = QSPI_DDR_HHC_ANALOG_DELAY;
+  cmd.SIOOMode = QSPI_SIOO_INST_EVERY_CMD;
+  return HAL_QSPI_Command(&hqspi, &cmd, 50);
+}
+
+static HBTest_QspiResult HBTest_QSPI_ReadJedecId(const HBTest_QspiCandidate *candidate)
+{
+  HBTest_QspiResult result = {{0xFFU, 0xFFU, 0xFFU}, HAL_ERROR, 0U};
+  QSPI_CommandTypeDef cmd = {0};
+
+  HAL_QSPI_DeInit(&hqspi);
+  HBTest_QSPI_AllCandidatePinsAnalog();
+
+  hqspi.Instance = QUADSPI;
+  hqspi.Init.ClockPrescaler = 23;
+  hqspi.Init.FifoThreshold = 1;
+  hqspi.Init.SampleShifting = QSPI_SAMPLE_SHIFTING_NONE;
+  hqspi.Init.FlashSize = 23;
+  hqspi.Init.ChipSelectHighTime = QSPI_CS_HIGH_TIME_4_CYCLE;
+  hqspi.Init.ClockMode = QSPI_CLOCK_MODE_0;
+  hqspi.Init.FlashID = candidate->flash_id;
+  hqspi.Init.DualFlash = QSPI_DUALFLASH_DISABLE;
+
+  result.status = HAL_QSPI_Init(&hqspi);
+  HBTest_QSPI_ApplyPins(candidate);
+  if (result.status != HAL_OK)
+  {
+    result.error = hqspi.ErrorCode;
+    return result;
+  }
+
+  (void)HAL_QSPI_Abort(&hqspi);
+  (void)HBTest_QSPI_Command0(0x66U);
+  HAL_Delay(1);
+  (void)HBTest_QSPI_Command0(0x99U);
+  HAL_Delay(2);
+
+  cmd.Instruction = 0x9FU;
+  cmd.InstructionMode = QSPI_INSTRUCTION_1_LINE;
+  cmd.AddressMode = QSPI_ADDRESS_NONE;
+  cmd.AlternateByteMode = QSPI_ALTERNATE_BYTES_NONE;
+  cmd.DataMode = QSPI_DATA_1_LINE;
+  cmd.NbData = 3U;
+  cmd.DummyCycles = 0U;
+  cmd.DdrMode = QSPI_DDR_MODE_DISABLE;
+  cmd.DdrHoldHalfCycle = QSPI_DDR_HHC_ANALOG_DELAY;
+  cmd.SIOOMode = QSPI_SIOO_INST_EVERY_CMD;
+
+  result.status = HAL_QSPI_Command(&hqspi, &cmd, 50);
+  if (result.status == HAL_OK)
+  {
+    result.status = HAL_QSPI_Receive(&hqspi, result.id, 50);
+  }
+  result.error = hqspi.ErrorCode;
+  (void)HAL_QSPI_Abort(&hqspi);
+  return result;
+}
+
 static void HBTest_Init(void)
 {
   for (uint32_t i = 0; i < sizeof(hbtest_uart_tx); ++i)
   {
     hbtest_uart_tx[i] = (uint8_t)(0x5AU ^ i ^ (i >> 3));
   }
+  if (HBTEST_PB3_BOOT_MARKER != 0U)
+  {
+    HBTest_PB3_PulseBootMarker();
+  }
   HBTest_SWO_Init(HBTEST_SWO_BAUD);
+  HBTest_QSPI_Scan();
 }
 
 static void HBTest_Service(void)
 {
   HAL_StatusTypeDef status;
+
+  if (hbtest_qspi_report_count < 10U)
+  {
+    uint32_t now = HAL_GetTick();
+    if ((now - hbtest_qspi_report_last_ms) >= 1000U)
+    {
+      hbtest_qspi_report_last_ms = now;
+      hbtest_qspi_report_count++;
+      HBTest_QSPI_PrintReport();
+    }
+    return;
+  }
 
   status = HAL_UART_Receive(&huart1, hbtest_uart_rx, sizeof(hbtest_uart_rx), 0);
   if (status == HAL_OK)
@@ -868,20 +1089,64 @@ static void HBTest_Service(void)
   }
 }
 
+static void HBTest_PB3_PulseBootMarker(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  GPIO_InitStruct.Pin = GPIO_PIN_3;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  for (uint32_t i = 0; i < 256U; ++i)
+  {
+    HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_3);
+    for (volatile uint32_t delay = 0; delay < 20000U; ++delay)
+    {
+    }
+  }
+}
+
 static void HBTest_SWO_Init(uint32_t baudrate)
 {
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  uint32_t swo_prescaler = 0U;
+
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  GPIO_InitStruct.Pin = GPIO_PIN_3;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  GPIO_InitStruct.Alternate = GPIO_AF0_TRACE;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-  DBGMCU->CR |= DBGMCU_CR_DBG_TRACECKEN;
-  TPI->SPPR = 2U;
+  DBGMCU->CR |= DBGMCU_CR_DBG_TRACECKEN | DBGMCU_CR_DBG_CKD1EN | DBGMCU_CR_DBG_CKD3EN;
   if (baudrate != 0U)
   {
-    TPI->ACPR = (SystemCoreClock / baudrate) - 1U;
+    swo_prescaler = (SystemCoreClock / baudrate) - 1U;
   }
-  ITM->LAR = 0xC5ACCE55U;
-  ITM->TCR = ITM_TCR_ITMENA_Msk | ITM_TCR_SWOENA_Msk |
-             ITM_TCR_SYNCENA_Msk | ITM_TCR_TSENA_Msk |
+
+  ITM->LAR = HBTEST_CORESIGHT_UNLOCK;
+  DWT->LAR = HBTEST_CORESIGHT_UNLOCK;
+  HBTEST_SWO_LAR = HBTEST_CORESIGHT_UNLOCK;
+  HBTEST_SWTF_LAR = HBTEST_CORESIGHT_UNLOCK;
+
+  ITM->TCR = 0U;
+  ITM->TER = 0U;
+  HBTEST_SWO_CODR = swo_prescaler;
+  HBTEST_SWO_SPPR = 2U;
+  HBTEST_SWTF_CTRL |= 1U;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  ITM->TPR = 0U;
+  ITM->TCR = ITM_TCR_ITMENA_Msk | ITM_TCR_SYNCENA_Msk |
+             ITM_TCR_DWTENA_Msk |
              (1UL << ITM_TCR_TraceBusID_Pos);
-  ITM->TER = 1U;
+  ITM->TER = 0xFFFFFFFFUL;
+  __DSB();
+  __ISB();
 }
 
 static uint32_t HBTest_SWO_WriteByte(uint8_t value)
@@ -889,14 +1154,123 @@ static uint32_t HBTest_SWO_WriteByte(uint8_t value)
   if (((ITM->TCR & ITM_TCR_ITMENA_Msk) != 0UL) &&
       ((ITM->TER & 1UL) != 0UL))
   {
-    if (ITM->PORT[0U].u32 == 0UL)
+    uint32_t timeout = 1000U;
+    while ((ITM->PORT[0U].u32 == 0UL) && (timeout > 0U))
     {
-      return 0U;
+      timeout--;
     }
-    ITM->PORT[0U].u8 = value;
+    ITM->PORT[0U].u32 = value;
     return 1U;
   }
   return 0U;
+}
+
+int __io_putchar(int ch)
+{
+  (void)HBTest_SWO_WriteByte((uint8_t)ch);
+  return ch;
+}
+
+static void HBTest_SWO_WriteString(const char *text)
+{
+  while (*text != '\0')
+  {
+    uint32_t timeout = 100000U;
+    while ((HBTest_SWO_WriteByte((uint8_t)*text) == 0U) && (timeout > 0U))
+    {
+      timeout--;
+    }
+    text++;
+  }
+}
+
+static void HBTest_SWO_WriteHex8(uint8_t value)
+{
+  static const char hex[] = "0123456789ABCDEF";
+  char out[3];
+
+  out[0] = hex[(value >> 4) & 0x0FU];
+  out[1] = hex[value & 0x0FU];
+  out[2] = '\0';
+  HBTest_SWO_WriteString(out);
+}
+
+static void HBTest_SWO_WriteHexNibble(uint8_t value)
+{
+  static const char hex[] = "0123456789ABCDEF";
+  char out[2];
+
+  out[0] = hex[value & 0x0FU];
+  out[1] = '\0';
+  HBTest_SWO_WriteString(out);
+}
+
+static void HBTest_SWO_WriteHex32(uint32_t value)
+{
+  for (int32_t shift = 28; shift >= 0; shift -= 4)
+  {
+    HBTest_SWO_WriteHexNibble((uint8_t)((value >> shift) & 0x0FU));
+  }
+}
+
+static void HBTest_QSPI_PrintPin(const char *label, const HBTest_QspiPin *pin)
+{
+  HBTest_SWO_WriteString(label);
+  HBTest_SWO_WriteString(pin->name);
+}
+
+static uint32_t HBTest_QSPI_IdMatches(const HBTest_QspiResult *result)
+{
+  return (result->id[0] == HBTEST_QSPI_EXPECTED_ID0) &&
+         (result->id[1] == HBTEST_QSPI_EXPECTED_ID1) &&
+         (result->id[2] == HBTEST_QSPI_EXPECTED_ID2);
+}
+
+static void HBTest_QSPI_PrintReport(void)
+{
+  HBTest_SWO_WriteString("\r\nQSCAN W25Q128 expected=EF4018 candidates=");
+  HBTest_SWO_WriteHex8((uint8_t)(sizeof(hbtest_qspi_candidates) / sizeof(hbtest_qspi_candidates[0])));
+  HBTest_SWO_WriteString("\r\n");
+
+  for (uint32_t i = 0; i < (sizeof(hbtest_qspi_candidates) / sizeof(hbtest_qspi_candidates[0])); ++i)
+  {
+    const HBTest_QspiCandidate *candidate = &hbtest_qspi_candidates[i];
+    const HBTest_QspiResult *result = &hbtest_qspi_results[i];
+
+    HBTest_SWO_WriteString("QSCAN ");
+    HBTest_SWO_WriteHex8((uint8_t)i);
+    HBTest_SWO_WriteString(" ");
+    HBTest_SWO_WriteString(candidate->name);
+    HBTest_QSPI_PrintPin(" clk=", &candidate->clk);
+    HBTest_QSPI_PrintPin(" ncs=", &candidate->ncs);
+    HBTest_QSPI_PrintPin(" io0=", &candidate->io0);
+    HBTest_QSPI_PrintPin(" io1=", &candidate->io1);
+    HBTest_QSPI_PrintPin(" io2=", &candidate->io2);
+    HBTest_QSPI_PrintPin(" io3=", &candidate->io3);
+    HBTest_SWO_WriteString(" id=");
+    HBTest_SWO_WriteHex8(result->id[0]);
+    HBTest_SWO_WriteHex8(result->id[1]);
+    HBTest_SWO_WriteHex8(result->id[2]);
+    HBTest_SWO_WriteString(" st=");
+    HBTest_SWO_WriteHex8((uint8_t)result->status);
+    HBTest_SWO_WriteString(" err=0x");
+    HBTest_SWO_WriteHex32(result->error);
+    if (HBTest_QSPI_IdMatches(result) != 0U)
+    {
+      HBTest_SWO_WriteString(" MATCH");
+    }
+    HBTest_SWO_WriteString("\r\n");
+  }
+  HBTest_SWO_WriteString("QSCAN END\r\n");
+}
+
+static void HBTest_QSPI_Scan(void)
+{
+  for (uint32_t i = 0; i < (sizeof(hbtest_qspi_candidates) / sizeof(hbtest_qspi_candidates[0])); ++i)
+  {
+    hbtest_qspi_results[i] = HBTest_QSPI_ReadJedecId(&hbtest_qspi_candidates[i]);
+  }
+  HBTest_QSPI_PrintReport();
 }
 
 /* USER CODE END 4 */

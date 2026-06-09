@@ -171,3 +171,71 @@ Official DAPLink reuse / license note:
   DAPLink: `DAP.c` matches the local DAPLink copy, and `SW_DP.c` keeps the same
   SWD protocol logic. P4-specific work is isolated in `DAP_config.h`,
   `hbprobe_dap.c`, and USB/task glue in `main.c`.
+
+## H750 SWO bring-up and P4 RX diagnosis
+
+User-provided ST community reference:
+
+- `https://community.st.com/t5/stm32-mcus-products/stm32h7-swo-printf-not-working/td-p/389357`
+
+Relevant finding from that thread matches the local measurements:
+
+- STM32H7 SWO is not configured through the usual Cortex-M `0xE0040000` TPIU
+  window.
+- The working H7 path uses ST-specific blocks:
+  - `SWO_BASE = 0x5C003000`
+  - `SWTF_BASE = 0x5C004000`
+  - `DBGMCU->CR = 0x00700000`
+  - unlock `SWO_LAR` and `SWTF_LAR` with `0xC5ACCE55`
+  - `SWO_CODR = SystemCoreClock / swo_baud - 1`
+  - `SWO_SPPR = 2` for NRZ/UART
+  - set `SWTF_CTRL bit0` to enable ITM input into the SWO funnel
+
+Firmware changes:
+
+- H750 test firmware now configures PB3 as AF0 trace and uses the H7 SWO/SWTF
+  register path above.
+- H750 SWO test rate was temporarily set to `2 Mbps` for bring-up.
+- H750 QSPI scan covers W25Q128 candidate mappings and prints the report through
+  ITM stimulus port 0.
+- `__io_putchar()` now routes libc `_write()`/`printf()` traffic to ITM port 0.
+- PB3 fault blinking was removed because PB3 is the real SWO pin and the GPIO
+  marker confused captures.
+
+Verification:
+
+- H750 build passed with `mingw32-make -j4`.
+- H750 flash through HBProbe/OpenOCD passed and verified.
+- OpenOCD register readback after reset/run showed:
+  - `SWO_CODR = 0xEF` for `480 MHz / 2 MHz - 1`
+  - `SWO_SPPR = 0x2`
+  - `SWTF_CTRL = 0x303`
+  - `ITM_TER = 0xFFFFFFFF`
+- Manual OpenOCD ITM stimulus through `skill/h750_manual_swo_itm.cfg` produced
+  `48420` CH10 edges in
+  `capture/h750_swd/h750_manual_itm_mww_2m_20260609_113914.dsl`.
+- H750 firmware reset/run produced `93380` CH10 edges in
+  `capture/h750_swd/h750_firmware_swo_openocd_run_2m_20260609_114129.dsl`.
+- `sigrok-cli` decoded the CH10 capture as `2 Mbps` UART bytes, proving the
+  H750 SWO physical waveform and baudrate are valid.
+
+P4 RX diagnosis:
+
+- Standard UART RX expects idle high and a falling start bit. If SWO is truly
+  idle-low during data gaps, P4 UART RX can frame incorrectly or report break.
+- P4 firmware was flashed with a temporary RX inversion experiment; it still
+  reported `DAP_SWO_Status` buffered count `0`.
+- A GPIO53 debug counter was added to P4 SWO extended status:
+  `DAP_SWO_ExtendedStatus` request bit `0x80` returns current GPIO53 level and
+  a GPIO any-edge ISR count.
+- During H750 SWO output, P4 reported GPIO53 level `0` and edge count `0`.
+
+Current conclusion:
+
+- H750 SWO generation is now working.
+- The current blocker is not just UART polarity. P4 GPIO53 is not seeing the
+  CH10 SWO waveform at all.
+- Next hardware/software check should confirm the probe point: LA CH10 must be
+  clipped at the P4 GPIO53 pad/net, not only at the H750 PB3/SWO side. If it is
+  already at the P4 pad, investigate ESP32-P4 GPIO53 pad domain, board routing,
+  or whether another function is holding that pad low.

@@ -4,11 +4,14 @@
 
 #include "DAP_config.h"
 #include "DAP.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 
 #define HBPROBE_SWO_UART UART_NUM_2
 #define HBPROBE_SWO_RX_GPIO GPIO_NUM_53
 #define HBPROBE_SWO_RX_BUFFER_SIZE (64 * 1024)
+#define HBPROBE_SWO_RX_INVERT 1
+#define HBPROBE_SWO_EXT_STATUS_DEBUG 0x80U
 
 static uint8_t s_swo_transport;
 static uint8_t s_swo_mode;
@@ -16,7 +19,15 @@ static uint8_t s_swo_status;
 static uint32_t s_swo_baudrate = 5000000U;
 static bool s_swo_synthetic;
 static bool s_swo_uart_installed;
+static bool s_swo_gpio_isr_installed;
+static volatile uint32_t s_swo_gpio_edges;
 static uint32_t s_swo_synthetic_seed;
+
+static void IRAM_ATTR swo_gpio_isr(void *arg)
+{
+    (void)arg;
+    s_swo_gpio_edges++;
+}
 
 static bool swo_uart_start(void)
 {
@@ -35,11 +46,39 @@ static bool swo_uart_start(void)
         }
         s_swo_uart_installed = true;
     }
+
+    const gpio_config_t swo_gpio_config = {
+        .pin_bit_mask = BIT64(HBPROBE_SWO_RX_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_ANYEDGE,
+    };
+    (void)gpio_config(&swo_gpio_config);
+    esp_err_t isr_err = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+    if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE) {
+        return false;
+    }
+    if (!s_swo_gpio_isr_installed) {
+        s_swo_gpio_edges = 0;
+        if (gpio_isr_handler_add(HBPROBE_SWO_RX_GPIO, swo_gpio_isr, NULL) != ESP_OK) {
+            return false;
+        }
+        s_swo_gpio_isr_installed = true;
+    }
+
     if (uart_param_config(HBPROBE_SWO_UART, &uart_config) != ESP_OK ||
         uart_set_pin(HBPROBE_SWO_UART, UART_PIN_NO_CHANGE, HBPROBE_SWO_RX_GPIO,
                      UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
         return false;
     }
+#if HBPROBE_SWO_RX_INVERT
+    if (uart_set_line_inverse(HBPROBE_SWO_UART, UART_SIGNAL_RXD_INV) != ESP_OK) {
+        return false;
+    }
+#else
+    (void)uart_set_line_inverse(HBPROBE_SWO_UART, 0);
+#endif
     uart_flush_input(HBPROBE_SWO_UART);
     uart_enable_rx_intr(HBPROBE_SWO_UART);
     return true;
@@ -47,6 +86,10 @@ static bool swo_uart_start(void)
 
 static void swo_uart_stop(void)
 {
+    if (s_swo_gpio_isr_installed) {
+        gpio_isr_handler_remove(HBPROBE_SWO_RX_GPIO);
+        s_swo_gpio_isr_installed = false;
+    }
     if (s_swo_uart_installed) {
         uart_disable_rx_intr(HBPROBE_SWO_UART);
         uart_flush_input(HBPROBE_SWO_UART);
@@ -186,6 +229,15 @@ uint32_t SWO_ExtendedStatus(const uint8_t *request, uint8_t *response)
         *response++ = (uint8_t)(count >> 16);
         *response++ = (uint8_t)(count >> 24);
         num += 4U;
+    }
+    if (request[0] & HBPROBE_SWO_EXT_STATUS_DEBUG) {
+        uint32_t edges = s_swo_gpio_edges;
+        *response++ = (uint8_t)gpio_get_level(HBPROBE_SWO_RX_GPIO);
+        *response++ = (uint8_t)(edges >> 0);
+        *response++ = (uint8_t)(edges >> 8);
+        *response++ = (uint8_t)(edges >> 16);
+        *response++ = (uint8_t)(edges >> 24);
+        num += 5U;
     }
     return (1U << 16) | num;
 }
