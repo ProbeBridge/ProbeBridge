@@ -1,0 +1,193 @@
+{
+  "timestamp": "2026-06-09T16:16:10",
+  "openocd": "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+  "openocd_scripts": "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+  "internal": {
+    "name": "internal_flash",
+    "address": 134217728,
+    "size_bytes": 131072,
+    "pattern_sha256": "f5d0f59e8f6591882b75167838b9eeca9baa70e215160ecff2a3e3c941f4eff0",
+    "backup_sha256": "5a491f745f830e131a7a7ea9b98926a415df198d192cececc65850543ee7a14a",
+    "readback_sha256": "f5d0f59e8f6591882b75167838b9eeca9baa70e215160ecff2a3e3c941f4eff0",
+    "backup": {
+      "returncode": 0,
+      "elapsed_s": 3.203675600234419,
+      "clock_khz": 1000,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nWarn : DEPRECATED: auto-selecting transport \"swd\". Use 'transport select swd' to suppress this message.\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x080060d4 msp: 0x20020000\nshutdown command invoked",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "interface/cmsis-dap.cfg",
+        "-f",
+        "target/stm32h7x.cfg",
+        "-c",
+        "cmsis-dap backend usb_bulk; transport select swd; adapter speed 1000; init; reset halt; dump_image \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/internal_flash_backup.bin\" 0x08000000 131072; shutdown"
+      ],
+      "attempt": 1
+    },
+    "program": {
+      "returncode": 0,
+      "elapsed_s": 4.109667400363833,
+      "clock_khz": 1000,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nWarn : DEPRECATED: auto-selecting transport \"swd\". Use 'transport select swd' to suppress this message.\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x080060d4 msp: 0x20020000\nInfo : Device: STM32H74x/75x\nInfo : flash size probed value 128k\nInfo : STM32H7 flash has a single bank\nInfo : Bank (0) size is 128 kb, base address is 0x08000000\nshutdown command invoked",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "interface/cmsis-dap.cfg",
+        "-f",
+        "target/stm32h7x.cfg",
+        "-c",
+        "cmsis-dap backend usb_bulk; transport select swd; adapter speed 1000; init; reset halt; flash write_image erase \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/internal_flash_pattern.bin\" 0x08000000 bin; shutdown"
+      ],
+      "attempt": 1
+    },
+    "verify": {
+      "returncode": 0,
+      "elapsed_s": 0.38812460005283356,
+      "clock_khz": 1000,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nWarn : DEPRECATED: auto-selecting transport \"swd\". Use 'transport select swd' to suppress this message.\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 00000000 pc: 0x5910c77e msp: 0x35eca358\nshutdown command invoked",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "interface/cmsis-dap.cfg",
+        "-f",
+        "target/stm32h7x.cfg",
+        "-c",
+        "cmsis-dap backend usb_bulk; transport select swd; adapter speed 1000; init; reset halt; verify_image \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/internal_flash_pattern.bin\" 0x08000000 bin; shutdown"
+      ],
+      "attempt": 1
+    },
+    "readback": {
+      "returncode": 0,
+      "elapsed_s": 3.1923396000638604,
+      "clock_khz": 1000,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nWarn : DEPRECATED: auto-selecting transport \"swd\". Use 'transport select swd' to suppress this message.\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 00000000 pc: 0x5910c77e msp: 0x35eca358\nshutdown command invoked",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "interface/cmsis-dap.cfg",
+        "-f",
+        "target/stm32h7x.cfg",
+        "-c",
+        "cmsis-dap backend usb_bulk; transport select swd; adapter speed 1000; init; reset halt; dump_image \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/internal_flash_readback.bin\" 0x08000000 131072; shutdown"
+      ],
+      "attempt": 1
+    },
+    "restore": {
+      "returncode": 0,
+      "elapsed_s": 4.008700599893928,
+      "clock_khz": 1000,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nWarn : DEPRECATED: auto-selecting transport \"swd\". Use 'transport select swd' to suppress this message.\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 00000000 pc: 0x5910c77e msp: 0x35eca358\nInfo : Device: STM32H74x/75x\nInfo : flash size probed value 128k\nInfo : STM32H7 flash has a single bank\nInfo : Bank (0) size is 128 kb, base address is 0x08000000\nshutdown command invoked",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "interface/cmsis-dap.cfg",
+        "-f",
+        "target/stm32h7x.cfg",
+        "-c",
+        "cmsis-dap backend usb_bulk; transport select swd; adapter speed 1000; init; reset halt; flash write_image erase \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/internal_flash_backup.bin\" 0x08000000 bin; shutdown"
+      ],
+      "attempt": 1
+    },
+    "program_MBps": 0.031893578538349864,
+    "readback_MBps": 0.04105828840934655,
+    "verify_ok": true,
+    "readback_ok": true
+  },
+  "external": {
+    "name": "external_qspi",
+    "address": 2415919104,
+    "size_bytes": 16384,
+    "pattern_sha256": "daffe6c7859d4efdde17761104665a625e55052f4bbbaa49ea25182c779a388d",
+    "backup_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "readback_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "backup": {
+      "returncode": 1,
+      "elapsed_s": 0.37827019998803735,
+      "clock_khz": 1800,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1800 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x080060d4 msp: 0x20020000\nInfo : SWD DPIDR 0x6ba02477\nError: Failed to read memory at 0x90000000\n",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "G:\\agent_test_project\\daplinkv2_hw\\skill\\h750_qspi_openocd.cfg",
+        "-c",
+        " init; reset halt; dump_image \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/external_qspi_backup.bin\" 0x90000000 16384; shutdown"
+      ],
+      "attempt": 1
+    },
+    "program": {
+      "returncode": 3,
+      "elapsed_s": 2.1712937001138926,
+      "clock_khz": 1800,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1800 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x080060d4 msp: 0x20020000\nInfo : Device: STM32H74x/75x\nInfo : flash size probed value 128k\nInfo : STM32H7 flash has a single bank\nInfo : Bank (0) size is 128 kb, base address is 0x08000000\nError: No QSPI, no OCTOSPI at 0x52005000\nAssertion failed: run_size > 0, file src/flash/nor/core.c, line 852",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "G:\\agent_test_project\\daplinkv2_hw\\skill\\h750_qspi_openocd.cfg",
+        "-c",
+        " init; reset halt; flash write_image erase \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/external_qspi_pattern.bin\" 0x90000000 bin; shutdown"
+      ],
+      "attempt": 1
+    },
+    "verify": {
+      "returncode": 1,
+      "elapsed_s": 20.39260399993509,
+      "clock_khz": 1800,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1800 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x080060d4 msp: 0x20020000\nError: timed out while waiting for target halted\nError: [stm32h7x.cpu0] error executing cortex_m crc algorithm\nInfo : SWD DPIDR 0x6ba02477\nError: Failed to read memory at 0x90000000\n",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "G:\\agent_test_project\\daplinkv2_hw\\skill\\h750_qspi_openocd.cfg",
+        "-c",
+        " init; reset halt; verify_image \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/external_qspi_pattern.bin\" 0x90000000 bin; shutdown"
+      ],
+      "attempt": 1
+    },
+    "readback": {
+      "returncode": 1,
+      "elapsed_s": 0.3823286001570523,
+      "clock_khz": 1800,
+      "stdout_tail": "",
+      "stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 1800 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x080060d4 msp: 0x20020000\nInfo : SWD DPIDR 0x6ba02477\nError: Failed to read memory at 0x90000000\n",
+      "cmd": [
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\bin\\openocd.exe",
+        "-s",
+        "C:\\Users\\dev\\AppData\\Local\\Microsoft\\WinGet\\Packages\\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe\\xpack-openocd-0.12.0-7\\openocd\\scripts",
+        "-f",
+        "G:\\agent_test_project\\daplinkv2_hw\\skill\\h750_qspi_openocd.cfg",
+        "-c",
+        " init; reset halt; dump_image \"G:/agent_test_project/daplinkv2_hw/skill/h750_flash_benchmark_retry/external_qspi_readback.bin\" 0x90000000 16384; shutdown"
+      ],
+      "attempt": 1
+    },
+    "restore": null,
+    "program_MBps": 0.007545731836803376,
+    "readback_MBps": 0.04285318962083875,
+    "verify_ok": false,
+    "readback_ok": false
+  }
+}
