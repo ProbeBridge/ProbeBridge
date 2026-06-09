@@ -1,0 +1,17 @@
+{
+  "sr": "capture\\h750_swo_dma\\swo_rate_5000000_20260609_142545.sr",
+  "samplerate_hz": 100000000.0,
+  "samples": 9999240,
+  "analysis_start_sample": 7636743,
+  "analysis_start_us": 76367.43,
+  "swclk_edges_total": 21949,
+  "swo_edges_after_swclk": 0,
+  "swo_high_samples_after_swclk": 2362497,
+  "swo_low_samples_after_swclk": 0,
+  "filtered_intervals": 0,
+  "min_interval_samples": null,
+  "median_interval_samples": null,
+  "inferred_baud_from_min_interval": null,
+  "inferred_baud_from_median_interval": null,
+  "first_swo_edges_after_swclk": []
+}

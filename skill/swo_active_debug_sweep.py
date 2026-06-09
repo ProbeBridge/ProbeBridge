@@ -29,6 +29,7 @@ EP_DAP_IN = 0x81
 CTRL_OUT = 0x40
 REQ_SET_MODE = 0x01
 REQ_SET_SWO_SYNTHETIC = 0x05
+REQ_SET_SWO_RX_BACKEND = 0x06
 MODE_IDLE = 0
 ID_DAP_SWO_TRANSPORT = 0x17
 ID_DAP_SWO_MODE = 0x18
@@ -38,6 +39,8 @@ ID_DAP_SWO_DATA = 0x1C
 ID_DAP_SWO_EXTENDED_STATUS = 0x1E
 DAP_SWO_UART = 1
 DAP_SWO_CAPTURE_ACTIVE = 1
+SWO_RX_BACKEND_UART = 0
+SWO_RX_BACKEND_UHCI_DMA = 1
 H750_CORE_HZ = 480_000_000
 SWO_CODR = 0x5C003010
 SWO_SPPR = 0x5C0030F0
@@ -122,16 +125,17 @@ def dap_xfer(dev: usb.core.Device, payload: list[int], timeout_ms: int) -> bytes
     return bytes(dev.read(EP_DAP_IN, 512, timeout=timeout_ms))
 
 
-def start_p4_swo_capture(baud: int, timeout_ms: int) -> dict[str, int | str]:
+def start_p4_swo_capture(baud: int, backend: int, timeout_ms: int) -> dict[str, int | str]:
     dev = find_usb()
     usb.util.claim_interface(dev, INTERFACE_DAP)
     try:
         dev.ctrl_transfer(CTRL_OUT, REQ_SET_MODE, MODE_IDLE, 0, None)
         dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWO_SYNTHETIC, 0, 0, None)
+        dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWO_RX_BACKEND, backend, 0, None)
         dap_xfer(dev, [ID_DAP_SWO_TRANSPORT, 1], timeout_ms)
         dap_xfer(dev, [ID_DAP_SWO_MODE, DAP_SWO_UART], timeout_ms)
         dap_xfer(dev, [ID_DAP_SWO_BAUDRATE] + list(struct.pack("<I", baud)), timeout_ms)
-        dap_xfer(dev, [ID_DAP_SWO_CONTROL, DAP_SWO_CAPTURE_ACTIVE], timeout_ms)
+        dap_xfer(dev, [ID_DAP_SWO_CONTROL, DAP_SWO_CAPTURE_ACTIVE, 0x80 | backend], timeout_ms)
         return read_swo_debug_status(dev, timeout_ms)
     finally:
         usb.util.release_interface(dev, INTERFACE_DAP)
@@ -180,6 +184,21 @@ def read_swo_debug_status(dev: usb.core.Device, timeout_ms: int) -> dict[str, in
         out["rmt_first_level0"] = (first >> 15) & 0x1
         out["rmt_first_duration1"] = (first >> 16) & 0x7FFF
         out["rmt_first_level1"] = (first >> 31) & 0x1
+        if len(data) >= 102:
+            for name in (
+                "swo_rx_backend",
+                "swo_active_rx_backend",
+                "uhci_started",
+                "uhci_init_err",
+                "uhci_receive_err",
+                "uhci_partial_events",
+                "uhci_eof_events",
+                "uhci_rx_bytes",
+                "uhci_ring_dropped",
+                "uhci_ring_high_water",
+            ):
+                out[name] = le32(data, off) or 0
+                off += 4
     else:
         out["raw_hex"] = data.hex()
     return out
@@ -234,8 +253,8 @@ def prescaler_for_rate(rate: int) -> tuple[int, float]:
     return prescaler, H750_CORE_HZ / (prescaler + 1)
 
 
-def active_ms_for_rate(rate: float, buffer_budget_bytes: int) -> int:
-    return int(max(80, min(1000, (buffer_budget_bytes * 10 * 1000) / rate)))
+def active_ms_for_rate(rate: float, buffer_budget_bytes: int, min_active_ms: int) -> int:
+    return int(max(min_active_ms, min(1000, (buffer_budget_bytes * 10 * 1000) / rate)))
 
 
 def ppm(actual: float, nominal: float) -> float:
@@ -407,6 +426,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--boot-ms", type=int, default=1200)
     parser.add_argument("--bytes-per-service", type=int, default=4096)
     parser.add_argument("--buffer-budget-bytes", type=int, default=48000)
+    parser.add_argument("--min-active-ms", type=int, default=80)
     parser.add_argument("--timeout-ms", type=int, default=2000)
     parser.add_argument("--drain-seconds", type=float, default=0.8)
     parser.add_argument("--chunk-size", type=int, default=508)
@@ -425,6 +445,8 @@ def parse_args() -> argparse.Namespace:
                         help="Maximum absolute P4-vs-H750 baud mismatch for UART framing.")
     parser.add_argument("--max-h750-request-error-percent", type=float, default=3.0,
                         help="Maximum absolute H750 actual-vs-request error for nominal rate selection.")
+    parser.add_argument("--swo-rx-backend", choices=("uart", "dma"), default="uart",
+                        help="P4 SWO receive backend: legacy UART driver or UHCI DMA RX.")
     parser.add_argument("--no-la", action="store_true")
     return parser.parse_args()
 
@@ -441,18 +463,15 @@ def main() -> int:
         args.la_driver_resolved = resolve_kingst_driver(args.la_driver)
     else:
         args.la_driver_resolved = None
+    swo_backend = SWO_RX_BACKEND_UHCI_DMA if args.swo_rx_backend == "dma" else SWO_RX_BACKEND_UART
 
     results = []
     for rate_text in args.rates.split(","):
         requested_rate = int(rate_text.strip())
         prescaler, actual_rate = prescaler_for_rate(requested_rate)
-        active_ms = active_ms_for_rate(actual_rate, args.buffer_budget_bytes)
+        active_ms = active_ms_for_rate(actual_rate, args.buffer_budget_bytes, args.min_active_ms)
         print(f"rate={requested_rate} actual={actual_rate:.1f} active_ms={active_ms}", flush=True)
 
-        p4_start_debug = start_p4_swo_capture(round(actual_rate), args.timeout_ms)
-        p4_start_baud = int(p4_start_debug.get("uart_actual_baud", 0)) if isinstance(p4_start_debug, dict) else 0
-        h750_request_error_ppm = ppm(actual_rate, requested_rate)
-        p4_match_error_ppm = ppm(p4_start_baud, actual_rate) if p4_start_baud else 1_000_000.0
         prepare = run_openocd_prepare(
             openocd=openocd,
             scripts=scripts,
@@ -465,6 +484,11 @@ def main() -> int:
         )
         if prepare["returncode"] != 0:
             print(f"OpenOCD prepare failed at {requested_rate}: {prepare['stderr_tail']}", flush=True)
+
+        p4_start_debug = start_p4_swo_capture(round(actual_rate), swo_backend, args.timeout_ms)
+        p4_start_baud = int(p4_start_debug.get("uart_actual_baud", 0)) if isinstance(p4_start_debug, dict) else 0
+        h750_request_error_ppm = ppm(actual_rate, requested_rate)
+        p4_match_error_ppm = ppm(p4_start_baud, actual_rate) if p4_start_baud else 1_000_000.0
 
         la_proc = None
         la_sr = None
@@ -494,8 +518,10 @@ def main() -> int:
 
         p4_debug = p4.get("debug", {})
         overflow = 0
+        dma_dropped = 0
         if isinstance(p4_debug, dict):
             overflow = int(p4_debug.get("uart_buffer_full_events", 0)) + int(p4_debug.get("uart_fifo_ovf_events", 0))
+            dma_dropped = int(p4_debug.get("uhci_ring_dropped", 0))
         h750_request_error_percent = abs(h750_request_error_ppm) / 10_000.0
         p4_match_error_percent = abs(p4_match_error_ppm) / 10_000.0
         baud_compatible = (
@@ -506,6 +532,7 @@ def main() -> int:
             "requested_baud": requested_rate,
             "h750_actual_baud": actual_rate,
             "p4_requested_baud": round(actual_rate),
+            "p4_requested_backend": args.swo_rx_backend,
             "p4_actual_baud_start": p4_start_baud,
             "h750_request_error_ppm": h750_request_error_ppm,
             "p4_match_error_ppm": p4_match_error_ppm,
@@ -517,7 +544,7 @@ def main() -> int:
             "active_seconds": active_ms / 1000.0,
             "raw_mb_s": float(p4["bytes"]) / (active_ms / 1000.0) / 1_000_000,
             "stable_pass": (baud_compatible and prepare["returncode"] == 0 and enable["returncode"] == 0 and
-                            int(p4["bytes"]) > 0 and overflow == 0),
+                            int(p4["bytes"]) > 0 and overflow == 0 and dma_dropped == 0),
             "p4_start_debug": p4_start_debug,
             "p4": p4,
             "openocd_prepare": prepare,
@@ -532,6 +559,7 @@ def main() -> int:
             "bytes": p4["bytes"],
             "raw_mb_s": measured["raw_mb_s"],
             "overflow": overflow,
+            "dma_dropped": dma_dropped,
             "baud_compatible": baud_compatible,
             "stable_pass": measured["stable_pass"],
             "la_sr": la.get("sr") if isinstance(la, dict) else None,
