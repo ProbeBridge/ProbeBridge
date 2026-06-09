@@ -60,8 +60,9 @@ typedef struct
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define HBTEST_UART_BLOCK_SIZE 1024U
-#define HBTEST_SWO_BAUD 2000000U
+#define HBTEST_SWO_BAUD 4800U
 #define HBTEST_PB3_BOOT_MARKER 0U
+#define HBTEST_PB3_GPIO_UART_4800_TEST 1U
 #define HBTEST_QSPI_EXPECTED_ID0 0xEFU
 #define HBTEST_QSPI_EXPECTED_ID1 0x40U
 #define HBTEST_QSPI_EXPECTED_ID2 0x18U
@@ -130,6 +131,7 @@ static void MX_USB_OTG_FS_PCD_Init(void);
 static void HBTest_Init(void);
 static void HBTest_Service(void);
 static void HBTest_PB3_PulseBootMarker(void);
+static void HBTest_PB3_GpioUart4800Test(void);
 static void HBTest_SWO_Init(uint32_t baudrate);
 static uint32_t HBTest_SWO_WriteByte(uint8_t value);
 static void HBTest_SWO_WriteString(const char *text);
@@ -1038,6 +1040,9 @@ static HBTest_QspiResult HBTest_QSPI_ReadJedecId(const HBTest_QspiCandidate *can
 
 static void HBTest_Init(void)
 {
+#if HBTEST_PB3_GPIO_UART_4800_TEST
+  HBTest_PB3_GpioUart4800Test();
+#endif
   for (uint32_t i = 0; i < sizeof(hbtest_uart_tx); ++i)
   {
     hbtest_uart_tx[i] = (uint8_t)(0x5AU ^ i ^ (i >> 3));
@@ -1106,6 +1111,54 @@ static void HBTest_PB3_PulseBootMarker(void)
     for (volatile uint32_t delay = 0; delay < 20000U; ++delay)
     {
     }
+  }
+}
+
+static void HBTest_PB3_DelayBit4800(void)
+{
+  uint32_t start = DWT->CYCCNT;
+  uint32_t cycles = SystemCoreClock / 4800U;
+  while ((DWT->CYCCNT - start) < cycles)
+  {
+  }
+}
+
+static void HBTest_PB3_WriteUartByte(uint8_t value)
+{
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_RESET);
+  HBTest_PB3_DelayBit4800();
+  for (uint32_t bit = 0; bit < 8U; ++bit)
+  {
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, (value & (1U << bit)) != 0U ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HBTest_PB3_DelayBit4800();
+  }
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_SET);
+  HBTest_PB3_DelayBit4800();
+}
+
+static void HBTest_PB3_GpioUart4800Test(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  const uint8_t pattern[] = {'H', 'B', 'S', 'W', 'O', '4', '8', '0', '0', '\r', '\n'};
+
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->LAR = HBTEST_CORESIGHT_UNLOCK;
+  DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+  GPIO_InitStruct.Pin = GPIO_PIN_3;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_3, GPIO_PIN_SET);
+
+  while (1)
+  {
+    for (uint32_t i = 0; i < sizeof(pattern); ++i)
+    {
+      HBTest_PB3_WriteUartByte(pattern[i]);
+    }
+    HAL_Delay(10);
   }
 }
 

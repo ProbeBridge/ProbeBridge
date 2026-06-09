@@ -239,3 +239,45 @@ Current conclusion:
   clipped at the P4 GPIO53 pad/net, not only at the H750 PB3/SWO side. If it is
   already at the P4 pad, investigate ESP32-P4 GPIO53 pad domain, board routing,
   or whether another function is holding that pad low.
+
+## 4800 baud GPIO-level validation
+
+User confirmed the SWO/P4 GPIO53 connection is correct and requested a very low
+speed test with P4-side GPIO sampling.
+
+Important SWO divider finding:
+
+- STM32H7 `SWO_CODR` uses only the low 13 bits. With the current `480 MHz`
+  trace clock, true CoreSight SWO cannot be set to `4800 baud`.
+- Writing `SystemCoreClock / 4800 - 1 = 99999` read back as `0x69f`, confirming
+  truncation. The lowest true SWO baud at 480 MHz is about `58.6 kbaud`.
+- To get true CoreSight SWO at `4800`, H750 trace/core clock must be reduced to
+  roughly `39 MHz` or less. For physical-path validation, a temporary PB3 GPIO
+  4800 baud bitbang test was used instead.
+
+Temporary test firmware:
+
+- `HBTEST_PB3_GPIO_UART_4800_TEST` in `code/h750tb/Core/Src/main.c` drives PB3
+  as a GPIO output and repeatedly sends `HBSWO4800\r\n` as 4800 baud 8N1.
+- This is not CoreSight SWO; it is a line/pad validation mode on the same
+  H750 PB3 / P4 GPIO53 physical net.
+
+P4-side result:
+
+- P4 firmware was flashed with GPIO53 diagnostic sampling and UART RX inversion
+  disabled.
+- During the 4800 baud PB3 bitbang test, `DAP_SWO_ExtendedStatus(0x83)` showed
+  GPIO53 edge counts increasing, e.g. from `0x01e5` through `0x0f2c`.
+- `DAP_SWO_Data` returned repeated ASCII:
+  `HBSWO4800\r\n`.
+
+Conclusion update:
+
+- The P4 GPIO53 pad and UART input path are valid at low speed.
+- The earlier zero-count result at 2 Mbps was not caused by a wrong physical
+  connection. It is more likely related to the real CoreSight SWO stream
+  properties: speed, idle polarity/break behavior, ITM packet framing, or P4
+  UART/ISR handling at high rate.
+- Next recommended test is true CoreSight SWO at the lowest possible H750
+  divider (`CODR=8191`, about `58.6 kbaud`) with P4 UART non-inverted first,
+  then inverted only if LA confirms physical idle-low.
