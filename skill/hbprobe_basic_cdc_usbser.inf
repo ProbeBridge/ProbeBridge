@@ -1,0 +1,38 @@
+; HB Probe Basic CDC display-name INF template.
+; This binds MI_00 to the Windows inbox usbser.sys driver but gives the Ports
+; device a product-specific DeviceDesc, matching how vendor serial drivers such
+; as CP210x get a custom Device Manager display name.
+;
+; Production use requires normal Windows driver-package signing.
+
+[Version]
+Signature="$Windows NT$"
+Class=Ports
+ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%ManufacturerName%
+DriverVer=06/09/2026,1.0.0.0
+CatalogFile=hbprobe_basic_cdc_usbser.cat
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=HBProbe,NTamd64
+
+[HBProbe.NTamd64]
+%HBProbeCdc.DeviceDesc%=HBProbeCdc_Install, USB\VID_0D28&PID_0205&MI_00
+
+[HBProbeCdc_Install.NT]
+Include=mdmcpq.inf
+CopyFiles=FakeModemCopyFileSection
+AddReg=HBProbeCdc_AddReg
+
+[HBProbeCdc_AddReg]
+HKR,,FriendlyName,,%HBProbeCdc.FriendlyName%
+
+[HBProbeCdc_Install.NT.Services]
+Include=mdmcpq.inf
+AddService=usbser,0x00000002,LowerFilter_Service_Inst
+
+[Strings]
+ManufacturerName="HBProbe"
+HBProbeCdc.DeviceDesc="HB Probe Basic CDC"
+HBProbeCdc.FriendlyName="HB Probe Basic CDC"

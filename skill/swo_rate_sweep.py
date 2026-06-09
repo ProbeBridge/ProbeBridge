@@ -29,6 +29,7 @@ ID_DAP_SWO_MODE = 0x18
 ID_DAP_SWO_BAUDRATE = 0x19
 ID_DAP_SWO_CONTROL = 0x1A
 ID_DAP_SWO_DATA = 0x1C
+ID_DAP_SWO_EXTENDED_STATUS = 0x1E
 DAP_SWO_UART = 1
 DAP_SWO_CAPTURE_ACTIVE = 1
 H750_CORE_HZ = 480_000_000
@@ -114,6 +115,7 @@ def read_swo(baud, seconds, chunk_size, timeout_ms):
                 if len(sample) < 96:
                     sample.extend(data[:96 - len(sample)])
         elapsed = time.perf_counter() - start
+        debug = read_swo_debug_status(dev, timeout_ms)
         dap_xfer(dev, [ID_DAP_SWO_CONTROL, 0], timeout_ms)
     finally:
         usb.util.release_interface(dev, INTERFACE_DAP)
@@ -127,7 +129,56 @@ def read_swo(baud, seconds, chunk_size, timeout_ms):
         "mb_per_s": total / elapsed / 1_000_000 if elapsed else 0.0,
         "sample_hex": bytes(sample).hex(),
         "sample_ascii": "".join(chr(b) if b in (9, 10, 13) or 32 <= b <= 126 else "." for b in sample),
+        "debug": debug,
     }
+
+
+def le32(data, offset):
+    if offset + 4 > len(data):
+        return None
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def read_swo_debug_status(dev, timeout_ms):
+    resp = dap_xfer(dev, [ID_DAP_SWO_EXTENDED_STATUS, 0x83], timeout_ms)
+    if not resp or resp[0] != ID_DAP_SWO_EXTENDED_STATUS:
+        return {"error": f"bad extended status response: {resp[:8].hex()}"}
+    data = resp[1:]
+    out = {}
+    if len(data) >= 5:
+        out["status"] = data[0]
+        out["buffered_count"] = le32(data, 1)
+    if len(data) >= 62:
+        off = 5
+        out["gpio_level"] = data[off]
+        off += 1
+        for name in (
+            "gpio_edges",
+            "uart_actual_baud",
+            "uart_data_events",
+            "uart_break_events",
+            "uart_buffer_full_events",
+            "uart_fifo_ovf_events",
+            "uart_frame_err_events",
+            "uart_parity_err_events",
+            "rmt_init_err",
+            "rmt_recv_err",
+            "rmt_done_count",
+            "rmt_symbol_count",
+            "rmt_last_symbol_count",
+            "rmt_first_symbol",
+        ):
+            out[name] = le32(data, off)
+            off += 4
+        first = out.get("rmt_first_symbol")
+        if first is not None:
+            out["rmt_first_duration0"] = first & 0x7FFF
+            out["rmt_first_level0"] = (first >> 15) & 0x1
+            out["rmt_first_duration1"] = (first >> 16) & 0x7FFF
+            out["rmt_first_level1"] = (first >> 31) & 0x1
+    else:
+        out["raw_hex"] = data.hex()
+    return out
 
 
 def main():

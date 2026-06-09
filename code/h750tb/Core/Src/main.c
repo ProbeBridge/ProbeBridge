@@ -79,6 +79,7 @@ typedef struct
 #define HBTEST_SWO_LAR   (*(volatile uint32_t *)(HBTEST_SWO_BASE + 0xFB0UL))
 #define HBTEST_SWTF_CTRL (*(volatile uint32_t *)(HBTEST_SWTF_BASE + 0x000UL))
 #define HBTEST_SWTF_LAR  (*(volatile uint32_t *)(HBTEST_SWTF_BASE + 0xFB0UL))
+#define HBTEST_ITM_STIM0 (*(volatile uint32_t *)0xE0000000UL)
 
 /* USER CODE END PD */
 
@@ -1240,7 +1241,7 @@ static void HBTest_SWO_Init(uint32_t baudrate)
   ITM->TER = 0U;
   HBTEST_SWO_CODR = swo_prescaler;
   HBTEST_SWO_SPPR = 2U;
-  HBTEST_SWTF_CTRL |= 1U;
+  HBTEST_SWTF_CTRL = 0x303U;
   DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   ITM->TPR = 0U;
   ITM->TCR = ITM_TCR_ITMENA_Msk | ITM_TCR_SYNCENA_Msk |
@@ -1256,12 +1257,7 @@ static uint32_t HBTest_SWO_WriteByte(uint8_t value)
   if (((ITM->TCR & ITM_TCR_ITMENA_Msk) != 0UL) &&
       ((ITM->TER & 1UL) != 0UL))
   {
-    uint32_t timeout = 1000U;
-    while ((ITM->PORT[0U].u32 == 0UL) && (timeout > 0U))
-    {
-      timeout--;
-    }
-    ITM->PORT[0U].u32 = value;
+    HBTEST_ITM_STIM0 = value;
     return 1U;
   }
   return 0U;

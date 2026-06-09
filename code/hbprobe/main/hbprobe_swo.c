@@ -5,11 +5,19 @@
 #include "DAP_config.h"
 #include "DAP.h"
 #include "driver/gpio.h"
+#include "driver/rmt_common.h"
+#include "driver/rmt_rx.h"
 #include "driver/uart.h"
+#include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 
 #define HBPROBE_SWO_UART UART_NUM_2
 #define HBPROBE_SWO_RX_GPIO GPIO_NUM_53
 #define HBPROBE_SWO_RX_BUFFER_SIZE (64 * 1024)
+#define HBPROBE_SWO_UART_EVENT_QUEUE_SIZE 32
+#define HBPROBE_SWO_RMT_RESOLUTION_HZ 20000000U
+#define HBPROBE_SWO_RMT_SYMBOLS 256U
 #define HBPROBE_SWO_RX_INVERT 0
 #define HBPROBE_SWO_EXT_STATUS_DEBUG 0x80U
 
@@ -17,16 +25,156 @@ static uint8_t s_swo_transport;
 static uint8_t s_swo_mode;
 static uint8_t s_swo_status;
 static uint32_t s_swo_baudrate = 5000000U;
+static uint32_t s_swo_actual_baudrate;
 static bool s_swo_synthetic;
 static bool s_swo_uart_installed;
 static bool s_swo_gpio_isr_installed;
+static QueueHandle_t s_swo_uart_queue;
 static volatile uint32_t s_swo_gpio_edges;
 static uint32_t s_swo_synthetic_seed;
+static uint32_t s_swo_uart_data_events;
+static uint32_t s_swo_uart_break_events;
+static uint32_t s_swo_uart_buffer_full_events;
+static uint32_t s_swo_uart_fifo_ovf_events;
+static uint32_t s_swo_uart_frame_err_events;
+static uint32_t s_swo_uart_parity_err_events;
+static rmt_channel_handle_t s_swo_rmt_chan;
+static bool s_swo_rmt_started;
+static esp_err_t s_swo_rmt_init_err;
+static esp_err_t s_swo_rmt_recv_err;
+static volatile uint32_t s_swo_rmt_done_count;
+static volatile uint32_t s_swo_rmt_symbol_count;
+static volatile uint32_t s_swo_rmt_last_symbol_count;
+static volatile uint32_t s_swo_rmt_first_symbol;
+static DMA_ATTR rmt_symbol_word_t s_swo_rmt_symbols[HBPROBE_SWO_RMT_SYMBOLS] __attribute__((aligned(4)));
 
 static void IRAM_ATTR swo_gpio_isr(void *arg)
 {
     (void)arg;
     s_swo_gpio_edges++;
+}
+
+static bool IRAM_ATTR swo_rmt_done_cb(rmt_channel_handle_t channel,
+                                      const rmt_rx_done_event_data_t *edata,
+                                      void *user_data)
+{
+    (void)channel;
+    (void)user_data;
+    s_swo_rmt_done_count++;
+    s_swo_rmt_last_symbol_count = (uint32_t)edata->num_symbols;
+    s_swo_rmt_symbol_count += (uint32_t)edata->num_symbols;
+    if (edata->num_symbols > 0U && edata->received_symbols != NULL) {
+        s_swo_rmt_first_symbol = edata->received_symbols[0].val;
+    }
+    return false;
+}
+
+static void put_u32(uint8_t **response, uint32_t value)
+{
+    *(*response)++ = (uint8_t)(value >> 0);
+    *(*response)++ = (uint8_t)(value >> 8);
+    *(*response)++ = (uint8_t)(value >> 16);
+    *(*response)++ = (uint8_t)(value >> 24);
+}
+
+static void swo_uart_drain_events(void)
+{
+    if (s_swo_uart_queue == NULL) {
+        return;
+    }
+    uart_event_t event;
+    while (xQueueReceive(s_swo_uart_queue, &event, 0) == pdTRUE) {
+        switch (event.type) {
+        case UART_DATA:
+            s_swo_uart_data_events++;
+            break;
+        case UART_BREAK:
+        case UART_DATA_BREAK:
+            s_swo_uart_break_events++;
+            break;
+        case UART_BUFFER_FULL:
+            s_swo_uart_buffer_full_events++;
+            break;
+        case UART_FIFO_OVF:
+            s_swo_uart_fifo_ovf_events++;
+            break;
+        case UART_FRAME_ERR:
+            s_swo_uart_frame_err_events++;
+            break;
+        case UART_PARITY_ERR:
+            s_swo_uart_parity_err_events++;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static void swo_rmt_stop(void)
+{
+    if (s_swo_rmt_chan != NULL) {
+        if (s_swo_rmt_started) {
+            (void)rmt_disable(s_swo_rmt_chan);
+            s_swo_rmt_started = false;
+        }
+        (void)rmt_del_channel(s_swo_rmt_chan);
+        s_swo_rmt_chan = NULL;
+    }
+}
+
+static void swo_rmt_start(void)
+{
+    if (s_swo_rmt_chan != NULL) {
+        return;
+    }
+
+    s_swo_rmt_init_err = ESP_OK;
+    s_swo_rmt_recv_err = ESP_OK;
+    s_swo_rmt_done_count = 0;
+    s_swo_rmt_symbol_count = 0;
+    s_swo_rmt_last_symbol_count = 0;
+    s_swo_rmt_first_symbol = 0;
+
+    rmt_rx_channel_config_t rx_cfg = {
+        .gpio_num = HBPROBE_SWO_RX_GPIO,
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = HBPROBE_SWO_RMT_RESOLUTION_HZ,
+        .mem_block_symbols = HBPROBE_SWO_RMT_SYMBOLS,
+        .intr_priority = 0,
+        .flags.with_dma = 1,
+    };
+    s_swo_rmt_init_err = rmt_new_rx_channel(&rx_cfg, &s_swo_rmt_chan);
+    if (s_swo_rmt_init_err != ESP_OK) {
+        rx_cfg.flags.with_dma = 0;
+        s_swo_rmt_init_err = rmt_new_rx_channel(&rx_cfg, &s_swo_rmt_chan);
+    }
+    if (s_swo_rmt_init_err != ESP_OK) {
+        s_swo_rmt_chan = NULL;
+        return;
+    }
+
+    const rmt_rx_event_callbacks_t cbs = {
+        .on_recv_done = swo_rmt_done_cb,
+    };
+    s_swo_rmt_init_err = rmt_rx_register_event_callbacks(s_swo_rmt_chan, &cbs, NULL);
+    if (s_swo_rmt_init_err != ESP_OK) {
+        swo_rmt_stop();
+        return;
+    }
+    s_swo_rmt_init_err = rmt_enable(s_swo_rmt_chan);
+    if (s_swo_rmt_init_err != ESP_OK) {
+        swo_rmt_stop();
+        return;
+    }
+    s_swo_rmt_started = true;
+
+    const rmt_receive_config_t rx_config = {
+        .signal_range_min_ns = 40,
+        .signal_range_max_ns = 1000000,
+        .flags.en_partial_rx = 1,
+    };
+    s_swo_rmt_recv_err = rmt_receive(s_swo_rmt_chan, s_swo_rmt_symbols,
+                                     sizeof(s_swo_rmt_symbols), &rx_config);
 }
 
 static bool swo_uart_start(void)
@@ -41,11 +189,20 @@ static bool swo_uart_start(void)
     };
 
     if (!s_swo_uart_installed) {
-        if (uart_driver_install(HBPROBE_SWO_UART, HBPROBE_SWO_RX_BUFFER_SIZE, 0, 0, NULL, 0) != ESP_OK) {
+        if (uart_driver_install(HBPROBE_SWO_UART, HBPROBE_SWO_RX_BUFFER_SIZE, 0,
+                                HBPROBE_SWO_UART_EVENT_QUEUE_SIZE,
+                                &s_swo_uart_queue, 0) != ESP_OK) {
             return false;
         }
         s_swo_uart_installed = true;
     }
+
+    s_swo_uart_data_events = 0;
+    s_swo_uart_break_events = 0;
+    s_swo_uart_buffer_full_events = 0;
+    s_swo_uart_fifo_ovf_events = 0;
+    s_swo_uart_frame_err_events = 0;
+    s_swo_uart_parity_err_events = 0;
 
     const gpio_config_t swo_gpio_config = {
         .pin_bit_mask = BIT64(HBPROBE_SWO_RX_GPIO),
@@ -79,8 +236,13 @@ static bool swo_uart_start(void)
 #else
     (void)uart_set_line_inverse(HBPROBE_SWO_UART, 0);
 #endif
+    (void)uart_set_rx_full_threshold(HBPROBE_SWO_UART, 32);
+    (void)uart_set_rx_timeout(HBPROBE_SWO_UART, 1);
     uart_flush_input(HBPROBE_SWO_UART);
+    s_swo_actual_baudrate = 0;
+    (void)uart_get_baudrate(HBPROBE_SWO_UART, &s_swo_actual_baudrate);
     uart_enable_rx_intr(HBPROBE_SWO_UART);
+    swo_rmt_start();
     return true;
 }
 
@@ -95,7 +257,9 @@ static void swo_uart_stop(void)
         uart_flush_input(HBPROBE_SWO_UART);
         uart_driver_delete(HBPROBE_SWO_UART);
         s_swo_uart_installed = false;
+        s_swo_uart_queue = NULL;
     }
+    swo_rmt_stop();
 }
 
 void hbprobe_swo_uart_init(void)
@@ -119,6 +283,7 @@ static uint32_t swo_buffered_count(void)
     if (!s_swo_uart_installed) {
         return 0;
     }
+    swo_uart_drain_events();
     size_t count = 0;
     uart_get_buffered_data_len(HBPROBE_SWO_UART, &count);
     if (count > 0xFFFFFFFFU) {
@@ -169,6 +334,10 @@ uint32_t SWO_Baudrate(const uint8_t *request, uint8_t *response)
         baudrate = 0;
     } else if (!s_swo_uart_installed || uart_set_baudrate(HBPROBE_SWO_UART, baudrate) == ESP_OK) {
         s_swo_baudrate = baudrate;
+        if (s_swo_uart_installed) {
+            s_swo_actual_baudrate = 0;
+            (void)uart_get_baudrate(HBPROBE_SWO_UART, &s_swo_actual_baudrate);
+        }
     } else {
         baudrate = 0;
     }
@@ -233,11 +402,21 @@ uint32_t SWO_ExtendedStatus(const uint8_t *request, uint8_t *response)
     if (request[0] & HBPROBE_SWO_EXT_STATUS_DEBUG) {
         uint32_t edges = s_swo_gpio_edges;
         *response++ = (uint8_t)gpio_get_level(HBPROBE_SWO_RX_GPIO);
-        *response++ = (uint8_t)(edges >> 0);
-        *response++ = (uint8_t)(edges >> 8);
-        *response++ = (uint8_t)(edges >> 16);
-        *response++ = (uint8_t)(edges >> 24);
-        num += 5U;
+        put_u32(&response, edges);
+        put_u32(&response, s_swo_actual_baudrate);
+        put_u32(&response, s_swo_uart_data_events);
+        put_u32(&response, s_swo_uart_break_events);
+        put_u32(&response, s_swo_uart_buffer_full_events);
+        put_u32(&response, s_swo_uart_fifo_ovf_events);
+        put_u32(&response, s_swo_uart_frame_err_events);
+        put_u32(&response, s_swo_uart_parity_err_events);
+        put_u32(&response, (uint32_t)s_swo_rmt_init_err);
+        put_u32(&response, (uint32_t)s_swo_rmt_recv_err);
+        put_u32(&response, s_swo_rmt_done_count);
+        put_u32(&response, s_swo_rmt_symbol_count);
+        put_u32(&response, s_swo_rmt_last_symbol_count);
+        put_u32(&response, s_swo_rmt_first_symbol);
+        num += 57U;
     }
     return (1U << 16) | num;
 }

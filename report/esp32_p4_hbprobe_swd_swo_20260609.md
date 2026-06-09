@@ -393,3 +393,85 @@ Stored test artifacts:
 
 - `skill/swo_rate_sweep_results.json`
 - `skill/h750_qspi_scan_uart1_quad.txt`
+
+## CDC display name and SWO root-cause update
+
+Date: 2026-06-09
+
+CDC display name:
+
+- Compared Windows PnP fields for COM23 and HBProbe COM26.
+- COM23:
+  - Service: `silabser`
+  - `DEVPKEY_Device_FriendlyName = Silicon Labs CP210x USB to UART Bridge (COM23)`
+  - `DEVPKEY_Device_DeviceDesc = Silicon Labs CP210x USB to UART Bridge`
+  - `DEVPKEY_Device_BusReportedDeviceDesc = CP2102N USB to UART Bridge Controller`
+- HBProbe COM26:
+  - Service: `usbser`
+  - `DEVPKEY_Device_FriendlyName = USB Serial Device / USB 串行设备 (COM26)`
+  - `DEVPKEY_Device_DeviceDesc = USB Serial Device`
+  - `DEVPKEY_Device_BusReportedDeviceDesc = HB Probe Basic CDC`
+- Conclusion: the firmware descriptor/interface string is already reaching
+  Windows as `BusReportedDeviceDesc`. Device Manager's Ports display name is
+  coming from the bound driver/INF `DeviceDesc/FriendlyName`, not directly from
+  the USB string descriptor.
+- Added:
+  - `skill/set_hbprobe_cdc_friendly_name.ps1`: local administrator override
+    for the current present HBProbe CDC instance.
+  - `skill/hbprobe_basic_cdc_usbser.inf`: production INF template that still
+    uses inbox `usbser.sys` but supplies `HB Probe Basic CDC` as DeviceDesc.
+    A real release package must be signed.
+
+SWO P4-side diagnosis:
+
+- Added UART event/error counters and RMT RX edge-duration diagnostics to
+  `code/hbprobe/main/hbprobe_swo.c`.
+- P4 UART configuration was verified by readback:
+  - requested and actual baud match at `58.594 kbaud`, `2 Mbps`, and `5 Mbps`
+  - 8N1, non-inverted RX remains the correct setting for Arm SWO UART/NRZ
+  - no UART FIFO overflow, frame error, or parity error was observed when valid
+    manual ITM data was present
+- P4 RMT RX was added as a diagnostic path. It is not yet used as the production
+  `SWO_Data` backend, but it confirms whether GPIO53 sees edge-duration symbols.
+
+Important SWO root cause:
+
+- The previous sweep started OpenOCD, configured H750 SWO registers, let OpenOCD
+  exit, then enabled/read P4 `SWO_Data`.
+- In that state P4 saw:
+  - UART actual baud correct
+  - `gpio_edges = 0`
+  - `rmt_symbol_count = 0`
+  - `SWO_Data bytes = 0`
+- When P4 SWO capture is enabled first, then OpenOCD remains active for
+  `reset run`, H750 firmware SWO is received.
+- Therefore the earlier "P4 UART broken" hypothesis is rejected. The failure was
+  the test method and/or target trace state after the debug session closed.
+
+Validated active-debug SWO result:
+
+- Stimulus: `skill/run_h750_reset_run_5s.cmd`
+- P4 baud: `58,594`
+- Result file: `skill/swo_firmware_reset_run_diag_result.json`
+- Received bytes: `755`
+- GPIO53 edges: `2159`
+- UART actual baud: `58594`
+- UART overflow/frame/parity errors: `0`
+- RMT symbols: `299`
+
+Manual ITM cross-check:
+
+- Stimulus: `skill/run_h750_manual_swo_itm.cmd`
+- P4 baud: `2 Mbps`
+- Result file: `skill/swo_manual_stimulus_diag_result.json`
+- Received bytes: `10490`
+- GPIO53 edges: `4471`
+- UART overflow/frame/parity errors: `0`
+
+Next SWO work:
+
+- Rewrite the rate sweep so P4 capture starts before the OpenOCD debug session
+  and OpenOCD remains active during target SWO generation.
+- For high-rate firmware testing, configure H750 SWO baud before firmware emits
+  trace, or flush the P4 UART buffer after changing H750 `SWO_CODR`; otherwise
+  early `58.6 kbaud` bytes decoded at `2 Mbps` produce `0x00`/break artifacts.

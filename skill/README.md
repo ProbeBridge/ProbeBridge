@@ -34,9 +34,11 @@ python .\skill\flash_hbprobe.py -p COM23
 ## CDC COM Name
 
 The firmware exposes the product string `HB Probe Basic` and the CDC interface
-string `HB Probe Basic CDC`. Windows may still show the inbox `usbser.sys`
-port as `USB Serial Device (COMx)` in Device Manager unless a driver package or
-local FriendlyName override is installed.
+string `HB Probe Basic CDC`. Windows reports that string as
+`DEVPKEY_Device_BusReportedDeviceDesc`, but Device Manager's Ports display name
+uses `DEVPKEY_Device_FriendlyName/DEVPKEY_NAME` from the bound driver/INF. With
+the inbox `usbser.sys` driver this remains `USB Serial Device (COMx)` unless a
+driver package or local FriendlyName override is installed.
 
 For a local development machine, run an elevated PowerShell and use:
 
@@ -47,6 +49,9 @@ powershell -ExecutionPolicy Bypass -File .\skill\set_hbprobe_cdc_friendly_name.p
 This changes the current Windows device instance to a name like
 `HB Probe Basic CDC (COM26)`. It is a local display-name override, not a USB
 descriptor requirement and not a replacement for an optional production INF.
+
+For a production-style package that still uses inbox `usbser.sys`, start from
+`skill\hbprobe_basic_cdc_usbser.inf` and sign the package.
 
 ## Stress Test
 
@@ -229,3 +234,18 @@ python .\skill\read_h750_qspi_uart.py --openocd $openocd `
 The QSPI scan prints JEDEC ID, status registers, and a quad-output read sample.
 Single-line JEDEC ID cannot distinguish IO3; use the quad sample to choose the
 real IO3 pin.
+
+Diagnose real target SWO while an OpenOCD debug session remains active:
+
+```powershell
+python .\skill\swo_manual_stimulus_diag.py --baud 58594 `
+  --stimulus skill\run_h750_reset_run_5s.cmd `
+  --out skill\swo_firmware_reset_run_diag_result.json
+```
+
+Cross-check the P4 UART/RMT receive path with manual ITM writes:
+
+```powershell
+python .\skill\swo_manual_stimulus_diag.py --baud 2000000 `
+  --stimulus skill\run_h750_manual_swo_itm.cmd
+```
