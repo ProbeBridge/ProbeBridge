@@ -271,6 +271,27 @@ After confirming stable `1 MHz` clock output on `GPIO48`, the same fixed-routing
 
 This is the direct verification image for continuous `PARLIO RX CLK_OUT @ 40 MHz` observation on `GPIO48`.
 
+## 40 MHz stop-after-2.5 ms diagnosis
+
+Observed externally:
+
+- after power-up, `GPIO48` shows about `2.5 ms` of `40 MHz` clock, then stays low
+
+Most likely cause:
+
+- the PARLIO RX clock path itself is alive
+- but the original test image only queued one RX receive transaction
+- once that transaction ended, the RX engine no longer had a pending transaction, so `CLK_OUT` stopped with it
+
+Firmware change for this diagnosis:
+
+- stop using the earlier `partial_rx_en = 1` path
+- use a finite RX transaction size equal to the configured `eof_data_len`
+- requeue the same transaction buffer from `on_receive_done()` via `parlio_rx_unit_receive_from_isr()`
+- add `requeue_ok_count` / `requeue_fail_count` to the once-per-second status print
+
+The current flashed image keeps the same fixed `GPIO48 <- PARLIO_RX_CLK_PAD_OUT_IDX` routing and targets continuous `40 MHz` clock by maintaining the RX transaction queue in ISR context.
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.

@@ -83,6 +83,8 @@ typedef struct {
     volatile uint32_t partial_bytes;
     volatile uint32_t eof_count;
     volatile uint32_t timeout_count;
+    volatile uint32_t requeue_ok_count;
+    volatile uint32_t requeue_fail_count;
     volatile uint32_t rx_fifo_overflow_count;
     volatile uint32_t gdma_error_count;
     volatile uint32_t gdma_desc_empty_count;
@@ -94,9 +96,13 @@ static void *s_dma_buffer;
 static size_t s_dma_buffer_size;
 static size_t s_dma_buffer_alignment;
 static bool s_dma_buffer_is_internal = true;
+static size_t s_rx_trans_size;
 static intr_handle_t s_parlio_rx_intr_handle;
 static gdma_hal_context_t s_axi_gdma_hal;
 static parlio_counters_t s_counters;
+static parlio_receive_config_t s_recv_cfg;
+
+static size_t align_down_size(size_t value, size_t alignment);
 static bool IRAM_ATTR parlio_partial_receive_cb(parlio_rx_unit_handle_t rx_unit,
                                                 const parlio_rx_event_data_t *edata,
                                                 void *user_data)
@@ -112,22 +118,54 @@ static bool IRAM_ATTR parlio_receive_done_cb(parlio_rx_unit_handle_t rx_unit,
                                              const parlio_rx_event_data_t *edata,
                                              void *user_data)
 {
-    (void)rx_unit;
-    (void)edata;
     (void)user_data;
+    bool hp_task_woken = false;
     s_counters.eof_count++;
-    return false;
+    esp_err_t ret = parlio_rx_unit_receive_from_isr(rx_unit, edata->data, s_rx_trans_size, &s_recv_cfg, &hp_task_woken);
+    if (ret == ESP_OK) {
+        s_counters.requeue_ok_count++;
+    } else {
+        s_counters.requeue_fail_count++;
+    }
+    return hp_task_woken;
 }
 
 static bool IRAM_ATTR parlio_timeout_cb(parlio_rx_unit_handle_t rx_unit,
                                         const parlio_rx_event_data_t *edata,
                                         void *user_data)
 {
-    (void)rx_unit;
     (void)edata;
     (void)user_data;
+    bool hp_task_woken = false;
     s_counters.timeout_count++;
-    return false;
+    esp_err_t ret = parlio_rx_unit_receive_from_isr(rx_unit, s_dma_buffer, s_rx_trans_size, &s_recv_cfg, &hp_task_woken);
+    if (ret == ESP_OK) {
+        s_counters.requeue_ok_count++;
+    } else {
+        s_counters.requeue_fail_count++;
+    }
+    return hp_task_woken;
+}
+
+static size_t get_rx_transaction_size(void)
+{
+    size_t trans_size = align_down_size(PARLIO_SOFT_EOF_BYTES_MAX, s_dma_buffer_alignment);
+    if (trans_size == 0 || trans_size > s_dma_buffer_size) {
+        trans_size = align_down_size(s_dma_buffer_size, s_dma_buffer_alignment);
+    }
+    return trans_size;
+}
+
+static void print_config_summary(size_t soft_eof_bytes)
+{
+    printf("PARLIO config summary: width=%u clk_src=PLL_F160M exp_clk=%u"
+           " sample_mode=internal_software_enable clk_out=%d dma_burst=%u eof_bytes=%u trans_bytes=%u\n",
+           PARLIO_SAMPLE_WIDTH,
+           (unsigned)PARLIO_CLK_FREQ_HZ,
+           CLK_OUT_GPIO,
+           PARLIO_DMA_BURST_SIZE,
+           (unsigned)soft_eof_bytes,
+           (unsigned)s_rx_trans_size);
 }
 
 static void IRAM_ATTR parlio_rx_overflow_isr(void *arg)
@@ -239,17 +277,6 @@ static void install_parlio_overflow_interrupt(void)
                                               &s_parlio_rx_intr_handle));
 }
 
-static void print_config_summary(size_t soft_eof_bytes)
-{
-    printf("PARLIO config summary: width=%u clk_src=PLL_F160M exp_clk=%u"
-           " sample_mode=internal_software_enable clk_out=%d dma_burst=%u eof_bytes=%u\n",
-           PARLIO_SAMPLE_WIDTH,
-           (unsigned)PARLIO_CLK_FREQ_HZ,
-           CLK_OUT_GPIO,
-           PARLIO_DMA_BURST_SIZE,
-           (unsigned)soft_eof_bytes);
-}
-
 static void print_buffer_summary(void)
 {
     printf("buffer address/size: %p / %u bytes (%s, align=%u)\n",
@@ -342,10 +369,8 @@ static void parlio_test_init(void)
         abort();
     }
 
-    size_t soft_eof_bytes = s_dma_buffer_size;
-    if (soft_eof_bytes > PARLIO_SOFT_EOF_BYTES_MAX) {
-        soft_eof_bytes = PARLIO_SOFT_EOF_BYTES_MAX;
-    }
+    s_rx_trans_size = get_rx_transaction_size();
+    size_t soft_eof_bytes = s_rx_trans_size;
 
     parlio_rx_unit_config_t rx_cfg = {
         .trans_queue_depth = PARLIO_RX_QUEUE_DEPTH,
@@ -396,14 +421,14 @@ static void parlio_test_init(void)
     ESP_ERROR_CHECK(gpio_output_enable(CLK_OUT_GPIO));
     ESP_ERROR_CHECK(parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_delimiter, true));
 
-    parlio_receive_config_t recv_cfg = {
+    s_recv_cfg = (parlio_receive_config_t) {
         .delimiter = s_delimiter,
         .flags = {
-            .partial_rx_en = 1,
+            .partial_rx_en = 0,
             .indirect_mount = 0,
         },
     };
-    ESP_ERROR_CHECK(parlio_rx_unit_receive(s_rx_unit, s_dma_buffer, s_dma_buffer_size, &recv_cfg));
+    ESP_ERROR_CHECK(parlio_rx_unit_receive(s_rx_unit, s_dma_buffer, s_rx_trans_size, &s_recv_cfg));
     force_gpio48_matrix_output(PARLIO_RX_CLK_PAD_OUT_IDX);
 
     print_config_summary(soft_eof_bytes);
@@ -441,7 +466,8 @@ void app_main(void)
         uint32_t smp_mode = (uint32_t)PARL_IO.rx_mode_cfg.rx_smp_mode_sel;
         uint32_t sw_en = (uint32_t)PARL_IO.rx_mode_cfg.rx_sw_en;
         printf("status: partial=%" PRIu32 " partial_bytes=%" PRIu32 " eof=%" PRIu32
-               " timeout=%" PRIu32 " rx_fifo_overflow=%" PRIu32
+               " timeout=%" PRIu32 " requeue_ok=%" PRIu32 " requeue_fail=%" PRIu32
+               " rx_fifo_overflow=%" PRIu32
                " gdma_err=%" PRIu32 " gdma_desc_empty=%" PRIu32
                " fifo_cycles=%" PRIu32
                " clk_en=%" PRIu32 " clk_src=%" PRIu32 " div=%" PRIu32 "/%" PRIu32 "/%" PRIu32
@@ -450,6 +476,8 @@ void app_main(void)
                s_counters.partial_bytes,
                s_counters.eof_count,
                s_counters.timeout_count,
+               s_counters.requeue_ok_count,
+               s_counters.requeue_fail_count,
                s_counters.rx_fifo_overflow_count,
                s_counters.gdma_error_count,
                s_counters.gdma_desc_empty_count,
