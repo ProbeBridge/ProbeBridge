@@ -137,6 +137,30 @@ Example status:
 status: partial=20479 partial_bytes=81341248 eof=0 timeout=0 rx_fifo_overflow=0 gdma_err=0 gdma_desc_empty=0 fifo_cycles=1
 ```
 
+Later debug update:
+
+- `GPIO48` was reported as having no visible `CLK_OUT`
+- a direct check confirmed this minimal firmware itself does not contain any explicit `VO4/VDDPST_5` 3.3V configuration path
+- firmware was updated to explicitly call `gpio_output_enable(GPIO48)` after RX unit creation and enable
+- firmware was further updated to output a startup sanity waveform on `GPIO48` before PARLIO init:
+  - about `1 kHz`
+  - about `200 ms`
+  - used only to distinguish GPIO48 pad/output path issues from PARLIO clock-generation issues
+- firmware now also prints one `PARLIO hw summary` line with:
+  - RX clock enable bit
+  - clock source select
+  - divider fields
+  - `rx_start`
+  - `rx_smp_mode_sel`
+  - `rx_sw_en`
+  - FIFO cycle counter
+
+Board-level note:
+
+- `GPIO48` is in the `VDDPST_5` IO power domain on the ESP32-P4 Function EV Board v1.4
+- earlier board debug already showed this IO group behaves as a `1.8V` domain unless separately reconfigured
+- if the oscilloscope / logic analyzer threshold is still set for `3.3V`, the 40 MHz clock can appear as "no waveform"
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.

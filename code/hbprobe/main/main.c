@@ -5,12 +5,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/parlio_rx.h"
 #include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
 #include "esp_private/esp_cache_private.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/cache_hal.h"
@@ -19,6 +21,7 @@
 #include "hal/gdma_hal_axi.h"
 #include "hal/gdma_ll.h"
 #include "hal/parlio_ll.h"
+#include "soc/hp_sys_clkrst_struct.h"
 #include "soc/interrupts.h"
 #include "soc/parl_io_struct.h"
 
@@ -247,6 +250,42 @@ static void print_buffer_summary(void)
            (unsigned)s_dma_buffer_alignment);
 }
 
+static void print_hw_summary(void)
+{
+    printf("PARLIO hw summary: clk_en=%" PRIu32 " clk_src_sel=%" PRIu32 " div_num=%" PRIu32
+           " div_numr=%" PRIu32 " div_denom=%" PRIu32 " rx_start=%" PRIu32
+           " smp_mode=%" PRIu32 " sw_en=%" PRIu32 " gating=%" PRIu32
+           " fifo_cycles=%" PRIu32 "\n",
+           (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_en,
+           (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_src_sel,
+           (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_div_num,
+           (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl118.reg_parlio_rx_clk_div_numerator,
+           (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl118.reg_parlio_rx_clk_div_denominator,
+           (uint32_t)PARL_IO.rx_start_cfg.rx_start,
+           (uint32_t)PARL_IO.rx_mode_cfg.rx_smp_mode_sel,
+           (uint32_t)PARL_IO.rx_mode_cfg.rx_sw_en,
+           (uint32_t)PARL_IO.rx_genrl_cfg.rx_gating_en,
+           (uint32_t)parlio_ll_rx_get_fifo_cycle_cnt(&PARL_IO));
+}
+
+static void gpio48_sanity_waveform(void)
+{
+    gpio_config_t cfg = {
+        .pin_bit_mask = BIT64(CLK_OUT_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&cfg));
+
+    for (int i = 0; i < 200; i++) {
+        gpio_set_level(CLK_OUT_GPIO, i & 1);
+        esp_rom_delay_us(500);
+    }
+    gpio_set_level(CLK_OUT_GPIO, 0);
+}
+
 static void parlio_test_init(void)
 {
     esp_err_t ret = allocate_dma_buffer();
@@ -286,6 +325,7 @@ static void parlio_test_init(void)
      * - GPIO48 CLK_OUT: routed by the driver using soc_parlio_signals[].rx_units[].clk_out_sig.
      */
     ESP_ERROR_CHECK(parlio_new_rx_unit(&rx_cfg, &s_rx_unit));
+    ESP_ERROR_CHECK(gpio_output_enable(CLK_OUT_GPIO));
 
     parlio_rx_soft_delimiter_config_t deli_cfg = {
         .sample_edge = PARLIO_SAMPLE_EDGE_POS,
@@ -305,6 +345,7 @@ static void parlio_test_init(void)
     install_parlio_overflow_interrupt();
 
     ESP_ERROR_CHECK(parlio_rx_unit_enable(s_rx_unit, true));
+    ESP_ERROR_CHECK(gpio_output_enable(CLK_OUT_GPIO));
     ESP_ERROR_CHECK(parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_delimiter, true));
 
     parlio_receive_config_t recv_cfg = {
@@ -318,6 +359,7 @@ static void parlio_test_init(void)
 
     print_config_summary(soft_eof_bytes);
     print_buffer_summary();
+    print_hw_summary();
 }
 
 void app_main(void)
@@ -331,6 +373,7 @@ void app_main(void)
     (void)RESERVED_SWDIO_GPIO;
 
     printf("boot ok\n");
+    gpio48_sanity_waveform();
     gdma_monitor_init();
     parlio_test_init();
 
