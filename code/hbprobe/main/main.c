@@ -35,7 +35,7 @@
 #include "soc/soc.h"
 
 #define PARLIO_SAMPLE_WIDTH            16U
-#define PARLIO_CLK_FREQ_HZ             1000000U
+#define PARLIO_CLK_FREQ_HZ             40000000U
 #define PARLIO_CLK_SRC                 PARLIO_CLK_SRC_PLL_F160M
 #define PARLIO_DMA_BURST_SIZE          64U
 #define PARLIO_RX_QUEUE_DEPTH          1U

@@ -261,6 +261,16 @@ After confirming that the waveform appears during the initial `idx=186` force st
 
 This makes the image suitable for stable external observation of the fixed `PARLIO RX CLK_OUT` path without the per-second matrix reroute side effect.
 
+## Restored 40 MHz firmware state
+
+After confirming stable `1 MHz` clock output on `GPIO48`, the same fixed-routing firmware was restored to the original target frequency:
+
+- `PARLIO_CLK_FREQ_HZ = 40 MHz`
+- keep one-time `force_gpio48_matrix_output(PARLIO_RX_CLK_PAD_OUT_IDX)` during init
+- keep steady-state loop free of GPIO matrix scan / reroute activity
+
+This is the direct verification image for continuous `PARLIO RX CLK_OUT @ 40 MHz` observation on `GPIO48`.
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.
