@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
 #include "esp_private/esp_cache_private.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -21,12 +22,16 @@
 #include "hal/gdma_hal_axi.h"
 #include "hal/gdma_ll.h"
 #include "hal/parlio_ll.h"
+#include "soc/gpio_reg.h"
 #include "soc/hp_sys_clkrst_struct.h"
 #include "soc/interrupts.h"
+#include "soc/lp_clkrst_struct.h"
+#include "soc/parl_io_reg.h"
 #include "soc/parl_io_struct.h"
+#include "soc/soc.h"
 
 #define PARLIO_SAMPLE_WIDTH            16U
-#define PARLIO_CLK_FREQ_HZ             40000000U
+#define PARLIO_CLK_FREQ_HZ             1000000U
 #define PARLIO_CLK_SRC                 PARLIO_CLK_SRC_PLL_F160M
 #define PARLIO_DMA_BURST_SIZE          64U
 #define PARLIO_RX_QUEUE_DEPTH          1U
@@ -34,6 +39,7 @@
 #define PARLIO_MIN_BUFFER_SIZE         (32U * 1024U)
 #define PARLIO_STATUS_PERIOD_MS        1000U
 #define PARLIO_SOFT_EOF_BYTES_MAX      0xFFFFU
+#define CLKOUT_DIAG_SCAN_MAX           256U
 
 /* Reserved for later DAPLink functions in this minimal PARLIO test firmware. */
 #define RESERVED_CDC_GPIO3             GPIO_NUM_3
@@ -87,6 +93,8 @@ static bool s_dma_buffer_is_internal = true;
 static intr_handle_t s_parlio_rx_intr_handle;
 static gdma_hal_context_t s_axi_gdma_hal;
 static parlio_counters_t s_counters;
+static uint32_t s_clkout_diag_index;
+static bool s_clkout_diag_inv;
 
 static bool IRAM_ATTR parlio_partial_receive_cb(parlio_rx_unit_handle_t rx_unit,
                                                 const parlio_rx_event_data_t *edata,
@@ -268,22 +276,48 @@ static void print_hw_summary(void)
            (uint32_t)parlio_ll_rx_get_fifo_cycle_cnt(&PARL_IO));
 }
 
-static void gpio48_sanity_waveform(void)
+static void clkout_diag_force_open_gates(void)
 {
-    gpio_config_t cfg = {
-        .pin_bit_mask = BIT64(CLK_OUT_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&cfg));
+    HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_en = 1;
+    LP_AON_CLKRST.hp_clk_ctrl.hp_pad_parlio_rx_clk_en = 1;
+}
 
-    for (int i = 0; i < 200; i++) {
-        gpio_set_level(CLK_OUT_GPIO, i & 1);
-        esp_rom_delay_us(500);
-    }
-    gpio_set_level(CLK_OUT_GPIO, 0);
+static void clkout_diag_set_gpio48_matrix_index(uint32_t index)
+{
+    esp_rom_gpio_pad_select_gpio(CLK_OUT_GPIO);
+    gpio_output_enable(CLK_OUT_GPIO);
+    esp_rom_gpio_connect_out_signal(CLK_OUT_GPIO, index, false, false);
+}
+
+static void clkout_diag_print_regs(uint32_t matrix_index)
+{
+    uint32_t hp_clk_en = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_en;
+    uint32_t lp_pad_clk_en = (uint32_t)LP_AON_CLKRST.hp_clk_ctrl.hp_pad_parlio_rx_clk_en;
+    uint32_t rx_mode = REG_READ(PARL_IO_RX_MODE_CFG_REG);
+    uint32_t rx_data = REG_READ(PARL_IO_RX_DATA_CFG_REG);
+    uint32_t rx_gen = REG_READ(PARL_IO_RX_GENRL_CFG_REG);
+    uint32_t rx_start = REG_READ(PARL_IO_RX_START_CFG_REG);
+    uint32_t rx_clk = REG_READ(PARL_IO_RX_CLK_CFG_REG);
+    uint32_t rx_st0 = REG_READ(PARL_IO_RX_ST0_REG);
+    uint32_t rx_st1 = REG_READ(PARL_IO_RX_ST1_REG);
+    uint32_t gpio48_sel = REG_READ(GPIO_FUNC48_OUT_SEL_CFG_REG);
+
+    printf("clkout_diag: idx=%" PRIu32 " inv=%u hp_rx_clk_en=%" PRIu32 " lp_pad_rx_clk_en=%" PRIu32
+           " RX_MODE=0x%08" PRIX32 " RX_DATA=0x%08" PRIX32 " RX_GEN=0x%08" PRIX32
+           " RX_START=0x%08" PRIX32 " RX_CLK=0x%08" PRIX32 " RX_ST0=0x%08" PRIX32
+           " RX_ST1=0x%08" PRIX32 " GPIO48_SEL=0x%08" PRIX32 "\n",
+           matrix_index,
+           s_clkout_diag_inv ? 1U : 0U,
+           hp_clk_en,
+           lp_pad_clk_en,
+           rx_mode,
+           rx_data,
+           rx_gen,
+           rx_start,
+           rx_clk,
+           rx_st0,
+           rx_st1,
+           gpio48_sel);
 }
 
 static void parlio_test_init(void)
@@ -360,6 +394,9 @@ static void parlio_test_init(void)
     print_config_summary(soft_eof_bytes);
     print_buffer_summary();
     print_hw_summary();
+    clkout_diag_force_open_gates();
+    clkout_diag_set_gpio48_matrix_index(s_clkout_diag_index);
+    clkout_diag_print_regs(s_clkout_diag_index);
 }
 
 void app_main(void)
@@ -373,18 +410,32 @@ void app_main(void)
     (void)RESERVED_SWDIO_GPIO;
 
     printf("boot ok\n");
-    gpio48_sanity_waveform();
     gdma_monitor_init();
     parlio_test_init();
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(PARLIO_STATUS_PERIOD_MS));
         poll_gdma_errors();
+        clkout_diag_force_open_gates();
+        s_clkout_diag_inv = !s_clkout_diag_inv;
+        PARL_IO.rx_clk_cfg.rx_clk_o_inv = s_clkout_diag_inv;
+        parlio_ll_rx_update_config(&PARL_IO);
+        clkout_diag_set_gpio48_matrix_index(s_clkout_diag_index);
         uint32_t fifo_cycles = parlio_ll_rx_get_fifo_cycle_cnt(&PARL_IO);
+        uint32_t clk_en = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_en;
+        uint32_t clk_src_sel = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_src_sel;
+        uint32_t div_num = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_div_num;
+        uint32_t div_numr = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl118.reg_parlio_rx_clk_div_numerator;
+        uint32_t div_denom = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl118.reg_parlio_rx_clk_div_denominator;
+        uint32_t rx_start = (uint32_t)PARL_IO.rx_start_cfg.rx_start;
+        uint32_t smp_mode = (uint32_t)PARL_IO.rx_mode_cfg.rx_smp_mode_sel;
+        uint32_t sw_en = (uint32_t)PARL_IO.rx_mode_cfg.rx_sw_en;
         printf("status: partial=%" PRIu32 " partial_bytes=%" PRIu32 " eof=%" PRIu32
                " timeout=%" PRIu32 " rx_fifo_overflow=%" PRIu32
                " gdma_err=%" PRIu32 " gdma_desc_empty=%" PRIu32
-               " fifo_cycles=%" PRIu32 "\n",
+               " fifo_cycles=%" PRIu32
+               " clk_en=%" PRIu32 " clk_src=%" PRIu32 " div=%" PRIu32 "/%" PRIu32 "/%" PRIu32
+               " rx_start=%" PRIu32 " smp_mode=%" PRIu32 " sw_en=%" PRIu32 "\n",
                s_counters.partial_count,
                s_counters.partial_bytes,
                s_counters.eof_count,
@@ -392,6 +443,16 @@ void app_main(void)
                s_counters.rx_fifo_overflow_count,
                s_counters.gdma_error_count,
                s_counters.gdma_desc_empty_count,
-               fifo_cycles);
+               fifo_cycles,
+               clk_en,
+               clk_src_sel,
+               div_num,
+               div_numr,
+               div_denom,
+               rx_start,
+               smp_mode,
+               sw_en);
+        clkout_diag_print_regs(s_clkout_diag_index);
+        s_clkout_diag_index = (s_clkout_diag_index + 1U) % CLKOUT_DIAG_SCAN_MAX;
     }
 }

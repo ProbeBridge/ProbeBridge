@@ -161,6 +161,66 @@ Board-level note:
 - earlier board debug already showed this IO group behaves as a `1.8V` domain unless separately reconfigured
 - if the oscilloscope / logic analyzer threshold is still set for `3.3V`, the 40 MHz clock can appear as "no waveform"
 
+Subsequent diagnosis result:
+
+- the startup `1 kHz` sanity waveform was confirmed on `GPIO48`
+- therefore:
+  - firmware is running
+  - `GPIO48` pad and board path are valid
+  - failure is narrowed to `PARLIO RX CLK_OUT`, not generic GPIO output
+- `GPIO45` mirror waveform was not observed and is no longer treated as a reliable reference point
+
+Current diagnostic firmware state:
+
+- removed the startup sanity waveform again to avoid overlap with PARLIO output
+- temporarily reduced `PARLIO` expected RX clock from `40 MHz` to `1 MHz`
+- goal is to determine whether `PARLIO RX CLK_OUT` exists at all on `GPIO48`, independent of high-frequency probing limits
+
+## clkout_diag result
+
+The firmware was extended with a `clkout_diag` path in `main.c` only:
+
+- keep `PARLIO RX + GDMA` active at `1 MHz`
+- force-open and print both RX clock gates:
+  - `HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_en`
+  - `LP_AON_CLKRST.hp_clk_ctrl.hp_pad_parlio_rx_clk_en`
+- print these registers:
+  - `PARL_IO_RX_MODE_CFG_REG`
+  - `PARL_IO_RX_DATA_CFG_REG`
+  - `PARL_IO_RX_GENRL_CFG_REG`
+  - `PARL_IO_RX_START_CFG_REG`
+  - `PARL_IO_RX_CLK_CFG_REG`
+  - `PARL_IO_RX_ST0_REG`
+  - `PARL_IO_RX_ST1_REG`
+  - `GPIO_FUNC48_OUT_SEL_CFG_REG`
+- scan GPIO matrix output index `0..255` onto `GPIO48`, one index per second
+- toggle `PARL_IO.rx_clk_cfg.rx_clk_o_inv` once per second
+
+Observed runtime facts from `COM23`:
+
+- `PARLIO RX + GDMA` remains active
+- `reg_parlio_rx_clk_en = 1`
+- `hp_pad_parlio_rx_clk_en = 1`
+- `rx_start = 1`
+- `rx_smp_mode_sel = 2`
+- `rx_sw_en = 1`
+- divider fields match `PLL_F160M -> 1 MHz`
+- `GPIO_FUNC48_OUT_SEL_CFG_REG` tracks the scanned matrix index correctly
+- `PARL_IO_RX_CLK_CFG_REG` toggles between `0x00000000` and `0x80000000` as `rx_clk_o_inv` is flipped
+
+Despite that:
+
+- `GPIO48` still stays low when mapped to:
+  - the nominal `PARLIO_RX_CLK_PAD_OUT_IDX = 186`
+  - other scanned matrix output indexes during the scan window tested so far
+
+Current conclusion from documentation + runtime evidence:
+
+- this is not a missing clock-gate issue
+- this is not a missing `rx_start` / `rx_sw_en` / `software delimiter` issue
+- this is not a generic `GPIO48` path issue, because plain GPIO waveform output was previously confirmed
+- the most likely fault domain is now the `PARLIO RX clock-out signal path` itself on ESP32-P4 / current IDF
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.
