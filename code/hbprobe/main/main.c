@@ -1,199 +1,299 @@
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/spi_master.h"
-#include "esp_cpu.h"
+#include "driver/parlio_rx.h"
+#include "esp_attr.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
+#include "esp_intr_alloc.h"
+#include "esp_private/esp_cache_private.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "soc/spi_reg.h"
+#include "hal/cache_hal.h"
+#include "hal/cache_ll.h"
+#include "hal/gdma_hal.h"
+#include "hal/gdma_hal_axi.h"
+#include "hal/gdma_ll.h"
+#include "hal/gpio_ll.h"
+#include "hal/parlio_ll.h"
+#include "soc/gpio_reg.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/gpio_struct.h"
+#include "soc/hp_sys_clkrst_struct.h"
+#include "soc/interrupts.h"
+#include "soc/io_mux_reg.h"
+#include "soc/lp_clkrst_struct.h"
+#include "soc/parl_io_reg.h"
+#include "soc/parl_io_struct.h"
+#include "soc/soc.h"
 
-#define QSPI_HOST               SPI2_HOST
-#define QSPI_CLOCK_HZ           (80 * 1000 * 1000)
-#define QSPI_HW_MAX_BYTES       ((SPI_MS_DATA_BITLEN / 8U) & ~0x3U)
-#define QSPI_BUFFER_256K        (256U * 1024U)
-#define QSPI_BUFFER_128K        (128U * 1024U)
-#define QSPI_BUFFER_64K         (64U * 1024U)
+#define PARLIO_SAMPLE_WIDTH            16U
+#define PARLIO_CLK_FREQ_HZ             40000000U
+#define PARLIO_CLK_SRC                 PARLIO_CLK_SRC_PLL_F160M
+#define PARLIO_DMA_BURST_SIZE          64U
+#define PARLIO_RX_QUEUE_DEPTH          1U
+#define PARLIO_TARGET_BUFFER_SIZE      (256U * 1024U)
+#define PARLIO_MIN_BUFFER_SIZE         (32U * 1024U)
+#define PARLIO_STATUS_PERIOD_MS        1000U
+#define PARLIO_SOFT_EOF_BYTES_MAX      0xFFFFU
+#define CLK_OUT_BIT                    (CLK_OUT_GPIO - 32)
 
-#define QSPI_CS_GPIO            GPIO_NUM_28
-#define QSPI_CLK_GPIO           GPIO_NUM_32
-#define QSPI_IO0_GPIO           GPIO_NUM_30
-#define QSPI_IO1_GPIO           GPIO_NUM_31
-#define QSPI_IO2_GPIO           GPIO_NUM_29
-#define QSPI_IO3_GPIO           GPIO_NUM_33
-#define MARKER_GPIO             GPIO_NUM_48
+/* Reserved for later DAPLink functions in this minimal PARLIO test firmware. */
+#define RESERVED_CDC_GPIO3             GPIO_NUM_3
+#define RESERVED_CDC_GPIO4             GPIO_NUM_4
+#define RESERVED_SWO_GPIO              GPIO_NUM_5
+#define RESERVED_T_NRST_GPIO           GPIO_NUM_6
+#define RESERVED_SWCLK_GPIO            GPIO_NUM_7
+#define RESERVED_SWDIO_GPIO            GPIO_NUM_8
 
-static spi_device_handle_t s_spi_dev;
-static uint8_t *s_rx_buffer;
-static size_t s_rx_buffer_size;
+#define LA0_GPIO                       GPIO_NUM_20
+#define LA1_GPIO                       GPIO_NUM_21
+#define LA2_GPIO                       GPIO_NUM_22
+#define LA3_GPIO                       GPIO_NUM_23
+#define LA4_GPIO                       GPIO_NUM_24
+#define LA5_GPIO                       GPIO_NUM_25
+#define LA6_GPIO                       GPIO_NUM_26
+#define LA7_GPIO                       GPIO_NUM_27
+#define LA8_GPIO                       GPIO_NUM_32
+#define LA9_GPIO                       GPIO_NUM_33
+#define LA10_GPIO                      GPIO_NUM_36
+#define LA11_GPIO                      GPIO_NUM_37
+#define LA12_GPIO                      GPIO_NUM_38
+#define LA13_GPIO                      GPIO_NUM_45
+#define LA14_GPIO                      GPIO_NUM_46
+#define LA15_GPIO                      GPIO_NUM_47
+#define CLK_OUT_GPIO                   GPIO_NUM_48
 
-static void marker_init(void)
+static const gpio_num_t s_data_gpios[PARLIO_SAMPLE_WIDTH] = {
+    LA0_GPIO,  LA1_GPIO,  LA2_GPIO,  LA3_GPIO,
+    LA4_GPIO,  LA5_GPIO,  LA6_GPIO,  LA7_GPIO,
+    LA8_GPIO,  LA9_GPIO,  LA10_GPIO, LA11_GPIO,
+    LA12_GPIO, LA13_GPIO, LA14_GPIO, LA15_GPIO,
+};
+
+typedef struct {
+    volatile uint32_t rx_fifo_overflow_count;
+} parlio_counters_t;
+
+static parlio_rx_unit_handle_t s_rx_unit;
+static parlio_rx_delimiter_handle_t s_delimiter;
+static void *s_dma_buffer;
+static size_t s_dma_buffer_size;
+static size_t s_dma_buffer_alignment;
+static bool s_dma_buffer_is_internal = true;
+static intr_handle_t s_parlio_rx_intr_handle;
+static parlio_counters_t s_counters;
+static parlio_receive_config_t s_recv_cfg;
+
+static size_t align_down_size(size_t value, size_t alignment);
+
+static void print_config_summary(size_t soft_eof_bytes)
 {
-    ESP_ERROR_CHECK(gpio_reset_pin(MARKER_GPIO));
-    ESP_ERROR_CHECK(gpio_set_direction(MARKER_GPIO, GPIO_MODE_OUTPUT));
-    ESP_ERROR_CHECK(gpio_set_level(MARKER_GPIO, 0));
+    printf("PARLIO config summary: width=%u clk_src=PLL_F160M exp_clk=%u"
+           " sample_mode=internal_software_enable clk_out=%d dma_burst=%u eof_bytes=%u trans_bytes=%u\n",
+           PARLIO_SAMPLE_WIDTH,
+           (unsigned)PARLIO_CLK_FREQ_HZ,
+           CLK_OUT_GPIO,
+           PARLIO_DMA_BURST_SIZE,
+           (unsigned)soft_eof_bytes,
+           (unsigned)s_dma_buffer_size);
 }
 
-static void qspi_data_pull_init(void)
+static void IRAM_ATTR parlio_rx_overflow_isr(void *arg)
 {
-    const gpio_num_t data_pins[] = {
-        QSPI_IO0_GPIO,
-        QSPI_IO1_GPIO,
-        QSPI_IO2_GPIO,
-        QSPI_IO3_GPIO,
-    };
-
-    for (size_t i = 0; i < sizeof(data_pins) / sizeof(data_pins[0]); i++) {
-        ESP_ERROR_CHECK(gpio_reset_pin(data_pins[i]));
-        ESP_ERROR_CHECK(gpio_set_pull_mode(data_pins[i], GPIO_PULLDOWN_ONLY));
+    (void)arg;
+    uint32_t status = parlio_ll_rx_get_interrupt_status(&PARL_IO);
+    if (status & PARLIO_LL_EVENT_RX_FIFO_FULL) {
+        s_counters.rx_fifo_overflow_count++;
+        parlio_ll_clear_interrupt_status(&PARL_IO, PARLIO_LL_EVENT_RX_FIFO_FULL);
     }
 }
 
-static void allocate_rx_buffer(void)
+static size_t get_dma_alignment(void)
 {
-    const size_t candidates[] = {
-        QSPI_BUFFER_256K,
-        QSPI_BUFFER_128K,
-        QSPI_BUFFER_64K,
-    };
+    size_t alignment = cache_hal_get_cache_line_size(CACHE_LL_LEVEL_INT_MEM, CACHE_TYPE_DATA);
+    if (alignment < 4) {
+        alignment = 4;
+    }
+    return alignment;
+}
 
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        size_t alloc_size = candidates[i];
-        if (alloc_size > QSPI_HW_MAX_BYTES) {
-            alloc_size = QSPI_HW_MAX_BYTES;
-        }
-        uint8_t *buf = heap_caps_malloc(alloc_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+static size_t align_down_size(size_t value, size_t alignment)
+{
+    return value & ~(alignment - 1U);
+}
+
+static esp_err_t allocate_dma_buffer(void)
+{
+    const uint32_t preferred_caps = MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const uint32_t generic_dma_caps = MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    const size_t alignment = get_dma_alignment();
+    size_t preferred_size = PARLIO_TARGET_BUFFER_SIZE;
+    void *buf = NULL;
+
+    s_dma_buffer_alignment = alignment;
+
+    buf = heap_caps_aligned_calloc(alignment, 1, preferred_size, preferred_caps);
+    if (buf) {
+        s_dma_buffer = buf;
+        s_dma_buffer_size = preferred_size;
+        s_dma_buffer_is_internal = true;
+        return ESP_OK;
+    }
+
+    size_t largest_internal = align_down_size(heap_caps_get_largest_free_block(preferred_caps), alignment);
+    if (largest_internal >= PARLIO_MIN_BUFFER_SIZE) {
+        buf = heap_caps_aligned_calloc(alignment, 1, largest_internal, preferred_caps);
         if (buf) {
-            s_rx_buffer = buf;
-            s_rx_buffer_size = alloc_size;
-            memset(s_rx_buffer, 0, s_rx_buffer_size);
-            return;
+            s_dma_buffer = buf;
+            s_dma_buffer_size = largest_internal;
+            s_dma_buffer_is_internal = true;
+            return ESP_OK;
         }
     }
 
-    printf("error: no DMA internal RX buffer available\n");
-    abort();
-}
-
-static void init_qspi_bus(void)
-{
-    spi_bus_config_t bus_cfg = {
-        .data0_io_num = QSPI_IO0_GPIO,
-        .data1_io_num = QSPI_IO1_GPIO,
-        .sclk_io_num = QSPI_CLK_GPIO,
-        .data2_io_num = QSPI_IO2_GPIO,
-        .data3_io_num = QSPI_IO3_GPIO,
-        .data4_io_num = -1,
-        .data5_io_num = -1,
-        .data6_io_num = -1,
-        .data7_io_num = -1,
-        .data_io_default_level = false,
-        .max_transfer_sz = (int)s_rx_buffer_size,
-        .flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_QUAD,
-        .isr_cpu_id = ESP_INTR_CPU_AFFINITY_AUTO,
-        .intr_flags = 0,
-    };
-
-    spi_device_interface_config_t dev_cfg = {
-        .command_bits = 0,
-        .address_bits = 0,
-        .dummy_bits = 0,
-        .mode = 0,
-        .clock_source = SPI_CLK_SRC_DEFAULT,
-        .clock_speed_hz = QSPI_CLOCK_HZ,
-        .input_delay_ns = 0,
-        .sample_point = SPI_SAMPLING_POINT_PHASE_0,
-        .spics_io_num = QSPI_CS_GPIO,
-        .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_NO_DUMMY,
-        .queue_size = 1,
-        .pre_cb = NULL,
-        .post_cb = NULL,
-    };
-
-    ESP_ERROR_CHECK(spi_bus_initialize(QSPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO));
-    ESP_ERROR_CHECK(spi_bus_add_device(QSPI_HOST, &dev_cfg, &s_spi_dev));
-}
-
-static void dump_pin_configuration(void)
-{
-    uint64_t mask = 0;
-
-    mask |= BIT64(QSPI_CS_GPIO);
-    mask |= BIT64(QSPI_CLK_GPIO);
-    mask |= BIT64(QSPI_IO0_GPIO);
-    mask |= BIT64(QSPI_IO1_GPIO);
-    mask |= BIT64(QSPI_IO2_GPIO);
-    mask |= BIT64(QSPI_IO3_GPIO);
-    mask |= BIT64(MARKER_GPIO);
-
-    ESP_ERROR_CHECK(gpio_dump_io_configuration(stdout, mask));
-}
-
-static void run_qspi_rx_once(void)
-{
-    spi_transaction_t trans = {
-        .flags = SPI_TRANS_MODE_QIO,
-        .cmd = 0,
-        .addr = 0,
-        .length = 0,
-        .rxlength = s_rx_buffer_size * 8U,
-        .override_freq_hz = 0,
-        .user = NULL,
-        .tx_buffer = NULL,
-        .rx_buffer = s_rx_buffer,
-    };
-
-    int actual_freq_khz = 0;
-    uint32_t start_ccount = 0;
-    uint32_t end_ccount = 0;
-    uint32_t duration_us = 0;
-    esp_err_t ret;
-
-    printf("start qspi rx\n");
-    memset(s_rx_buffer, 0, s_rx_buffer_size);
-    gpio_set_level(MARKER_GPIO, 1);
-    start_ccount = esp_cpu_get_cycle_count();
-    ret = spi_device_polling_transmit(s_spi_dev, &trans);
-    end_ccount = esp_cpu_get_cycle_count();
-    gpio_set_level(MARKER_GPIO, 0);
-    duration_us = (end_ccount - start_ccount) / esp_rom_get_cpu_ticks_per_us();
-
-    if (spi_device_get_actual_freq(s_spi_dev, &actual_freq_khz) != ESP_OK) {
-        actual_freq_khz = 0;
+    size_t largest_dma = align_down_size(heap_caps_get_largest_free_block(generic_dma_caps), alignment);
+    if (largest_dma >= PARLIO_MIN_BUFFER_SIZE) {
+        buf = heap_caps_aligned_calloc(alignment, 1, largest_dma, generic_dma_caps);
+        if (buf) {
+            s_dma_buffer = buf;
+            s_dma_buffer_size = largest_dma;
+            s_dma_buffer_is_internal = false;
+            return ESP_OK;
+        }
     }
 
-    printf("result=%s duration_us=%" PRIu32 " bytes=%u actual_clock_khz=%d\n",
-           esp_err_to_name(ret),
-           duration_us,
-           (unsigned)s_rx_buffer_size,
-           actual_freq_khz);
+    return ESP_ERR_NO_MEM;
+}
+
+static void install_parlio_overflow_interrupt(void)
+{
+    parlio_ll_clear_interrupt_status(&PARL_IO, UINT32_MAX);
+    parlio_ll_enable_interrupt(&PARL_IO, PARLIO_LL_EVENT_RX_FIFO_FULL, true);
+    ESP_ERROR_CHECK(esp_intr_alloc_intrstatus(ETS_HP_PARLIO_RX_INTR_SOURCE,
+                                              ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_SHARED | ESP_INTR_FLAG_LOWMED,
+                                              (uint32_t)parlio_ll_get_interrupt_status_reg(&PARL_IO),
+                                              PARLIO_LL_EVENT_RX_FIFO_FULL,
+                                              parlio_rx_overflow_isr,
+                                              NULL,
+                                              &s_parlio_rx_intr_handle));
+}
+
+static void print_buffer_summary(void)
+{
+    printf("buffer address/size: %p / %u bytes (%s, align=%u)\n",
+           s_dma_buffer,
+           (unsigned)s_dma_buffer_size,
+           s_dma_buffer_is_internal ? "internal_dma" : "generic_dma",
+           (unsigned)s_dma_buffer_alignment);
+}
+
+static void force_gpio48_matrix_output(int out_sig_idx)
+{
+    /* Force GPIO48 onto the GPIO matrix output path before selecting PARLIO RX clock. */
+    gpio_reset_pin(CLK_OUT_GPIO);
+    gpio_set_pull_mode(CLK_OUT_GPIO, GPIO_FLOATING);
+    gpio_set_drive_capability(CLK_OUT_GPIO, GPIO_DRIVE_CAP_3);
+
+    esp_rom_gpio_connect_out_signal(CLK_OUT_GPIO, out_sig_idx, false, false);
+
+    GPIO.func_out_sel_cfg[CLK_OUT_GPIO].oen_sel = 1;
+    GPIO.enable1_w1ts.val = BIT(CLK_OUT_BIT);
+
+    printf("GPIO48 force out: idx=%d out_sel=%u oen_sel=%u oe=%u\n",
+           out_sig_idx,
+           (unsigned)GPIO.func_out_sel_cfg[CLK_OUT_GPIO].out_sel,
+           (unsigned)GPIO.func_out_sel_cfg[CLK_OUT_GPIO].oen_sel,
+           (unsigned)((GPIO.enable1.val >> CLK_OUT_BIT) & 1U));
+}
+
+static void parlio_test_init(void)
+{
+    esp_err_t ret = allocate_dma_buffer();
+    if (ret != ESP_OK) {
+        printf("error: dma buffer alloc failed (%s)\n", esp_err_to_name(ret));
+        abort();
+    }
+
+    size_t soft_eof_bytes = PARLIO_SOFT_EOF_BYTES_MAX;
+
+    parlio_rx_unit_config_t rx_cfg = {
+        .trans_queue_depth = PARLIO_RX_QUEUE_DEPTH,
+        .max_recv_size = s_dma_buffer_size,
+        .dma_burst_size = PARLIO_DMA_BURST_SIZE,
+        .data_width = PARLIO_SAMPLE_WIDTH,
+        .clk_src = PARLIO_CLK_SRC,
+        .ext_clk_freq_hz = 0,
+        .exp_clk_freq_hz = PARLIO_CLK_FREQ_HZ,
+        .clk_in_gpio_num = GPIO_NUM_NC,
+        .clk_out_gpio_num = CLK_OUT_GPIO,
+        .valid_gpio_num = GPIO_NUM_NC,
+        .flags = {
+            /* TRM/LL: rx_genrl_cfg.rx_gating_en = 0 keeps clock ungated when using internal CLK_OUT. */
+            .clk_gate_en = 0,
+        },
+    };
+    memcpy(rx_cfg.data_gpio_nums, s_data_gpios, sizeof(s_data_gpios));
+
+    /* TRM/LL mapping:
+     * - HP_SYS_CLKRST.peri_clk_ctrl117/118: selected by parlio_new_rx_unit() via parlio_ll_rx_set_clock_source()
+     *   and parlio_ll_rx_set_clock_div() for PLL_F160M / 40 MHz.
+     * - PARL_IO.rx_data_cfg.rx_bus_wid_sel: configured by the driver from data_width = 16.
+     * - PARL_IO.rx_mode_cfg.rx_smp_mode_sel = 2 and rx_sw_en: driven by soft delimiter start/stop.
+     * - GPIO48 CLK_OUT: routed by the driver using soc_parlio_signals[].rx_units[].clk_out_sig.
+     */
+    ESP_ERROR_CHECK(parlio_new_rx_unit(&rx_cfg, &s_rx_unit));
+    ESP_ERROR_CHECK(gpio_output_enable(CLK_OUT_GPIO));
+
+    parlio_rx_soft_delimiter_config_t deli_cfg = {
+        .sample_edge = PARLIO_SAMPLE_EDGE_POS,
+        .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
+        .eof_data_len = soft_eof_bytes,
+        .timeout_ticks = 0,
+    };
+    ESP_ERROR_CHECK(parlio_new_rx_soft_delimiter(&deli_cfg, &s_delimiter));
+
+    install_parlio_overflow_interrupt();
+
+    ESP_ERROR_CHECK(parlio_rx_unit_enable(s_rx_unit, true));
+    ESP_ERROR_CHECK(gpio_output_enable(CLK_OUT_GPIO));
+    ESP_ERROR_CHECK(parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_delimiter, true));
+
+    s_recv_cfg = (parlio_receive_config_t) {
+        .delimiter = s_delimiter,
+        .flags = {
+            .partial_rx_en = 1,
+            .indirect_mount = 0,
+        },
+    };
+    ESP_ERROR_CHECK(parlio_rx_unit_receive(s_rx_unit, s_dma_buffer, s_dma_buffer_size, &s_recv_cfg));
+    force_gpio48_matrix_output(PARLIO_RX_CLK_PAD_OUT_IDX);
+
+    print_config_summary(soft_eof_bytes);
+    print_buffer_summary();
 }
 
 void app_main(void)
 {
+    /* Keep reserved pin macros visible to the compiler in this minimal build. */
+    (void)RESERVED_CDC_GPIO3;
+    (void)RESERVED_CDC_GPIO4;
+    (void)RESERVED_SWO_GPIO;
+    (void)RESERVED_T_NRST_GPIO;
+    (void)RESERVED_SWCLK_GPIO;
+    (void)RESERVED_SWDIO_GPIO;
+
     printf("boot ok\n");
-
-    marker_init();
-    qspi_data_pull_init();
-    allocate_rx_buffer();
-    init_qspi_bus();
-    dump_pin_configuration();
-
-    printf("qspi summary: host=%d req_clock_hz=%u buffer_bytes=%u route=%s\n",
-           QSPI_HOST,
-           (unsigned)QSPI_CLOCK_HZ,
-           (unsigned)s_rx_buffer_size,
-           "GPIO matrix");
+    parlio_test_init();
 
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        run_qspi_rx_once();
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        vTaskDelay(portMAX_DELAY);
     }
 }
