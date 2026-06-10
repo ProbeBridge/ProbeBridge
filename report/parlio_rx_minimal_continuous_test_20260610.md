@@ -292,6 +292,34 @@ Firmware change for this diagnosis:
 
 The current flashed image keeps the same fixed `GPIO48 <- PARLIO_RX_CLK_PAD_OUT_IDX` routing and targets continuous `40 MHz` clock by maintaining the RX transaction queue in ISR context.
 
+## 832 ms periodic gap interpretation
+
+A later external observation refined the timing:
+
+- `40 MHz` clock is present continuously most of the time
+- a wider gap of about `27 us` appears once every about `832 ms`
+
+This period does **not** match a single RX transaction boundary:
+
+- sample bandwidth at `16 bit x 40 MHz` is `80 MB/s`
+- one `65472-byte` RX transaction lasts about `0.818 ms`
+
+So a literal `832 ms` cadence points to a higher-level rollover cadence, not a single-transaction refill stall.
+
+The most plausible interpretation is:
+
+- the previous one-transaction / one-refill scheme allowed a visible periodic queue-drain event
+- the visible `~832 ms` cadence is consistent with a repeated boundary after many transaction cycles, not after one cycle
+
+Firmware was then updated again to a pre-queued ring:
+
+- `PARLIO_RX_QUEUE_DEPTH = 4`
+- buffer split into `4` transaction slices when the full `256 KB` DMA buffer is available
+- all slices are queued before capture starts
+- `on_receive_done()` requeues the finished slice back to the tail with `parlio_rx_unit_receive_from_isr()`
+
+This is the correct structure for minimizing transaction-boundary gaps, because the hardware should always have a next RX transaction ready before the current one ends.
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.
