@@ -250,6 +250,17 @@ Updated conclusion:
 - the previous "no waveform" result was a measurement setup / trigger-window issue, not a dead `PARLIO RX clk_out` path
 - the forced `GPIO matrix OE + out_sel` sequence is sufficient to expose the clock on the board
 
+## Settled 1 MHz firmware state
+
+After confirming that the waveform appears during the initial `idx=186` force step, the firmware was reduced again:
+
+- keep `PARLIO RX + GDMA` running at `1 MHz`
+- keep one-time `force_gpio48_matrix_output(PARLIO_RX_CLK_PAD_OUT_IDX)` during init
+- remove the `0..255` GPIO matrix scan from the steady-state loop
+- keep once-per-second status and register prints only
+
+This makes the image suitable for stable external observation of the fixed `PARLIO RX CLK_OUT` path without the per-second matrix reroute side effect.
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.
