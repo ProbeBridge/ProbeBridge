@@ -5,8 +5,8 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
 CONFIG_FREERTOS_HZ=1000
 
-# Keep the console on the default UART/JTAG path; the HS USB port is reserved
-# for raw vendor bulk traffic.
+# Keep runtime logs off the LA pins. Flashing still uses the board UART path,
+# while firmware status prints move to USB Serial JTAG.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
 # Enable one TinyUSB vendor interface with large FIFOs. HS bulk endpoint MPS is

@@ -1,13 +1,6 @@
 idf_component_register(
     SRCS
         "main.c"
-        "usb_descriptors.c"
-        "hbprobe_dap.c"
-        "hbprobe_swo.c"
-        "cmsis_dap/DAP.c"
-        "cmsis_dap/DAP_queue.c"
-        "cmsis_dap/SW_DP.c"
-        "cmsis_dap/DAP_vendor_stub.c"
-    INCLUDE_DIRS "." "cmsis_dap"
-    REQUIRES esp_driver_gpio esp_driver_rmt esp_driver_spi esp_driver_uart esp_hw_support esp_mm esp_timer
+    INCLUDE_DIRS "."
+    REQUIRES esp_driver_gpio esp_driver_parlio esp_driver_uart esp_driver_dma esp_hw_support esp_mm esp_hal_parlio esp_hal_dma
 )

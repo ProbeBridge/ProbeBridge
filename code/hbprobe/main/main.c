@@ -1,757 +1,354 @@
 #include <inttypes.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
-#include "driver/gpio.h"
-#include "driver/uart.h"
+#include "driver/parlio_rx.h"
 #include "esp_attr.h"
-#include "esp_cache.h"
-#include "esp_check.h"
-#include "esp_log.h"
-#include "esp_ldo_regulator.h"
-#include "esp_rom_sys.h"
-#include "esp_timer.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_intr_alloc.h"
+#include "esp_private/esp_cache_private.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "hal/gpio_ll.h"
-#include "DAP_queue.h"
-#include "hbprobe_dap.h"
-#include "hbprobe_usb.h"
-#include "soc/gpio_struct.h"
-#include "tinyusb.h"
-#include "tinyusb_default_config.h"
-#include "tusb.h"
-#include "device/usbd_pvt.h"
+#include "hal/cache_hal.h"
+#include "hal/cache_ll.h"
+#include "hal/gdma_hal.h"
+#include "hal/gdma_hal_axi.h"
+#include "hal/gdma_ll.h"
+#include "hal/parlio_ll.h"
+#include "soc/interrupts.h"
+#include "soc/parl_io_struct.h"
 
-static const char *TAG = "hbprobe";
+#define PARLIO_SAMPLE_WIDTH            16U
+#define PARLIO_CLK_FREQ_HZ             40000000U
+#define PARLIO_CLK_SRC                 PARLIO_CLK_SRC_PLL_F160M
+#define PARLIO_DMA_BURST_SIZE          64U
+#define PARLIO_RX_QUEUE_DEPTH          1U
+#define PARLIO_TARGET_BUFFER_SIZE      (256U * 1024U)
+#define PARLIO_MIN_BUFFER_SIZE         (32U * 1024U)
+#define PARLIO_STATUS_PERIOD_MS        1000U
+#define PARLIO_SOFT_EOF_BYTES_MAX      0xFFFFU
 
-#define DAP_ITF 2
-#define BRIDGE_ITF 3
-#define LA_ITF 4
-#define DAP_OPEN_BIT BIT0
-#define BRIDGE_OPEN_BIT BIT1
-#define LA_OPEN_BIT BIT2
-#define ANY_VENDOR_OPEN_BITS (DAP_OPEN_BIT | BRIDGE_OPEN_BIT | LA_OPEN_BIT)
-#define USB_ITF 0
-#define TX_CHUNK 65024
-#define RX_CHUNK 32768
-#define TRACE_GPIO_SUBMIT GPIO_NUM_5
-#define TRACE_GPIO_DONE GPIO_NUM_6
-#define TRACE_GPIO_ERROR GPIO_NUM_7
-#define TARGET_UART UART_NUM_1
-#define TARGET_UART_RX_GPIO GPIO_NUM_26
-#define TARGET_UART_TX_GPIO GPIO_NUM_33
-#define TARGET_UART_DEFAULT_BAUD 5000000
-#define CDC_CHUNK 4096
-#define HBPROBE_PIN_TOGGLE_TEST 0
-#define PIN_TOGGLE_SWDIO GPIO_NUM_47
-#define PIN_TOGGLE_SWCLK GPIO_NUM_48
-#define PIN_TOGGLE_SWO GPIO_NUM_53
-#define PIN_TOGGLE_MIRROR_SWDIO GPIO_NUM_5
-#define PIN_TOGGLE_MIRROR_SWCLK GPIO_NUM_6
-#define PIN_TOGGLE_MIRROR_SWO GPIO_NUM_7
+/* Reserved for later DAPLink functions in this minimal PARLIO test firmware. */
+#define RESERVED_CDC_GPIO3             GPIO_NUM_3
+#define RESERVED_CDC_GPIO4             GPIO_NUM_4
+#define RESERVED_SWO_GPIO              GPIO_NUM_5
+#define RESERVED_T_NRST_GPIO           GPIO_NUM_6
+#define RESERVED_SWCLK_GPIO            GPIO_NUM_7
+#define RESERVED_SWDIO_GPIO            GPIO_NUM_8
 
-const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
-const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
-const char **hbprobe_usb_string_descriptor(void);
-int hbprobe_usb_string_descriptor_count(void);
-const uint8_t *hbprobe_usb_fs_config_descriptor(void);
-const uint8_t *hbprobe_usb_hs_config_descriptor(void);
-const uint8_t *hbprobe_usb_ms_os_20_descriptor(void);
-uint16_t hbprobe_usb_ms_os_20_descriptor_len(void);
+#define LA0_GPIO                       GPIO_NUM_20
+#define LA1_GPIO                       GPIO_NUM_21
+#define LA2_GPIO                       GPIO_NUM_22
+#define LA3_GPIO                       GPIO_NUM_23
+#define LA4_GPIO                       GPIO_NUM_24
+#define LA5_GPIO                       GPIO_NUM_25
+#define LA6_GPIO                       GPIO_NUM_26
+#define LA7_GPIO                       GPIO_NUM_27
+#define LA8_GPIO                       GPIO_NUM_32
+#define LA9_GPIO                       GPIO_NUM_33
+#define LA10_GPIO                      GPIO_NUM_36
+#define LA11_GPIO                      GPIO_NUM_37
+#define LA12_GPIO                      GPIO_NUM_38
+#define LA13_GPIO                      GPIO_NUM_45
+#define LA14_GPIO                      GPIO_NUM_46
+#define LA15_GPIO                      GPIO_NUM_47
+#define CLK_OUT_GPIO                   GPIO_NUM_48
 
-static volatile hbprobe_mode_t s_mode = HBPROBE_MODE_IDLE;
-static volatile hbprobe_cdc_mode_t s_cdc_mode = HBPROBE_CDC_MODE_UART;
-static volatile uint32_t s_vendor_open_mask = 0;
-static hbprobe_stats_t s_stats;
-static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
-static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
-static volatile bool s_dap_response_idle = true;
-static esp_ldo_channel_handle_t s_ldo_vo4;
+static const gpio_num_t s_data_gpios[PARLIO_SAMPLE_WIDTH] = {
+    LA0_GPIO,  LA1_GPIO,  LA2_GPIO,  LA3_GPIO,
+    LA4_GPIO,  LA5_GPIO,  LA6_GPIO,  LA7_GPIO,
+    LA8_GPIO,  LA9_GPIO,  LA10_GPIO, LA11_GPIO,
+    LA12_GPIO, LA13_GPIO, LA14_GPIO, LA15_GPIO,
+};
 
-static void board_power_init(void)
+typedef struct {
+    volatile uint32_t partial_count;
+    volatile uint32_t partial_bytes;
+    volatile uint32_t eof_count;
+    volatile uint32_t timeout_count;
+    volatile uint32_t rx_fifo_overflow_count;
+    volatile uint32_t gdma_error_count;
+    volatile uint32_t gdma_desc_empty_count;
+} parlio_counters_t;
+
+static parlio_rx_unit_handle_t s_rx_unit;
+static parlio_rx_delimiter_handle_t s_delimiter;
+static void *s_dma_buffer;
+static size_t s_dma_buffer_size;
+static size_t s_dma_buffer_alignment;
+static bool s_dma_buffer_is_internal = true;
+static intr_handle_t s_parlio_rx_intr_handle;
+static gdma_hal_context_t s_axi_gdma_hal;
+static parlio_counters_t s_counters;
+
+static bool IRAM_ATTR parlio_partial_receive_cb(parlio_rx_unit_handle_t rx_unit,
+                                                const parlio_rx_event_data_t *edata,
+                                                void *user_data)
 {
-    const esp_ldo_channel_config_t ldo4_config = {
-        .chan_id = 4,
-        .voltage_mv = 3300,
-        .flags.adjustable = true,
-    };
-
-    ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo4_config, &s_ldo_vo4));
-    ESP_LOGI(TAG, "ESP_LDO_VO4 configured to 3.3 V for VDDPST_5/SWD pins");
+    (void)rx_unit;
+    (void)user_data;
+    s_counters.partial_count++;
+    s_counters.partial_bytes += (uint32_t)edata->recv_bytes;
+    return false;
 }
 
-static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
+static bool IRAM_ATTR parlio_receive_done_cb(parlio_rx_unit_handle_t rx_unit,
+                                             const parlio_rx_event_data_t *edata,
+                                             void *user_data)
 {
-    gpio_set_level(gpio_num, 1);
-    gpio_set_level(gpio_num, 0);
+    (void)rx_unit;
+    (void)edata;
+    (void)user_data;
+    s_counters.eof_count++;
+    return false;
 }
 
-#if HBPROBE_PIN_TOGGLE_TEST
-static void IRAM_ATTR pin_toggle_test_loop(void)
+static bool IRAM_ATTR parlio_timeout_cb(parlio_rx_unit_handle_t rx_unit,
+                                        const parlio_rx_event_data_t *edata,
+                                        void *user_data)
 {
-    const gpio_config_t pin_config = {
-        .pin_bit_mask = BIT64(PIN_TOGGLE_SWDIO) | BIT64(PIN_TOGGLE_SWCLK) | BIT64(PIN_TOGGLE_SWO) |
-                        BIT64(PIN_TOGGLE_MIRROR_SWDIO) | BIT64(PIN_TOGGLE_MIRROR_SWCLK) |
-                        BIT64(PIN_TOGGLE_MIRROR_SWO),
-        .mode = GPIO_MODE_INPUT_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&pin_config));
-    gpio_set_drive_capability(PIN_TOGGLE_SWDIO, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_TOGGLE_SWCLK, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_TOGGLE_SWO, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWDIO, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWCLK, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWO, GPIO_DRIVE_CAP_3);
-
-    while (true) {
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWDIO, 1);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWCLK, 0);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWO, 1);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWDIO, 1);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWCLK, 0);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWO, 1);
-        esp_rom_delay_us(5);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWDIO, 0);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWCLK, 1);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWO, 0);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWDIO, 0);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWCLK, 1);
-        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWO, 0);
-        esp_rom_delay_us(5);
-    }
-}
-#endif
-
-static void fill_tx_pattern(void)
-{
-    for (size_t i = 0; i < sizeof(s_tx_buf); ++i) {
-        s_tx_buf[i] = (uint8_t)(i ^ (i >> 8) ^ 0xA5);
-    }
+    (void)rx_unit;
+    (void)edata;
+    (void)user_data;
+    s_counters.timeout_count++;
+    return false;
 }
 
-static void reset_stats(void)
-{
-    memset(&s_stats, 0, sizeof(s_stats));
-    s_stats.magic = HBPROBE_STATS_MAGIC;
-    s_stats.version = 1;
-    s_stats.mode = s_mode;
-}
-
-static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
-{
-    if (s_mode != HBPROBE_MODE_SOURCE || s_vendor_open_mask == 0) {
-        return false;
-    }
-
-    if (!usbd_edpt_claim(0, ep_addr)) {
-        trace_pulse(TRACE_GPIO_ERROR);
-        return false;
-    }
-
-    trace_pulse(TRACE_GPIO_SUBMIT);
-    if (!usbd_edpt_xfer(0, ep_addr, s_tx_buf, sizeof(s_tx_buf))) {
-        usbd_edpt_release(0, ep_addr);
-        trace_pulse(TRACE_GPIO_ERROR);
-        return false;
-    }
-
-    s_stats.tx_bytes += sizeof(s_tx_buf);
-    s_stats.tx_packets++;
-    return true;
-}
-
-static void IRAM_ATTR source_submit_all(void)
-{
-    if (s_vendor_open_mask & DAP_OPEN_BIT) {
-        source_submit_ep(HBPROBE_BULK_EP_IN);
-    }
-    if (s_vendor_open_mask & BRIDGE_OPEN_BIT) {
-        source_submit_ep(HBPROBE_BRIDGE_EP_IN);
-        source_submit_ep(HBPROBE_BRIDGE_EP_IN1);
-    }
-    if (s_vendor_open_mask & LA_OPEN_BIT) {
-        source_submit_ep(HBPROBE_LA_EP_IN0);
-        source_submit_ep(HBPROBE_LA_EP_IN1);
-    }
-}
-
-static uint8_t *IRAM_ATTR sink_buf_for_ep(uint8_t ep_addr)
-{
-    if (ep_addr == HBPROBE_BRIDGE_EP_OUT) {
-        return s_rx_bridge_buf;
-    }
-    if (ep_addr == HBPROBE_BRIDGE_EP_OUT1) {
-        return s_rx_bridge1_buf;
-    }
-    if (ep_addr == HBPROBE_LA_EP_OUT) {
-        return s_rx_la_buf;
-    }
-    return s_rx_dap_buf;
-}
-
-static bool IRAM_ATTR sink_submit_out_ep(uint8_t ep_addr)
-{
-    if (s_vendor_open_mask == 0) {
-        return false;
-    }
-    if (!usbd_edpt_claim(0, ep_addr)) {
-        return false;
-    }
-    if (!usbd_edpt_xfer(0, ep_addr, sink_buf_for_ep(ep_addr), RX_CHUNK)) {
-        usbd_edpt_release(0, ep_addr);
-        return false;
-    }
-    return true;
-}
-
-static void target_uart_init(void)
-{
-    const uart_config_t uart_config = {
-        .baud_rate = TARGET_UART_DEFAULT_BAUD,
-        .data_bits = UART_DATA_8_BITS,
-        .parity = UART_PARITY_DISABLE,
-        .stop_bits = UART_STOP_BITS_1,
-        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
-        .source_clk = UART_SCLK_DEFAULT,
-    };
-
-    ESP_ERROR_CHECK(uart_driver_install(TARGET_UART, 64 * 1024, 16 * 1024, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(TARGET_UART, &uart_config));
-    ESP_ERROR_CHECK(uart_set_pin(TARGET_UART, TARGET_UART_TX_GPIO, TARGET_UART_RX_GPIO,
-                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-}
-
-static void IRAM_ATTR sink_submit_all_out(void)
-{
-    if (s_vendor_open_mask & DAP_OPEN_BIT) {
-        sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-    }
-    if (s_vendor_open_mask & BRIDGE_OPEN_BIT) {
-        sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT);
-        sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT1);
-    }
-    if (s_vendor_open_mask & LA_OPEN_BIT) {
-        sink_submit_out_ep(HBPROBE_LA_EP_OUT);
-    }
-}
-
-static bool dap_send_next_response(void)
-{
-    uint8_t *send_buf = NULL;
-    size_t send_len = 0;
-
-    if (!DAP_queue_get_send_buf(&s_dap_cmd_queue, &send_buf, &send_len)) {
-        s_dap_response_idle = true;
-        return false;
-    }
-
-    if (send_len == 0 || !usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
-        s_dap_response_idle = true;
-        return false;
-    }
-
-    esp_err_t tx_sync = esp_cache_msync(send_buf, send_len,
-                                        ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-    if (tx_sync != ESP_OK) {
-        trace_pulse(TRACE_GPIO_ERROR);
-    }
-
-    s_dap_response_idle = false;
-    if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, send_buf, send_len)) {
-        usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
-        s_dap_response_idle = true;
-        return false;
-    }
-
-    return true;
-}
-
-static void device_event_handler(tinyusb_event_t *event, void *arg)
+static void IRAM_ATTR parlio_rx_overflow_isr(void *arg)
 {
     (void)arg;
-    switch (event->id) {
-    case TINYUSB_EVENT_ATTACHED:
-        ESP_LOGI(TAG, "USB attached on rhport %u", event->rhport);
-        break;
-    case TINYUSB_EVENT_DETACHED:
-        ESP_LOGI(TAG, "USB detached on rhport %u", event->rhport);
-        break;
-    default:
-        break;
+    uint32_t status = parlio_ll_rx_get_interrupt_status(&PARL_IO);
+    if (status & PARLIO_LL_EVENT_RX_FIFO_FULL) {
+        s_counters.rx_fifo_overflow_count++;
+        parlio_ll_clear_interrupt_status(&PARL_IO, PARLIO_LL_EVENT_RX_FIFO_FULL);
     }
 }
 
-static void set_mode(hbprobe_mode_t mode)
+static void gdma_monitor_init(void)
 {
-    if (mode > HBPROBE_MODE_ECHO) {
-        mode = HBPROBE_MODE_IDLE;
-    }
-    s_mode = mode;
-    s_stats.mode = mode;
-    if (mode == HBPROBE_MODE_SOURCE) {
-        source_submit_all();
-    } else if (mode == HBPROBE_MODE_SINK || mode == HBPROBE_MODE_ECHO) {
-        sink_submit_all_out();
-    }
+    gdma_hal_config_t cfg = {
+        .group_id = GDMA_LL_AXI_GROUP_START_ID,
+    };
+    gdma_axi_hal_init(&s_axi_gdma_hal, &cfg);
 }
 
-bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
-                                tusb_control_request_t const *request)
+static void poll_gdma_errors(void)
 {
-    if (stage != CONTROL_STAGE_SETUP ||
-        request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) {
-        return true;
-    }
+    for (int chan = 0; chan < GDMA_LL_AXI_PAIRS_PER_GROUP; chan++) {
+        uint32_t status = gdma_hal_read_intr_status(&s_axi_gdma_hal, chan, GDMA_CHANNEL_DIRECTION_RX, true);
+        uint32_t clear_mask = 0;
 
-    switch (request->bRequest) {
-    case HBPROBE_REQ_SET_MODE:
-        set_mode((hbprobe_mode_t)request->wValue);
-        return tud_control_status(rhport, request);
-
-    case HBPROBE_REQ_RESET:
-        reset_stats();
-        return tud_control_status(rhport, request);
-
-    case HBPROBE_REQ_GET_STATS:
-        s_stats.mode = s_mode;
-        s_stats.usb_speed = tud_speed_get();
-        return tud_control_xfer(rhport, request, &s_stats, sizeof(s_stats));
-
-    case HBPROBE_REQ_SET_CDC_MODE:
-        if (request->wValue <= HBPROBE_CDC_MODE_BIDIR) {
-            s_cdc_mode = (hbprobe_cdc_mode_t)request->wValue;
-        } else {
-            s_cdc_mode = HBPROBE_CDC_MODE_UART;
+        if (status & GDMA_LL_EVENT_RX_DESC_ERROR) {
+            s_counters.gdma_error_count++;
+            clear_mask |= GDMA_LL_EVENT_RX_DESC_ERROR;
         }
-        return tud_control_status(rhport, request);
-
-    case HBPROBE_REQ_SET_SWO_SYNTHETIC:
-        hbprobe_swo_set_synthetic(request->wValue != 0);
-        return tud_control_status(rhport, request);
-
-    case HBPROBE_REQ_SET_SWO_RX_BACKEND:
-        hbprobe_swo_set_rx_backend((uint8_t)request->wValue);
-        return tud_control_status(rhport, request);
-
-    case HBPROBE_REQ_SET_SWD_SPI_ACCEL:
-        hbprobe_swd_spi_accel_set(request->wValue != 0, request->wIndex);
-        return tud_control_status(rhport, request);
-
-    case HBPROBE_REQ_MS_OS_20:
-        return tud_control_xfer(rhport, request,
-                                (void *)hbprobe_usb_ms_os_20_descriptor(),
-                                hbprobe_usb_ms_os_20_descriptor_len());
-
-    default:
-        return false;
-    }
-}
-
-void tud_vendor_rx_cb(uint8_t itf, const uint8_t *buffer, uint16_t bufsize)
-{
-    (void)itf;
-
-    hbprobe_mode_t mode = s_mode;
-    if (mode == HBPROBE_MODE_SINK) {
-        s_stats.rx_bytes += bufsize;
-        s_stats.rx_packets++;
-        return;
-    }
-
-    if (mode == HBPROBE_MODE_ECHO) {
-        s_stats.rx_bytes += bufsize;
-        s_stats.rx_packets++;
-
-        uint32_t off = 0;
-        while (off < bufsize) {
-            uint32_t written = tud_vendor_n_write(USB_ITF, buffer + off, bufsize - off);
-            if (written == 0) {
-                s_stats.rx_dropped += bufsize - off;
-                break;
-            }
-            off += written;
-            s_stats.tx_bytes += written;
+        if (status & GDMA_LL_EVENT_RX_DESC_EMPTY) {
+            s_counters.gdma_desc_empty_count++;
+            clear_mask |= GDMA_LL_EVENT_RX_DESC_EMPTY;
         }
-        if (off > 0) {
-            tud_vendor_n_write_flush(USB_ITF);
-            s_stats.tx_packets++;
+
+        if (clear_mask) {
+            gdma_hal_clear_intr(&s_axi_gdma_hal, chan, GDMA_CHANNEL_DIRECTION_RX, clear_mask);
         }
     }
 }
 
-void IRAM_ATTR tud_vendor_tx_cb(uint8_t itf, uint32_t sent_bytes)
+static size_t get_dma_alignment(void)
 {
-    (void)itf;
-    (void)sent_bytes;
-    source_submit_ep(HBPROBE_BULK_EP_IN);
-}
-
-static void la_init(void)
-{
-}
-
-static bool la_deinit(void)
-{
-    return true;
-}
-
-static void la_reset(uint8_t rhport)
-{
-    (void)rhport;
-    s_vendor_open_mask = 0;
-    DAP_queue_init(&s_dap_cmd_queue);
-    s_dap_response_idle = true;
-}
-
-static bool vendor_itf_supported(uint8_t itf)
-{
-    return itf == DAP_ITF || itf == BRIDGE_ITF || itf == LA_ITF;
-}
-
-static uint32_t vendor_itf_bit(uint8_t itf)
-{
-    if (itf == DAP_ITF) {
-        return DAP_OPEN_BIT;
+    size_t alignment = cache_hal_get_cache_line_size(CACHE_LL_LEVEL_INT_MEM, CACHE_TYPE_DATA);
+    if (alignment < 4) {
+        alignment = 4;
     }
-    if (itf == BRIDGE_ITF) {
-        return BRIDGE_OPEN_BIT;
-    }
-    if (itf == LA_ITF) {
-        return LA_OPEN_BIT;
-    }
-    return 0;
+    return alignment;
 }
 
-static bool vendor_ep_supported(uint8_t ep_addr)
+static size_t align_down_size(size_t value, size_t alignment)
 {
-    return ep_addr == HBPROBE_BULK_EP_OUT ||
-           ep_addr == HBPROBE_BULK_EP_IN ||
-           ep_addr == HBPROBE_BRIDGE_EP_OUT ||
-           ep_addr == HBPROBE_BRIDGE_EP_IN ||
-           ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
-           ep_addr == HBPROBE_BRIDGE_EP_IN1 ||
-           ep_addr == HBPROBE_LA_EP_OUT ||
-           ep_addr == HBPROBE_LA_EP_IN0 ||
-           ep_addr == HBPROBE_LA_EP_IN1;
+    return value & ~(alignment - 1U);
 }
 
-static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, uint16_t max_len)
+static esp_err_t allocate_dma_buffer(void)
 {
-    if (!vendor_itf_supported(desc_intf->bInterfaceNumber)) {
-        return 0;
+    const uint32_t preferred_caps = MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    const uint32_t generic_dma_caps = MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    const size_t alignment = get_dma_alignment();
+    size_t preferred_size = PARLIO_TARGET_BUFFER_SIZE;
+    void *buf = NULL;
+
+    s_dma_buffer_alignment = alignment;
+
+    buf = heap_caps_aligned_calloc(alignment, 1, preferred_size, preferred_caps);
+    if (buf) {
+        s_dma_buffer = buf;
+        s_dma_buffer_size = preferred_size;
+        s_dma_buffer_is_internal = true;
+        return ESP_OK;
     }
 
-    uint8_t const *p_desc = (uint8_t const *)desc_intf + desc_intf->bLength;
-    uint8_t const *desc_end = (uint8_t const *)desc_intf + max_len;
-
-    while (p_desc + 1 < desc_end) {
-        uint8_t const len = p_desc[0];
-        uint8_t const type = p_desc[1];
-        if (len == 0 || p_desc + len > desc_end) {
-            return 0;
-        }
-        if (type == TUSB_DESC_INTERFACE) {
-            break;
-        }
-        if (type == TUSB_DESC_ENDPOINT) {
-            tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
-            if (vendor_ep_supported(desc_ep->bEndpointAddress)) {
-                TU_ASSERT(usbd_edpt_open(rhport, desc_ep), 0);
-            }
-        }
-        p_desc += len;
-    }
-
-    s_vendor_open_mask |= vendor_itf_bit(desc_intf->bInterfaceNumber);
-    sink_submit_all_out();
-    return (uint16_t)(p_desc - (uint8_t const *)desc_intf);
-}
-
-static bool la_control_xfer_cb(uint8_t rhport, uint8_t stage,
-                               tusb_control_request_t const *request)
-{
-    return tud_vendor_control_xfer_cb(rhport, stage, request);
-}
-
-static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
-                                 xfer_result_t result, uint32_t xferred_bytes)
-{
-    (void)rhport;
-    (void)result;
-
-    if (ep_addr == HBPROBE_BULK_EP_IN ||
-        ep_addr == HBPROBE_BRIDGE_EP_IN ||
-        ep_addr == HBPROBE_BRIDGE_EP_IN1 ||
-        ep_addr == HBPROBE_LA_EP_IN0 ||
-        ep_addr == HBPROBE_LA_EP_IN1) {
-        trace_pulse(TRACE_GPIO_DONE);
-        if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
-            if (!dap_send_next_response()) {
-                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-            }
-        } else {
-            source_submit_ep(ep_addr);
-        }
-    } else if (ep_addr == HBPROBE_BULK_EP_OUT ||
-               ep_addr == HBPROBE_BRIDGE_EP_OUT ||
-               ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
-               ep_addr == HBPROBE_LA_EP_OUT) {
-        if (ep_addr == HBPROBE_BULK_EP_OUT &&
-            s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
-            uint8_t *response_buf = NULL;
-            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, xferred_bytes,
-                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                                ESP_CACHE_MSYNC_FLAG_DIR_M2C);
-            if (rx_sync != ESP_OK) {
-                trace_pulse(TRACE_GPIO_ERROR);
-            }
-
-            if (!DAP_queue_execute_buf(&s_dap_cmd_queue, s_rx_dap_buf, xferred_bytes, &response_buf)) {
-                trace_pulse(TRACE_GPIO_ERROR);
-            } else if (s_dap_response_idle) {
-                (void)dap_send_next_response();
-            }
-
-            sink_submit_out_ep(ep_addr);
-        } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
-            s_stats.rx_bytes += xferred_bytes;
-            s_stats.rx_packets++;
-            sink_submit_out_ep(ep_addr);
-        } else {
-            sink_submit_out_ep(ep_addr);
+    size_t largest_internal = align_down_size(heap_caps_get_largest_free_block(preferred_caps), alignment);
+    if (largest_internal >= PARLIO_MIN_BUFFER_SIZE) {
+        buf = heap_caps_aligned_calloc(alignment, 1, largest_internal, preferred_caps);
+        if (buf) {
+            s_dma_buffer = buf;
+            s_dma_buffer_size = largest_internal;
+            s_dma_buffer_is_internal = true;
+            return ESP_OK;
         }
     }
-    return true;
+
+    size_t largest_dma = align_down_size(heap_caps_get_largest_free_block(generic_dma_caps), alignment);
+    if (largest_dma >= PARLIO_MIN_BUFFER_SIZE) {
+        buf = heap_caps_aligned_calloc(alignment, 1, largest_dma, generic_dma_caps);
+        if (buf) {
+            s_dma_buffer = buf;
+            s_dma_buffer_size = largest_dma;
+            s_dma_buffer_is_internal = false;
+            return ESP_OK;
+        }
+    }
+
+    return ESP_ERR_NO_MEM;
 }
 
-usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
+static void install_parlio_overflow_interrupt(void)
 {
-    static usbd_class_driver_t const s_driver[] = {
-        {
-            .name = "HBProbe LA",
-            .init = la_init,
-            .deinit = la_deinit,
-            .reset = la_reset,
-            .open = la_open,
-            .control_xfer_cb = la_control_xfer_cb,
-            .xfer_cb = la_xfer_cb,
-            .xfer_isr = NULL,
-            .sof = NULL,
+    parlio_ll_clear_interrupt_status(&PARL_IO, UINT32_MAX);
+    parlio_ll_enable_interrupt(&PARL_IO, PARLIO_LL_EVENT_RX_FIFO_FULL, true);
+    ESP_ERROR_CHECK(esp_intr_alloc_intrstatus(ETS_HP_PARLIO_RX_INTR_SOURCE,
+                                              ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_SHARED | ESP_INTR_FLAG_LOWMED,
+                                              (uint32_t)parlio_ll_get_interrupt_status_reg(&PARL_IO),
+                                              PARLIO_LL_EVENT_RX_FIFO_FULL,
+                                              parlio_rx_overflow_isr,
+                                              NULL,
+                                              &s_parlio_rx_intr_handle));
+}
+
+static void print_config_summary(size_t soft_eof_bytes)
+{
+    printf("PARLIO config summary: width=%u clk_src=PLL_F160M exp_clk=%u"
+           " sample_mode=internal_software_enable clk_out=%d dma_burst=%u eof_bytes=%u\n",
+           PARLIO_SAMPLE_WIDTH,
+           (unsigned)PARLIO_CLK_FREQ_HZ,
+           CLK_OUT_GPIO,
+           PARLIO_DMA_BURST_SIZE,
+           (unsigned)soft_eof_bytes);
+}
+
+static void print_buffer_summary(void)
+{
+    printf("buffer address/size: %p / %u bytes (%s, align=%u)\n",
+           s_dma_buffer,
+           (unsigned)s_dma_buffer_size,
+           s_dma_buffer_is_internal ? "internal_dma" : "generic_dma",
+           (unsigned)s_dma_buffer_alignment);
+}
+
+static void parlio_test_init(void)
+{
+    esp_err_t ret = allocate_dma_buffer();
+    if (ret != ESP_OK) {
+        printf("error: dma buffer alloc failed (%s)\n", esp_err_to_name(ret));
+        abort();
+    }
+
+    size_t soft_eof_bytes = s_dma_buffer_size;
+    if (soft_eof_bytes > PARLIO_SOFT_EOF_BYTES_MAX) {
+        soft_eof_bytes = PARLIO_SOFT_EOF_BYTES_MAX;
+    }
+
+    parlio_rx_unit_config_t rx_cfg = {
+        .trans_queue_depth = PARLIO_RX_QUEUE_DEPTH,
+        .max_recv_size = s_dma_buffer_size,
+        .dma_burst_size = PARLIO_DMA_BURST_SIZE,
+        .data_width = PARLIO_SAMPLE_WIDTH,
+        .clk_src = PARLIO_CLK_SRC,
+        .ext_clk_freq_hz = 0,
+        .exp_clk_freq_hz = PARLIO_CLK_FREQ_HZ,
+        .clk_in_gpio_num = GPIO_NUM_NC,
+        .clk_out_gpio_num = CLK_OUT_GPIO,
+        .valid_gpio_num = GPIO_NUM_NC,
+        .flags = {
+            /* TRM/LL: rx_genrl_cfg.rx_gating_en = 0 keeps clock ungated when using internal CLK_OUT. */
+            .clk_gate_en = 0,
         },
     };
+    memcpy(rx_cfg.data_gpio_nums, s_data_gpios, sizeof(s_data_gpios));
 
-    *driver_count = sizeof(s_driver) / sizeof(s_driver[0]);
-    return s_driver;
-}
+    /* TRM/LL mapping:
+     * - HP_SYS_CLKRST.peri_clk_ctrl117/118: selected by parlio_new_rx_unit() via parlio_ll_rx_set_clock_source()
+     *   and parlio_ll_rx_set_clock_div() for PLL_F160M / 40 MHz.
+     * - PARL_IO.rx_data_cfg.rx_bus_wid_sel: configured by the driver from data_width = 16.
+     * - PARL_IO.rx_mode_cfg.rx_smp_mode_sel = 2 and rx_sw_en: driven by soft delimiter start/stop.
+     * - GPIO48 CLK_OUT: routed by the driver using soc_parlio_signals[].rx_units[].clk_out_sig.
+     */
+    ESP_ERROR_CHECK(parlio_new_rx_unit(&rx_cfg, &s_rx_unit));
 
-static void bulk_worker_task(void *arg)
-{
-    (void)arg;
-    int64_t last_log_us = esp_timer_get_time();
-    uint64_t last_rx = 0;
-    uint64_t last_tx = 0;
+    parlio_rx_soft_delimiter_config_t deli_cfg = {
+        .sample_edge = PARLIO_SAMPLE_EDGE_POS,
+        .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
+        .eof_data_len = soft_eof_bytes,
+        .timeout_ticks = 0,
+    };
+    ESP_ERROR_CHECK(parlio_new_rx_soft_delimiter(&deli_cfg, &s_delimiter));
 
-    while (true) {
-        if (s_vendor_open_mask == 0) {
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
-        }
+    parlio_rx_event_callbacks_t cbs = {
+        .on_partial_receive = parlio_partial_receive_cb,
+        .on_receive_done = parlio_receive_done_cb,
+        .on_timeout = parlio_timeout_cb,
+    };
+    ESP_ERROR_CHECK(parlio_rx_unit_register_event_callbacks(s_rx_unit, &cbs, NULL));
 
-        hbprobe_mode_t mode = s_mode;
+    install_parlio_overflow_interrupt();
 
-        if (mode == HBPROBE_MODE_SINK) {
-            taskYIELD();
-        } else if (mode == HBPROBE_MODE_ECHO) {
-            while (tud_vendor_n_available(USB_ITF) > 0) {
-                uint32_t n = tud_vendor_n_read(USB_ITF, s_rx_dap_buf, sizeof(s_rx_dap_buf));
-                if (n == 0) {
-                    break;
-                }
-                s_stats.rx_bytes += n;
-                s_stats.rx_packets++;
+    ESP_ERROR_CHECK(parlio_rx_unit_enable(s_rx_unit, true));
+    ESP_ERROR_CHECK(parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_delimiter, true));
 
-                if (mode == HBPROBE_MODE_ECHO) {
-                    uint32_t off = 0;
-                    while (off < n) {
-                        uint32_t can_write = tud_vendor_n_write_available(USB_ITF);
-                        if (can_write == 0) {
-                            tud_vendor_n_write_flush(USB_ITF);
-                            taskYIELD();
-                            continue;
-                        }
-                        uint32_t chunk = n - off;
-                        if (chunk > can_write) {
-                            chunk = can_write;
-                        }
-                        uint32_t written = tud_vendor_n_write(USB_ITF, s_rx_dap_buf + off, chunk);
-                        off += written;
-                        s_stats.tx_bytes += written;
-                        if (written == 0) {
-                            taskYIELD();
-                        }
-                    }
-                    tud_vendor_n_write_flush(USB_ITF);
-                    s_stats.tx_packets++;
-                }
-            }
-        }
+    parlio_receive_config_t recv_cfg = {
+        .delimiter = s_delimiter,
+        .flags = {
+            .partial_rx_en = 1,
+            .indirect_mount = 0,
+        },
+    };
+    ESP_ERROR_CHECK(parlio_rx_unit_receive(s_rx_unit, s_dma_buffer, s_dma_buffer_size, &recv_cfg));
 
-        if (mode != HBPROBE_MODE_SOURCE) {
-            taskYIELD();
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
-
-        int64_t now_us = esp_timer_get_time();
-        if (now_us - last_log_us >= 1000000) {
-            uint64_t rx_delta = s_stats.rx_bytes - last_rx;
-            uint64_t tx_delta = s_stats.tx_bytes - last_tx;
-            ESP_LOGI(TAG, "mode=%u speed=%u rx=%" PRIu64 " B/s tx=%" PRIu64 " B/s",
-                     (unsigned)s_mode, (unsigned)tud_speed_get(), rx_delta, tx_delta);
-            last_rx = s_stats.rx_bytes;
-            last_tx = s_stats.tx_bytes;
-            last_log_us = now_us;
-        }
-    }
-}
-
-void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *p_line_coding)
-{
-    (void)itf;
-    if (p_line_coding->bit_rate != 0) {
-        uart_set_baudrate(TARGET_UART, p_line_coding->bit_rate);
-    }
-}
-
-static void cdc_uart_task(void *arg)
-{
-    (void)arg;
-
-    while (true) {
-        hbprobe_cdc_mode_t cdc_mode = s_cdc_mode;
-
-        while (tud_cdc_available() > 0) {
-            uint32_t n = tud_cdc_read(s_cdc_rx_buf, sizeof(s_cdc_rx_buf));
-            if (n == 0) {
-                break;
-            }
-            s_stats.rx_bytes += n;
-            if (cdc_mode == HBPROBE_CDC_MODE_UART) {
-                int written = uart_write_bytes(TARGET_UART, s_cdc_rx_buf, n);
-                if (written <= 0) {
-                    s_stats.rx_dropped += n;
-                }
-            } else if (cdc_mode == HBPROBE_CDC_MODE_ECHO) {
-                uint32_t off = 0;
-                while (off < n) {
-                    uint32_t avail = tud_cdc_write_available();
-                    if (avail == 0) {
-                        tud_cdc_write_flush();
-                        taskYIELD();
-                        continue;
-                    }
-                    uint32_t chunk = n - off;
-                    if (chunk > avail) {
-                        chunk = avail;
-                    }
-                    uint32_t written = tud_cdc_write(s_cdc_rx_buf + off, chunk);
-                    off += written;
-                    s_stats.tx_bytes += written;
-                    if (written == 0) {
-                        taskYIELD();
-                    }
-                }
-                tud_cdc_write_flush();
-            }
-        }
-
-        int got = 0;
-        if (cdc_mode == HBPROBE_CDC_MODE_UART) {
-            got = uart_read_bytes(TARGET_UART, s_cdc_tx_buf, sizeof(s_cdc_tx_buf), 0);
-        } else if (cdc_mode == HBPROBE_CDC_MODE_SOURCE || cdc_mode == HBPROBE_CDC_MODE_BIDIR) {
-            memcpy(s_cdc_tx_buf, s_tx_buf, sizeof(s_cdc_tx_buf));
-            got = sizeof(s_cdc_tx_buf);
-        }
-
-        if (got > 0) {
-            uint32_t off = 0;
-            while (off < (uint32_t)got) {
-                uint32_t avail = tud_cdc_write_available();
-                if (avail == 0) {
-                    tud_cdc_write_flush();
-                    taskYIELD();
-                    continue;
-                }
-                uint32_t chunk = (uint32_t)got - off;
-                if (chunk > avail) {
-                    chunk = avail;
-                }
-                uint32_t n = tud_cdc_write(s_cdc_tx_buf + off, chunk);
-                off += n;
-                s_stats.tx_bytes += n;
-                if (n == 0) {
-                    taskYIELD();
-                }
-            }
-            tud_cdc_write_flush();
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
-    }
+    print_config_summary(soft_eof_bytes);
+    print_buffer_summary();
 }
 
 void app_main(void)
 {
-    board_power_init();
+    /* Keep reserved pin macros visible to the compiler in this minimal build. */
+    (void)RESERVED_CDC_GPIO3;
+    (void)RESERVED_CDC_GPIO4;
+    (void)RESERVED_SWO_GPIO;
+    (void)RESERVED_T_NRST_GPIO;
+    (void)RESERVED_SWCLK_GPIO;
+    (void)RESERVED_SWDIO_GPIO;
 
-#if HBPROBE_PIN_TOGGLE_TEST
-    pin_toggle_test_loop();
-#endif
+    printf("boot ok\n");
+    gdma_monitor_init();
+    parlio_test_init();
 
-    const gpio_config_t trace_gpio_config = {
-        .pin_bit_mask = BIT64(TRACE_GPIO_SUBMIT) | BIT64(TRACE_GPIO_DONE) | BIT64(TRACE_GPIO_ERROR),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    ESP_ERROR_CHECK(gpio_config(&trace_gpio_config));
-    gpio_set_level(TRACE_GPIO_SUBMIT, 0);
-    gpio_set_level(TRACE_GPIO_DONE, 0);
-    gpio_set_level(TRACE_GPIO_ERROR, 0);
-
-    fill_tx_pattern();
-    reset_stats();
-    DAP_queue_init(&s_dap_cmd_queue);
-    s_dap_response_idle = true;
-    target_uart_init();
-    hbprobe_swo_uart_init();
-    hbprobe_dap_init();
-
-    tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
-    tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 10, 1);
-    tusb_cfg.descriptor.device = hbprobe_usb_device_descriptor();
-    tusb_cfg.descriptor.qualifier = hbprobe_usb_qualifier_descriptor();
-    tusb_cfg.descriptor.string = hbprobe_usb_string_descriptor();
-    tusb_cfg.descriptor.string_count = hbprobe_usb_string_descriptor_count();
-    tusb_cfg.descriptor.full_speed_config = hbprobe_usb_fs_config_descriptor();
-    tusb_cfg.descriptor.high_speed_config = hbprobe_usb_hs_config_descriptor();
-
-    ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
-    ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
-
-    xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
-    xTaskCreatePinnedToCore(cdc_uart_task, "cdc_uart", 8192, NULL, 5, NULL, 0);
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(PARLIO_STATUS_PERIOD_MS));
+        poll_gdma_errors();
+        uint32_t fifo_cycles = parlio_ll_rx_get_fifo_cycle_cnt(&PARL_IO);
+        printf("status: partial=%" PRIu32 " partial_bytes=%" PRIu32 " eof=%" PRIu32
+               " timeout=%" PRIu32 " rx_fifo_overflow=%" PRIu32
+               " gdma_err=%" PRIu32 " gdma_desc_empty=%" PRIu32
+               " fifo_cycles=%" PRIu32 "\n",
+               s_counters.partial_count,
+               s_counters.partial_bytes,
+               s_counters.eof_count,
+               s_counters.timeout_count,
+               s_counters.rx_fifo_overflow_count,
+               s_counters.gdma_error_count,
+               s_counters.gdma_desc_empty_count,
+               fifo_cycles);
+    }
 }
