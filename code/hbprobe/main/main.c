@@ -15,7 +15,7 @@
 #include "soc/spi_reg.h"
 
 #define QSPI_HOST               SPI2_HOST
-#define QSPI_CLOCK_HZ           (40 * 1000 * 1000)
+#define QSPI_CLOCK_HZ           (80 * 1000 * 1000)
 #define QSPI_HW_MAX_BYTES       ((SPI_MS_DATA_BITLEN / 8U) & ~0x3U)
 #define QSPI_BUFFER_256K        (256U * 1024U)
 #define QSPI_BUFFER_128K        (128U * 1024U)
