@@ -11,6 +11,7 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
+#include "esp_ldo_regulator.h"
 #include "esp_private/esp_cache_private.h"
 #include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
@@ -91,8 +92,21 @@ static bool s_dma_buffer_is_internal = true;
 static intr_handle_t s_parlio_rx_intr_handle;
 static parlio_counters_t s_counters;
 static parlio_receive_config_t s_recv_cfg;
+static esp_ldo_channel_handle_t s_ldo_vo4;
 
 static size_t align_down_size(size_t value, size_t alignment);
+
+static void board_power_init(void)
+{
+    const esp_ldo_channel_config_t ldo4_config = {
+        .chan_id = 4,
+        .voltage_mv = 3300,
+        .flags.adjustable = true,
+    };
+
+    ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo4_config, &s_ldo_vo4));
+    printf("board power: ESP_LDO_VO4 configured to 3.3V for VDDPST_5/GPIO48 domain\n");
+}
 
 static void print_config_summary(size_t soft_eof_bytes)
 {
@@ -290,6 +304,7 @@ void app_main(void)
     (void)RESERVED_SWCLK_GPIO;
     (void)RESERVED_SWDIO_GPIO;
 
+    board_power_init();
     printf("boot ok\n");
     parlio_test_init();
 
