@@ -20,11 +20,15 @@
 #include "hal/cache_ll.h"
 #include "hal/gdma_hal.h"
 #include "hal/gdma_hal_axi.h"
+#include "hal/gpio_ll.h"
 #include "hal/gdma_ll.h"
 #include "hal/parlio_ll.h"
+#include "soc/gpio_struct.h"
 #include "soc/gpio_reg.h"
+#include "soc/gpio_sig_map.h"
 #include "soc/hp_sys_clkrst_struct.h"
 #include "soc/interrupts.h"
+#include "soc/io_mux_reg.h"
 #include "soc/lp_clkrst_struct.h"
 #include "soc/parl_io_reg.h"
 #include "soc/parl_io_struct.h"
@@ -40,6 +44,7 @@
 #define PARLIO_STATUS_PERIOD_MS        1000U
 #define PARLIO_SOFT_EOF_BYTES_MAX      0xFFFFU
 #define CLKOUT_DIAG_SCAN_MAX           256U
+#define CLK_OUT_BIT                    (CLK_OUT_GPIO - 32)
 
 /* Reserved for later DAPLink functions in this minimal PARLIO test firmware. */
 #define RESERVED_CDC_GPIO3             GPIO_NUM_3
@@ -282,11 +287,23 @@ static void clkout_diag_force_open_gates(void)
     LP_AON_CLKRST.hp_clk_ctrl.hp_pad_parlio_rx_clk_en = 1;
 }
 
-static void clkout_diag_set_gpio48_matrix_index(uint32_t index)
+static void force_gpio48_matrix_output(int out_sig_idx)
 {
-    esp_rom_gpio_pad_select_gpio(CLK_OUT_GPIO);
-    gpio_output_enable(CLK_OUT_GPIO);
-    esp_rom_gpio_connect_out_signal(CLK_OUT_GPIO, index, false, false);
+    /* Force GPIO48 onto the GPIO matrix output path before selecting PARLIO RX clock. */
+    gpio_reset_pin(CLK_OUT_GPIO);
+    gpio_set_pull_mode(CLK_OUT_GPIO, GPIO_FLOATING);
+    gpio_set_drive_capability(CLK_OUT_GPIO, GPIO_DRIVE_CAP_3);
+
+    esp_rom_gpio_connect_out_signal(CLK_OUT_GPIO, out_sig_idx, false, false);
+
+    GPIO.func_out_sel_cfg[CLK_OUT_GPIO].oen_sel = 1;
+    GPIO.enable1_w1ts.val = BIT(CLK_OUT_BIT);
+
+    printf("GPIO48 force out: idx=%d out_sel=%u oen_sel=%u oe=%u\n",
+           out_sig_idx,
+           (unsigned)GPIO.func_out_sel_cfg[CLK_OUT_GPIO].out_sel,
+           (unsigned)GPIO.func_out_sel_cfg[CLK_OUT_GPIO].oen_sel,
+           (unsigned)((GPIO.enable1.val >> CLK_OUT_BIT) & 1U));
 }
 
 static void clkout_diag_print_regs(uint32_t matrix_index)
@@ -390,13 +407,13 @@ static void parlio_test_init(void)
         },
     };
     ESP_ERROR_CHECK(parlio_rx_unit_receive(s_rx_unit, s_dma_buffer, s_dma_buffer_size, &recv_cfg));
+    force_gpio48_matrix_output(PARLIO_RX_CLK_PAD_OUT_IDX);
 
     print_config_summary(soft_eof_bytes);
     print_buffer_summary();
     print_hw_summary();
     clkout_diag_force_open_gates();
-    clkout_diag_set_gpio48_matrix_index(s_clkout_diag_index);
-    clkout_diag_print_regs(s_clkout_diag_index);
+    clkout_diag_print_regs(PARLIO_RX_CLK_PAD_OUT_IDX);
 }
 
 void app_main(void)
@@ -420,7 +437,8 @@ void app_main(void)
         s_clkout_diag_inv = !s_clkout_diag_inv;
         PARL_IO.rx_clk_cfg.rx_clk_o_inv = s_clkout_diag_inv;
         parlio_ll_rx_update_config(&PARL_IO);
-        clkout_diag_set_gpio48_matrix_index(s_clkout_diag_index);
+        force_gpio48_matrix_output((int)s_clkout_diag_index);
+        printf("scan idx=%" PRIu32 "\n", s_clkout_diag_index);
         uint32_t fifo_cycles = parlio_ll_rx_get_fifo_cycle_cnt(&PARL_IO);
         uint32_t clk_en = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_en;
         uint32_t clk_src_sel = (uint32_t)HP_SYS_CLKRST.peri_clk_ctrl117.reg_parlio_rx_clk_src_sel;

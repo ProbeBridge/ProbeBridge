@@ -221,6 +221,35 @@ Current conclusion from documentation + runtime evidence:
 - this is not a generic `GPIO48` path issue, because plain GPIO waveform output was previously confirmed
 - the most likely fault domain is now the `PARLIO RX clock-out signal path` itself on ESP32-P4 / current IDF
 
+## Forced GPIO48 matrix-output result
+
+The next diagnostic change forced `GPIO48` into GPIO-matrix output mode after `PARLIO RX + GDMA` had already started:
+
+- route `PARLIO_RX_CLK_PAD_OUT_IDX = 186` to `GPIO48`
+- force `GPIO.func_out_sel_cfg[48].oen_sel = 1`
+- force `GPIO.enable1_w1ts` for `GPIO48`
+- print the resulting `out_sel / oen_sel / oe`
+- then scan matrix output index `0..255`, calling the same force-output helper each second
+
+Runtime confirmation from `COM23`:
+
+- initial force step:
+  - `GPIO48 force out: idx=186 out_sel=186 oen_sel=1 oe=1`
+- scan steps:
+  - `GPIO48 force out: idx=0 out_sel=0 oen_sel=1 oe=1`
+  - `GPIO48 force out: idx=1 out_sel=1 oen_sel=1 oe=1`
+  - ...
+
+External observation after this change:
+
+- with the logic analyzer set to `5 V` threshold and capture started about `300 ms` after power-up, `GPIO48` shows a continuous `1 MHz` waveform for about `1 s`
+
+Updated conclusion:
+
+- `PARLIO RX CLK_OUT` is observable on `GPIO48`
+- the previous "no waveform" result was a measurement setup / trigger-window issue, not a dead `PARLIO RX clk_out` path
+- the forced `GPIO matrix OE + out_sel` sequence is sufficient to expose the clock on the board
+
 ## UART conflict handling
 
 The official ESP32-P4 Function EV Board v1.4 routes the CP2102N UART bridge to `UART0`, and IDF reports those console pins on `GPIO37/GPIO38`.
