@@ -38,7 +38,7 @@
 #define QSPI_BUFFER_128K        (128U * 1024U)
 #define QSPI_BUFFER_64K         (64U * 1024U)
 #define RAW_SCT_SEGMENT_BYTES   4092U
-#define RAW_SCT_SEGMENTS        16U
+#define RAW_SCT_SEGMENTS        64U
 #define RAW_SCT_CONF_WORDS      15U
 #define RAW_SCT_CONF_BYTES      (RAW_SCT_CONF_WORDS * sizeof(uint32_t))
 #define RAW_SCT_MAGIC           0x2U
@@ -62,6 +62,7 @@ static gdma_channel_handle_t s_raw_rx_dma;
 static gdma_link_list_handle_t s_raw_tx_link;
 static gdma_link_list_handle_t s_raw_rx_link;
 static uint32_t *s_raw_conf_ring;
+static uint8_t *s_raw_rx_ring_buffer;
 static int s_raw_rx_dma_group = -1;
 static int s_raw_rx_dma_channel = -1;
 
@@ -429,6 +430,10 @@ static esp_err_t raw_gdma_init(void)
     ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(s_raw_rx_dma, &s_raw_rx_dma_group, &s_raw_rx_dma_channel),
                         "raw_qspi", "rx channel id");
 
+    s_raw_rx_ring_buffer = heap_caps_aligned_calloc(4, RAW_SCT_SEGMENTS, RAW_SCT_SEGMENT_BYTES,
+                                                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ESP_RETURN_ON_FALSE(s_raw_rx_ring_buffer, ESP_ERR_NO_MEM, "raw_qspi", "alloc rx ring buffer");
+
     gdma_link_list_config_t tx_link_cfg = {
         .num_items = RAW_SCT_SEGMENTS,
         .item_alignment = 4,
@@ -449,7 +454,7 @@ static esp_err_t raw_gdma_init(void)
         tx_mounts[i].flags.mark_eof = 1;
         tx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
 
-        rx_mounts[i].buffer = s_rx_buffer;
+        rx_mounts[i].buffer = &s_raw_rx_ring_buffer[i * RAW_SCT_SEGMENT_BYTES];
         rx_mounts[i].buffer_alignment = 4;
         rx_mounts[i].length = RAW_SCT_SEGMENT_BYTES;
         rx_mounts[i].flags.mark_eof = 1;
