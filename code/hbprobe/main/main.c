@@ -256,7 +256,7 @@ static bool dap_send_next_response(void)
     uint8_t *send_buf = NULL;
     size_t send_len = 0;
 
-    if (!DAP_queue_get_send_buf(&s_dap_cmd_queue, &send_buf, &send_len)) {
+    if (!DAP_queue_peek_send_buf(&s_dap_cmd_queue, &send_buf, &send_len)) {
         s_dap_response_idle = true;
         return false;
     }
@@ -280,6 +280,7 @@ static bool dap_send_next_response(void)
         return false;
     }
 
+    DAP_queue_pop_send_buf(&s_dap_cmd_queue);
     return true;
 }
 
@@ -503,7 +504,10 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         ep_addr == HBPROBE_LA_EP_IN1) {
         trace_pulse(TRACE_GPIO_DONE);
         if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
+            DAP_queue_release_sent_buf(&s_dap_cmd_queue);
             if (!dap_send_next_response()) {
+                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            } else if (DAP_queue_can_receive(&s_dap_cmd_queue)) {
                 sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
             }
         } else {
@@ -529,7 +533,9 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                 (void)dap_send_next_response();
             }
 
-            sink_submit_out_ep(ep_addr);
+            if (DAP_queue_can_receive(&s_dap_cmd_queue)) {
+                sink_submit_out_ep(ep_addr);
+            }
         } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
             s_stats.rx_bytes += xferred_bytes;
             s_stats.rx_packets++;

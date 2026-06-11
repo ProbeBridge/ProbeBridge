@@ -12,18 +12,42 @@ void DAP_queue_init(DAP_queue *queue)
     queue->send_count = DAP_QUEUE_SEND_COUNT_INIT;
 }
 
-bool DAP_queue_get_send_buf(DAP_queue *queue, uint8_t **buf, size_t *len)
+bool DAP_queue_can_receive(const DAP_queue *queue)
 {
-    if (queue->send_count == 0) {
+    return queue->free_count > 0U;
+}
+
+bool DAP_queue_has_send_buf(const DAP_queue *queue)
+{
+    return queue->send_count > 0U;
+}
+
+bool DAP_queue_peek_send_buf(DAP_queue *queue, uint8_t **buf, size_t *len)
+{
+    if (!DAP_queue_has_send_buf(queue)) {
         return false;
     }
 
-    queue->send_count--;
     *buf = queue->USB_Request[queue->send_idx];
     *len = queue->resp_size[queue->send_idx];
-    queue->send_idx = (queue->send_idx + 1U) % DAP_PACKET_COUNT;
-    queue->free_count++;
     return true;
+}
+
+void DAP_queue_pop_send_buf(DAP_queue *queue)
+{
+    if (!DAP_queue_has_send_buf(queue)) {
+        return;
+    }
+
+    queue->send_count--;
+    queue->send_idx = (queue->send_idx + 1U) % DAP_PACKET_COUNT;
+}
+
+void DAP_queue_release_sent_buf(DAP_queue *queue)
+{
+    if (queue->free_count < DAP_PACKET_COUNT) {
+        queue->free_count++;
+    }
 }
 
 bool DAP_queue_execute_buf(DAP_queue *queue, const uint8_t *reqbuf, size_t len, uint8_t **retbuf)
@@ -39,8 +63,7 @@ bool DAP_queue_execute_buf(DAP_queue *queue, const uint8_t *reqbuf, size_t len, 
     queue->free_count--;
     memcpy(queue->USB_Request[queue->recv_idx], reqbuf, len);
 
-    uint32_t counts = DAP_ProcessCommand(queue->USB_Request[queue->recv_idx],
-                                         queue->USB_Request[queue->recv_idx]);
+    uint32_t counts = DAP_ExecuteCommand(reqbuf, queue->USB_Request[queue->recv_idx]);
     queue->resp_size[queue->recv_idx] = (uint16_t)(counts & 0xFFFFU);
     *retbuf = queue->USB_Request[queue->recv_idx];
     queue->recv_idx = (queue->recv_idx + 1U) % DAP_PACKET_COUNT;

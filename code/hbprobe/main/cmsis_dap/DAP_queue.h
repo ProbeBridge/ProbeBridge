@@ -23,7 +23,11 @@ typedef struct {
 } DAP_queue;
 
 void DAP_queue_init(DAP_queue *queue);
-bool DAP_queue_get_send_buf(DAP_queue *queue, uint8_t **buf, size_t *len);
+bool DAP_queue_can_receive(const DAP_queue *queue);
+bool DAP_queue_has_send_buf(const DAP_queue *queue);
+bool DAP_queue_peek_send_buf(DAP_queue *queue, uint8_t **buf, size_t *len);
+void DAP_queue_pop_send_buf(DAP_queue *queue);
+void DAP_queue_release_sent_buf(DAP_queue *queue);
 bool DAP_queue_execute_buf(DAP_queue *queue, const uint8_t *reqbuf, size_t len, uint8_t **retbuf);
 
 #ifdef __cplusplus
