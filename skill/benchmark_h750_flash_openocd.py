@@ -14,23 +14,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OPENOCD_DEFAULT = Path(
-    r"C:\Users\dev\AppData\Local\Microsoft\WinGet\Packages"
-    r"\xpack-dev-tools.openocd-xpack_Microsoft.Winget.Source_8wekyb3d8bbwe"
-    r"\xpack-openocd-0.12.0-7\bin\openocd.exe"
+    r"G:\daplink_hs\openocd-hb\install\bin\openocd.exe"
 )
 
 
-def resolve_openocd() -> tuple[str, str | None]:
-    exe = shutil.which("openocd")
+def resolve_openocd(openocd_arg: str | None, scripts_arg: str | None) -> tuple[str, str | None]:
+    exe = openocd_arg
     if not exe and OPENOCD_DEFAULT.exists():
         exe = str(OPENOCD_DEFAULT)
     if not exe:
+        exe = shutil.which("openocd")
+    if not exe:
         raise SystemExit("openocd not found")
     path = Path(exe).resolve()
+    if scripts_arg:
+        scripts = Path(scripts_arg).resolve()
+        if not scripts.exists():
+            raise SystemExit(f"OpenOCD scripts path not found: {scripts}")
+        return str(path), str(scripts)
     for parent in path.parents:
         scripts = parent / "openocd" / "scripts"
         if (scripts / "target" / "stm32h7x.cfg").exists():
             return str(path), str(scripts)
+    scripts = path.parent.parent / "share" / "openocd" / "scripts"
+    if (scripts / "target" / "stm32h7x.cfg").exists():
+        return str(path), str(scripts)
     return str(path), None
 
 
@@ -68,7 +76,10 @@ def run_openocd(openocd: str, scripts: str | None, cfgs: list[str], command: str
         cmd += ["-s", scripts]
     for cfg in cfgs:
         cmd += ["-f", cfg]
-    cmd += ["-c", command]
+    for part in command.split(";"):
+        part = part.strip()
+        if part:
+            cmd += ["-c", part]
 
     last: dict[str, object] | None = None
     for attempt in range(3):
@@ -76,11 +87,11 @@ def run_openocd(openocd: str, scripts: str | None, cfgs: list[str], command: str
         cp = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         elapsed = time.perf_counter() - t0
         text = (cp.stdout or "") + "\n" + (cp.stderr or "")
-        speed_match = re.search(r"clock speed\s+(\d+)\s+kHz", text)
+        speed_matches = re.findall(r"(?:clock speed|adapter speed:)\s+(\d+)\s+kHz", text)
         last = {
             "returncode": cp.returncode,
             "elapsed_s": elapsed,
-            "clock_khz": int(speed_match.group(1)) if speed_match else None,
+            "clock_khz": int(speed_matches[-1]) if speed_matches else None,
             "stdout_tail": "\n".join((cp.stdout or "").splitlines()[-20:]),
             "stderr_tail": "\n".join((cp.stderr or "").splitlines()[-60:]),
             "cmd": cmd,
@@ -97,7 +108,8 @@ def run_openocd(openocd: str, scripts: str | None, cfgs: list[str], command: str
 
 def benchmark_region(openocd: str, scripts: str | None, cfgs: list[str], setup_cmd: str,
                      name: str, address: int, size: int, timeout: float,
-                     work_dir: Path) -> dict[str, object]:
+                     work_dir: Path, reset_command: str = "reset halt",
+                     post_reset_cmd: str = "") -> dict[str, object]:
     pattern = work_dir / f"{name}_pattern.bin"
     backup = work_dir / f"{name}_backup.bin"
     readback = work_dir / f"{name}_readback.bin"
@@ -107,7 +119,7 @@ def benchmark_region(openocd: str, scripts: str | None, cfgs: list[str], setup_c
     if readback.exists():
         readback.unlink()
 
-    base = setup_cmd + " init; reset halt; "
+    base = setup_cmd + f" init; {reset_command}; " + post_reset_cmd
     backup_res = run_openocd(
         openocd, scripts, cfgs,
         base + f'dump_image "{tcl_path(backup)}" 0x{address:08X} {size}; shutdown',
@@ -173,11 +185,16 @@ def main() -> int:
     parser.add_argument("--internal-address", type=lambda x: int(x, 0), default=0x08000000)
     parser.add_argument("--external-address", type=lambda x: int(x, 0), default=0x90000000)
     parser.add_argument("--timeout", type=float, default=180.0)
+    parser.add_argument("--adapter-khz", type=int, default=24000)
+    parser.add_argument("--openocd", default=None)
+    parser.add_argument("--scripts", default=None)
+    parser.add_argument("--skip-internal", action="store_true")
+    parser.add_argument("--skip-external", action="store_true")
     parser.add_argument("--work-dir", default=r"skill\h750_flash_benchmark")
     parser.add_argument("--out", default=r"skill\h750_flash_benchmark_results.json")
     args = parser.parse_args()
 
-    openocd, scripts = resolve_openocd()
+    openocd, scripts = resolve_openocd(args.openocd, args.scripts)
     work_dir = ROOT / args.work_dir
     work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -188,18 +205,22 @@ def main() -> int:
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "openocd": openocd,
         "openocd_scripts": scripts,
-        "internal": benchmark_region(
+        "adapter_khz": args.adapter_khz,
+    }
+    if not args.skip_internal:
+        results["internal"] = benchmark_region(
             openocd,
             scripts,
             internal_cfgs,
-            "cmsis-dap backend usb_bulk; transport select swd; adapter speed 1000;",
+            f"cmsis-dap backend usb_bulk; cmsis-dap vid_pid 0x0d28 0x0205; transport select swd; adapter speed {args.adapter_khz};",
             "internal_flash",
             args.internal_address,
             args.internal_size,
             args.timeout,
             work_dir,
-        ),
-        "external": benchmark_region(
+        )
+    if not args.skip_external:
+        results["external"] = benchmark_region(
             openocd,
             scripts,
             external_cfgs,
@@ -209,8 +230,9 @@ def main() -> int:
             args.external_size,
             args.timeout,
             work_dir,
-        ),
-    }
+            reset_command="reset init",
+            post_reset_cmd=f"adapter speed {args.adapter_khz}; adapter speed;",
+        )
 
     out = ROOT / args.out
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -76,6 +76,7 @@ static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
+static uint8_t s_dap_req_shadow[DAP_PACKET_SIZE] __attribute__((aligned(4)));
 static volatile bool s_dap_response_idle = true;
 static esp_ldo_channel_handle_t s_ldo_vo4;
 
@@ -359,8 +360,16 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_SET_SWD_SPI_ACCEL:
-        hbprobe_swd_spi_accel_set(request->wValue != 0, request->wIndex);
+        hbprobe_swd_spi_accel_set((request->wValue & 1U) != 0,
+                                  ((uint32_t)(request->wValue >> 1) << 16) |
+                                  request->wIndex);
         return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_GET_SWD_SPI_STATUS: {
+        static hbprobe_swd_spi_status_t status;
+        hbprobe_swd_spi_get_status(&status);
+        return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
 
     case HBPROBE_REQ_SET_DAP_PROFILE:
         hbprobe_profile_set(request->wValue != 0, request->wIndex);
@@ -541,10 +550,22 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                 trace_pulse(TRACE_GPIO_ERROR);
             }
 
-            uint8_t dap_cmd = xferred_bytes > 0 ? s_rx_dap_buf[0] : 0xFFU;
+            size_t dap_req_len = xferred_bytes;
+            if (dap_req_len > DAP_PACKET_SIZE) {
+                dap_req_len = DAP_PACKET_SIZE;
+            }
+            memcpy(s_dap_req_shadow, s_rx_dap_buf, dap_req_len);
+
+            bool out_rearmed_early = false;
+            if (s_dap_cmd_queue.free_count > 1U) {
+                sink_submit_out_ep(ep_addr);
+                out_rearmed_early = true;
+            }
+
+            uint8_t dap_cmd = dap_req_len > 0 ? s_dap_req_shadow[0] : 0xFFU;
             (void)hbprobe_profile_packet_begin(dap_cmd);
             uint32_t t_exec_start = hbprobe_profile_stamp();
-            if (!DAP_queue_execute_buf(&s_dap_cmd_queue, s_rx_dap_buf, xferred_bytes, &response_buf)) {
+            if (!DAP_queue_execute_buf(&s_dap_cmd_queue, s_dap_req_shadow, dap_req_len, &response_buf)) {
                 trace_pulse(TRACE_GPIO_ERROR);
             } else {
                 uint32_t last_idx = (s_dap_cmd_queue.recv_idx + DAP_PACKET_COUNT - 1U) % DAP_PACKET_COUNT;
@@ -555,7 +576,7 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
             }
             uint32_t t_exec_done = hbprobe_profile_stamp();
 
-            if (DAP_queue_can_receive(&s_dap_cmd_queue)) {
+            if (!out_rearmed_early && DAP_queue_can_receive(&s_dap_cmd_queue)) {
                 sink_submit_out_ep(ep_addr);
             }
             uint32_t t_done = hbprobe_profile_stamp();

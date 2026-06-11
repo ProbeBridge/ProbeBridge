@@ -42,8 +42,15 @@ def find_device():
 
 def set_swd_spi_accel(enabled: bool, clock_khz: int, timeout_ms: int) -> None:
     dev = find_device()
+    value = 0
+    index = 0
+    if enabled:
+        if clock_khz < 0:
+            raise SystemExit("clock_khz must be >= 0")
+        value = 1 | ((clock_khz >> 16) << 1)
+        index = clock_khz & 0xFFFF
     try:
-        dev.ctrl_transfer(0x40, REQ_SET_SWD_SPI_ACCEL, 1 if enabled else 0, clock_khz, None, timeout=timeout_ms)
+        dev.ctrl_transfer(0x40, REQ_SET_SWD_SPI_ACCEL, value, index, None, timeout=timeout_ms)
     finally:
         usb.util.dispose_resources(dev)
 

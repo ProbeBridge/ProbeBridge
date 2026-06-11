@@ -10,7 +10,39 @@ size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,
 void hbprobe_swo_uart_init(void);
 void hbprobe_swo_set_synthetic(bool enabled);
 void hbprobe_swo_set_rx_backend(uint8_t backend);
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t enabled;
+    uint32_t requested_hz;
+    uint32_t actual_khz;
+    int32_t init_err;
+    int32_t last_err;
+    uint32_t sequence_calls;
+    uint32_t sequence_ok;
+    uint32_t sequence_fail;
+    uint32_t sequence_skip;
+    uint32_t request_calls;
+    uint32_t write_data_calls;
+    uint32_t swj_sequence_calls;
+    uint32_t swclk_out_sel;
+    uint32_t swdio_out_sel;
+    uint32_t read_bits_calls;
+    uint32_t read_bits_ok;
+    uint32_t read_bits_fail;
+    uint32_t read_3_calls;
+    uint32_t read_33_calls;
+    uint32_t last_read_count;
+    uint32_t last_read_raw_lo;
+    uint32_t last_read_raw_hi;
+    uint32_t last_read_value_lo;
+    uint32_t last_read_value_hi;
+    uint32_t read_actual_khz;
+} hbprobe_swd_spi_status_t;
+
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
+void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status);
 bool hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data);
 bool hbprobe_swd_spi_request_out(uint32_t request);
 bool hbprobe_swd_spi_write_data_out(uint32_t data);
+bool hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits);

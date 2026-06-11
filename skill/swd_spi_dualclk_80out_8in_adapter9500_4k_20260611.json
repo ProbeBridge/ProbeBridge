@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-06-11T18:53:40",
+  "spi_accel": "on",
+  "spi_khz": 80000,
+  "address": 603979776,
+  "size_bytes": 4096,
+  "openocd": "G:\\daplink_hs\\openocd-hb\\install\\bin\\openocd.exe",
+  "openocd_scripts": "G:\\daplink_hs\\openocd-hb\\install\\share\\openocd\\scripts",
+  "interface_cfg": "interface/daplink-bulk.cfg",
+  "results": [
+    {
+      "adapter_khz": 9500,
+      "actual_write_clock_khz": 9500,
+      "actual_read_clock_khz": 9500,
+      "size_bytes": 4096,
+      "write_elapsed_s": 0.06973099987953901,
+      "read_elapsed_s": 0.06973099987953901,
+      "write_MBps": 0.05874001530274742,
+      "read_MBps": 0.05874001530274742,
+      "verify_ok": false,
+      "write_returncode": 1,
+      "read_returncode": 1,
+      "write_stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nadapter speed: 9500 kHz\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 9500 kHz\nInfo : SWD DPIDR 0x6ba02477\n\n",
+      "read_stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nadapter speed: 9500 kHz\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 9500 kHz\nInfo : SWD DPIDR 0x6ba02477\n\n",
+      "stdout_tail": ""
+    }
+  ]
+}

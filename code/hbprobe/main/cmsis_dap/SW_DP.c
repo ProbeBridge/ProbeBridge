@@ -169,6 +169,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint32_t bit;                                                                 \
   uint32_t val;                                                                 \
   uint32_t parity;                                                              \
+  uint64_t bits_in;                                                             \
                                                                                 \
   uint32_t n;                                                                   \
                                                                                 \
@@ -200,28 +201,40 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   }                                                                             \
                                                                                 \
   /* Acknowledge response */                                                    \
-  SW_READ_BIT(bit);                                                             \
-  ack  = bit << 0;                                                              \
-  SW_READ_BIT(bit);                                                             \
-  ack |= bit << 1;                                                              \
-  SW_READ_BIT(bit);                                                             \
-  ack |= bit << 2;                                                              \
+  if ((DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_bits_in(3U, &bits_in)) {   \
+    ack = (uint32_t)bits_in & 0x07U;                                            \
+  } else {                                                                      \
+    SW_READ_BIT(bit);                                                           \
+    ack  = bit << 0;                                                            \
+    SW_READ_BIT(bit);                                                           \
+    ack |= bit << 1;                                                            \
+    SW_READ_BIT(bit);                                                           \
+    ack |= bit << 2;                                                            \
+  }                                                                             \
                                                                                 \
   if (ack == DAP_TRANSFER_OK) {         /* OK response */                       \
     /* Data transfer */                                                         \
     if (request & DAP_TRANSFER_RnW) {                                           \
       /* Read data */                                                           \
-      val = 0U;                                                                 \
-      parity = 0U;                                                              \
-      for (n = 32U; n; n--) {                                                   \
-        SW_READ_BIT(bit);               /* Read RDATA[0:31] */                  \
-        parity += bit;                                                          \
-        val >>= 1;                                                              \
-        val  |= bit << 31;                                                      \
-      }                                                                         \
-      SW_READ_BIT(bit);                 /* Read Parity */                       \
-      if ((parity ^ bit) & 1U) {                                                \
-        ack = DAP_TRANSFER_ERROR;                                               \
+      if ((DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_bits_in(33U, &bits_in)) {\
+        val = (uint32_t)bits_in;                                                \
+        bit = (uint32_t)(bits_in >> 32) & 1U;                                   \
+        if ((__builtin_parity(val) ^ bit) & 1U) {                               \
+          ack = DAP_TRANSFER_ERROR;                                             \
+        }                                                                       \
+      } else {                                                                  \
+        val = 0U;                                                               \
+        parity = 0U;                                                            \
+        for (n = 32U; n; n--) {                                                 \
+          SW_READ_BIT(bit);             /* Read RDATA[0:31] */                  \
+          parity += bit;                                                        \
+          val >>= 1;                                                            \
+          val  |= bit << 31;                                                    \
+        }                                                                       \
+        SW_READ_BIT(bit);               /* Read Parity */                       \
+        if ((parity ^ bit) & 1U) {                                              \
+          ack = DAP_TRANSFER_ERROR;                                             \
+        }                                                                       \
       }                                                                         \
       if (data) { *data = val; }                                                \
       /* Turnaround */                                                          \
