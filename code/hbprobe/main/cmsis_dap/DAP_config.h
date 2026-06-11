@@ -39,58 +39,65 @@
 #define PIN_SWCLK_GPIO GPIO_NUM_7
 #define PIN_SWDIO_GPIO GPIO_NUM_8
 #define PIN_nRESET_GPIO GPIO_NUM_6
+#define PIN_SWCLK_MASK (1UL << PIN_SWCLK_GPIO)
+#define PIN_SWDIO_MASK (1UL << PIN_SWDIO_GPIO)
+#define PIN_nRESET_MASK (1UL << PIN_nRESET_GPIO)
 
 void hbprobe_dap_port_setup(void);
 uint8_t hbprobe_dap_reset_target(void);
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWCLK_TCK_IN(void)
 {
-    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_SWCLK_GPIO);
+    return (GPIO.in.val & PIN_SWCLK_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_SET(void)
 {
-    gpio_ll_set_level(&GPIO, PIN_SWCLK_GPIO, 1);
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_CLR(void)
 {
-    gpio_ll_set_level(&GPIO, PIN_SWCLK_GPIO, 0);
+    GPIO.out_w1tc.val = PIN_SWCLK_MASK;
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_TMS_IN(void)
 {
-    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_SWDIO_GPIO);
+    return (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_SET(void)
 {
-    gpio_ll_set_level(&GPIO, PIN_SWDIO_GPIO, 1);
+    GPIO.out_w1ts.val = PIN_SWDIO_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_CLR(void)
 {
-    gpio_ll_set_level(&GPIO, PIN_SWDIO_GPIO, 0);
+    GPIO.out_w1tc.val = PIN_SWDIO_MASK;
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_IN(void)
 {
-    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_SWDIO_GPIO);
+    return (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT(uint32_t bit)
 {
-    gpio_ll_set_level(&GPIO, PIN_SWDIO_GPIO, bit & 1U);
+    if (bit & 1U) {
+        GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+    } else {
+        GPIO.out_w1tc.val = PIN_SWDIO_MASK;
+    }
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_ENABLE(void)
 {
-    gpio_ll_output_enable(&GPIO, PIN_SWDIO_GPIO);
+    GPIO.enable_w1ts.val = PIN_SWDIO_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 {
-    gpio_ll_output_disable(&GPIO, PIN_SWDIO_GPIO);
+    GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
 #define PIN_TDI_IN() 1U
@@ -101,12 +108,16 @@ __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_nRESET_IN(void)
 {
-    return (uint32_t)gpio_ll_get_level(&GPIO, PIN_nRESET_GPIO);
+    return (GPIO.in.val & PIN_nRESET_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
 {
-    gpio_ll_set_level(&GPIO, PIN_nRESET_GPIO, bit & 1U);
+    if (bit & 1U) {
+        GPIO.out_w1ts.val = PIN_nRESET_MASK;
+    } else {
+        GPIO.out_w1tc.val = PIN_nRESET_MASK;
+    }
 }
 
 #define PORT_SWD_SETUP() hbprobe_dap_port_setup()

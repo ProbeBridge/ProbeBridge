@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "usb_descriptors.c"
         "hbprobe_dap.c"
+        "hbprobe_profile.c"
         "hbprobe_swo.c"
         "cmsis_dap/DAP.c"
         "cmsis_dap/DAP_queue.c"

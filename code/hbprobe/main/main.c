@@ -17,6 +17,7 @@
 #include "hal/gpio_ll.h"
 #include "DAP_queue.h"
 #include "hbprobe_dap.h"
+#include "hbprobe_profile.h"
 #include "hbprobe_usb.h"
 #include "soc/gpio_struct.h"
 #include "tinyusb.h"
@@ -45,6 +46,7 @@ static const char *TAG = "hbprobe";
 #define TARGET_UART_TX_GPIO GPIO_NUM_4
 #define TARGET_UART_DEFAULT_BAUD 5000000
 #define CDC_CHUNK 4096
+#define CACHE_SYNC_LINE_SIZE 64U
 #define HBPROBE_PIN_TOGGLE_TEST 0
 #define PIN_TOGGLE_SWDIO GPIO_NUM_8
 #define PIN_TOGGLE_SWCLK GPIO_NUM_7
@@ -97,6 +99,11 @@ static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
 #else
     (void)gpio_num;
 #endif
+}
+
+static inline size_t IRAM_ATTR cache_sync_len(size_t len)
+{
+    return (len + CACHE_SYNC_LINE_SIZE - 1U) & ~(CACHE_SYNC_LINE_SIZE - 1U);
 }
 
 #if HBPROBE_PIN_TOGGLE_TEST
@@ -266,7 +273,7 @@ static bool dap_send_next_response(void)
         return false;
     }
 
-    esp_err_t tx_sync = esp_cache_msync(send_buf, send_len,
+    esp_err_t tx_sync = esp_cache_msync(send_buf, cache_sync_len(send_len),
                                         ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
                                         ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     if (tx_sync != ESP_OK) {
@@ -353,6 +360,10 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 
     case HBPROBE_REQ_SET_SWD_SPI_ACCEL:
         hbprobe_swd_spi_accel_set(request->wValue != 0, request->wIndex);
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_SET_DAP_PROFILE:
+        hbprobe_profile_set(request->wValue != 0, request->wIndex);
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_MS_OS_20:
@@ -520,22 +531,43 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         if (ep_addr == HBPROBE_BULK_EP_OUT &&
             s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
             uint8_t *response_buf = NULL;
-            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, xferred_bytes,
+            uint16_t response_len = 0;
+            uint32_t t_start = hbprobe_profile_stamp();
+            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, cache_sync_len(xferred_bytes),
                                                 ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
                                                 ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+            uint32_t t_msync = hbprobe_profile_stamp();
             if (rx_sync != ESP_OK) {
                 trace_pulse(TRACE_GPIO_ERROR);
             }
 
+            uint8_t dap_cmd = xferred_bytes > 0 ? s_rx_dap_buf[0] : 0xFFU;
+            (void)hbprobe_profile_packet_begin(dap_cmd);
+            uint32_t t_exec_start = hbprobe_profile_stamp();
             if (!DAP_queue_execute_buf(&s_dap_cmd_queue, s_rx_dap_buf, xferred_bytes, &response_buf)) {
                 trace_pulse(TRACE_GPIO_ERROR);
-            } else if (s_dap_response_idle) {
-                (void)dap_send_next_response();
+            } else {
+                uint32_t last_idx = (s_dap_cmd_queue.recv_idx + DAP_PACKET_COUNT - 1U) % DAP_PACKET_COUNT;
+                response_len = s_dap_cmd_queue.resp_size[last_idx];
+                if (s_dap_response_idle) {
+                    (void)dap_send_next_response();
+                }
             }
+            uint32_t t_exec_done = hbprobe_profile_stamp();
 
             if (DAP_queue_can_receive(&s_dap_cmd_queue)) {
                 sink_submit_out_ep(ep_addr);
             }
+            uint32_t t_done = hbprobe_profile_stamp();
+            hbprobe_profile_packet_end(dap_cmd,
+                                       (uint16_t)xferred_bytes,
+                                       response_len,
+                                       t_msync - t_start,
+                                       t_exec_done - t_exec_start,
+                                       t_done - t_exec_done,
+                                       t_done - t_start,
+                                       s_dap_cmd_queue.free_count,
+                                       s_dap_cmd_queue.send_count);
         } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
             s_stats.rx_bytes += xferred_bytes;
             s_stats.rx_packets++;
@@ -726,6 +758,7 @@ static void cdc_uart_task(void *arg)
 void app_main(void)
 {
     board_power_init();
+    hbprobe_profile_uart_init();
 
 #if HBPROBE_PIN_TOGGLE_TEST
     pin_toggle_test_loop();

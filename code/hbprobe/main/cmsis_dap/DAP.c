@@ -35,6 +35,7 @@
 #include "DAP.h"
 #include "info.h"
 #include "dap_strings.h"
+#include "hbprobe_profile.h"
 
 
 #if (DAP_PACKET_SIZE < 64U)
@@ -726,6 +727,8 @@ static uint32_t DAP_SWD_Transfer(const uint8_t *request, uint8_t *response) {
   request++;            // Ignore DAP index
 
   request_count = *request++;
+  uint32_t profile_count = request_count;
+  uint32_t profile_start = hbprobe_profile_stamp();
 
   for (; request_count != 0U; request_count--) {
     request_value = *request++;
@@ -948,6 +951,8 @@ static uint32_t DAP_SWD_Transfer(const uint8_t *request, uint8_t *response) {
   }
 
 end:
+  hbprobe_profile_dap_cmd(ID_DAP_Transfer, profile_count, response_value,
+                          profile_start, hbprobe_profile_stamp());
   *(response_head+0) = (uint8_t)response_count;
   *(response_head+1) = (uint8_t)response_value;
 
@@ -1324,6 +1329,8 @@ static uint32_t DAP_SWD_TransferBlock(const uint8_t *request, uint8_t *response)
   request_count = (uint32_t)(*(request+0) << 0) |
                   (uint32_t)(*(request+1) << 8);
   request += 2;
+  uint32_t profile_count = request_count;
+  uint32_t profile_start = hbprobe_profile_stamp();
   if (request_count == 0U) {
     goto end;
   }
@@ -1388,6 +1395,8 @@ static uint32_t DAP_SWD_TransferBlock(const uint8_t *request, uint8_t *response)
   }
 
 end:
+  hbprobe_profile_dap_cmd(ID_DAP_TransferBlock, profile_count, response_value,
+                          profile_start, hbprobe_profile_stamp());
   *(response_head+0) = (uint8_t)(response_count >> 0);
   *(response_head+1) = (uint8_t)(response_count >> 8);
   *(response_head+2) = (uint8_t) response_value;

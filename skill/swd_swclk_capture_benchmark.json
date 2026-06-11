@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-06-11T16:33:58",
+  "spi_accel": "off",
+  "spi_khz": 1000,
+  "address": 603979776,
+  "size_bytes": 4096,
+  "openocd": "G:\\daplink_hs\\openocd-hb\\install\\bin\\openocd.exe",
+  "openocd_scripts": "G:\\daplink_hs\\openocd-hb\\install\\share\\openocd\\scripts",
+  "interface_cfg": "interface/daplink-bulk.cfg",
+  "results": [
+    {
+      "adapter_khz": 12000,
+      "actual_write_clock_khz": 12000,
+      "actual_read_clock_khz": 12000,
+      "size_bytes": 4096,
+      "write_elapsed_s": 0.046553,
+      "read_elapsed_s": 0.046274,
+      "write_MBps": 0.08798573668721674,
+      "read_MBps": 0.08851622941608679,
+      "verify_ok": true,
+      "write_returncode": 0,
+      "read_returncode": 0,
+      "write_stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nadapter speed: 12000 kHz\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 12000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x08000350 msp: 0x240006c0\nHB_WRITE_TIME 46553 microseconds per iteration\nHB_READ_TIME 46274 microseconds per iteration\nshutdown command invoked",
+      "read_stderr_tail": "Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)\nLicensed under GNU GPL v2\nFor bug reports, read\n\thttp://openocd.org/doc/doxygen/bugs.html\nadapter speed: 12000 kHz\nInfo : Using CMSIS-DAPv2 interface with VID:PID=0x0d28:0x0205, serial=0001A0000000\nInfo : CMSIS-DAP: SWD supported\nInfo : CMSIS-DAP: SWO-UART supported\nInfo : CMSIS-DAP: Atomic commands supported\nInfo : CMSIS-DAP: FW Version = 2.1.0\nInfo : CMSIS-DAP: Serial# = 0001A0000000\nInfo : CMSIS-DAP: Interface Initialised (SWD)\nInfo : SWCLK/TCK = 1 SWDIO/TMS = 1 TDI = 1 TDO = 1 nTRST = 1 nRESET = 1\nInfo : CMSIS-DAP: Interface ready\nInfo : clock speed 12000 kHz\nInfo : SWD DPIDR 0x6ba02477\nInfo : [stm32h7x.ap2] Examination succeed\nInfo : [stm32h7x.cpu0] Cortex-M7 r1p1 processor detected\nWarn : [stm32h7x.cpu0] Erratum 3092511: Cortex-M7 can halt in an incorrect address when breakpoint and exception occurs simultaneously\nInfo : [stm32h7x.cpu0] The erratum 3092511 workaround will resume after an incorrect halt\nInfo : [stm32h7x.cpu0] target has 8 breakpoints, 4 watchpoints\nInfo : [stm32h7x.cpu0] Examination succeed\nInfo : [stm32h7x.ap2] gdb port disabled\nInfo : [stm32h7x.cpu0] starting gdb server on 3333\nInfo : Listening on port 3333 for gdb connections\n[stm32h7x.cpu0] halted due to debug-request, current mode: Thread \nxPSR: 0x01000000 pc: 0x08000350 msp: 0x240006c0\nHB_WRITE_TIME 46553 microseconds per iteration\nHB_READ_TIME 46274 microseconds per iteration\nshutdown command invoked",
+      "stdout_tail": ""
+    }
+  ]
+}

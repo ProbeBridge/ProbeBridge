@@ -1,0 +1,25 @@
+{
+  "capture_cmd": [
+    "sigrok-cli",
+    "--driver",
+    "kingst-la2016:conn=1.12",
+    "--config",
+    "samplerate=500 MHz",
+    "--config",
+    "voltage_threshold=0.9-0.9",
+    "--channels",
+    "CH8,CH9,CH10,CH11",
+    "--triggers",
+    "CH9=r",
+    "--samples",
+    "1000000",
+    "--output-file",
+    "G:\\agent_test_project\\daplinkv2_hw\\skill\\swd_swclk_12mhz_1ms_20260611.sr"
+  ],
+  "capture_rc": 0,
+  "capture_stdout": "",
+  "capture_stderr": "sr: kingst-la2016: Manufacture date fails checksum test.\n",
+  "bench_stdout": "openocd=G:\\daplink_hs\\openocd-hb\\install\\bin\\openocd.exe\nscripts=G:\\daplink_hs\\openocd-hb\\install\\share\\openocd\\scripts\ninterface_cfg=interface/daplink-bulk.cfg\nadapter=12000kHz spi=off@1000kHz size=4096\n{\"adapter_khz\": 12000, \"actual_write_clock_khz\": 12000, \"actual_read_clock_khz\": 12000, \"write_MBps\": 0.088, \"read_MBps\": 0.0885, \"verify_ok\": true, \"write_rc\": 0, \"read_rc\": 0}\nresults=G:\\agent_test_project\\daplinkv2_hw\\skill\\swd_swclk_capture_benchmark.json\n",
+  "bench_stderr": "",
+  "bench_rc": 0
+}

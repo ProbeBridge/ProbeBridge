@@ -67,7 +67,11 @@ static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
   PIN_SWCLK_SET();                      \
   PIN_DELAY()
 
-#define PIN_DELAY() PIN_DELAY_SLOW(DAP_Data.clock_delay)
+#define PIN_DELAY() do {                         \
+  if (DAP_Data.fast_clock == 0U) {                \
+    PIN_DELAY_SLOW(DAP_Data.clock_delay);         \
+  }                                               \
+} while (0)
 
 
 // Generate SWJ Sequence
@@ -288,7 +292,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
 
 
 #undef  PIN_DELAY
-#define PIN_DELAY() PIN_DELAY_FAST()
+#define PIN_DELAY() do { } while (0)
 SWD_TransferFunction(Fast)
 
 #undef  PIN_DELAY
