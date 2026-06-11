@@ -561,13 +561,12 @@ static void run_raw_ring_80mhz(void)
            s_raw_rx_dma_group,
            s_raw_rx_dma_channel);
 
-    gpio_set_level(MARKER_GPIO, 1);
     hw->cmd.usr = 1;
 
     for (uint32_t sec = 1; sec <= 10; sec++) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         printf("mode=raw_ring_80mhz t=%u cmd_usr=%u seg_done=%u magic_err=%u"
-               " in_full=%u out_empty=%u trans_done=%u tx_dma_owned=%u rx_dma_owned=%u marker=1\n",
+               " in_full=%u out_empty=%u trans_done=%u tx_dma_owned=%u rx_dma_owned=%u marker=disabled\n",
                (unsigned)sec,
                (unsigned)hw->cmd.usr,
                (unsigned)hw->dma_int_raw.dma_seg_trans_done_int,
@@ -600,10 +599,6 @@ void app_main(void)
            (unsigned)QSPI_SCT_SEGMENTS,
            (unsigned)(QSPI_SEGMENT_BYTES * QSPI_SCT_SEGMENTS));
 
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    run_single_80mhz();
-    vTaskDelay(pdMS_TO_TICKS(1000));
-    run_sct128_80mhz();
     vTaskDelay(pdMS_TO_TICKS(1000));
     run_raw_ring_80mhz();
 
