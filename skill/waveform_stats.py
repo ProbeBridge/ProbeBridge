@@ -329,13 +329,14 @@ class CheckResult:
     duty_stats: RunningStats
     first_bad: Optional[str]
     first_gap: Optional[str]
+    burst_count: int
     bursts: list[ClockBurst]
     inter_burst_periods_s: list[float]
     inter_burst_extra_gaps_s: list[float]
 
 
 def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float, gap_factor: float,
-                   signal: Optional[str]) -> CheckResult:
+                   signal: Optional[str], max_report_items: int) -> CheckResult:
     expected_period = 1.0 / expected_freq_hz
     min_period = expected_period * (1.0 - tolerance_percent / 100.0)
     max_period = expected_period * (1.0 + tolerance_percent / 100.0)
@@ -358,6 +359,7 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
     missing_cycles_est = 0
     first_bad: Optional[str] = None
     first_gap: Optional[str] = None
+    burst_count = 0
     bursts: list[ClockBurst] = []
     inter_burst_periods_s: list[float] = []
     inter_burst_extra_gaps_s: list[float] = []
@@ -380,19 +382,21 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
         burst_rise_count += 1
 
     def close_burst() -> None:
-        nonlocal burst_start_s, burst_last_rise_s, burst_rise_count
+        nonlocal burst_start_s, burst_last_rise_s, burst_rise_count, burst_count
         if burst_start_s is None or burst_last_rise_s is None or burst_rise_count == 0:
             return
-        bursts.append(
-            ClockBurst(
-                index=len(bursts) + 1,
-                start_s=burst_start_s,
-                last_rise_s=burst_last_rise_s,
-                rise_count=burst_rise_count,
-                period_count=max(0, burst_rise_count - 1),
-                estimated_duration_s=burst_rise_count * expected_period,
+        burst_count += 1
+        if len(bursts) < max_report_items:
+            bursts.append(
+                ClockBurst(
+                    index=burst_count,
+                    start_s=burst_start_s,
+                    last_rise_s=burst_last_rise_s,
+                    rise_count=burst_rise_count,
+                    period_count=max(0, burst_rise_count - 1),
+                    estimated_duration_s=burst_rise_count * expected_period,
+                )
             )
-        )
         burst_start_s = None
         burst_last_rise_s = None
         burst_rise_count = 0
@@ -446,8 +450,9 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
                 start_burst(t)
             elif gap_this_rise:
                 close_burst()
-                inter_burst_periods_s.append(period)
-                inter_burst_extra_gaps_s.append(max(0.0, period - expected_period))
+                if len(inter_burst_periods_s) < max_report_items:
+                    inter_burst_periods_s.append(period)
+                    inter_burst_extra_gaps_s.append(max(0.0, period - expected_period))
                 start_burst(t)
             else:
                 extend_burst(t)
@@ -471,6 +476,7 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
         duty_stats=duty_stats,
         first_bad=first_bad,
         first_gap=first_gap,
+        burst_count=burst_count,
         bursts=bursts,
         inter_burst_periods_s=inter_burst_periods_s,
         inter_burst_extra_gaps_s=inter_burst_extra_gaps_s,
@@ -484,6 +490,7 @@ def main() -> int:
     parser.add_argument("--signal", default=None, help="Signal column/channel name to analyze, e.g. CH3")
     parser.add_argument("--tolerance-percent", type=float, default=5.0, help="Period deviation statistic threshold, default 5%%")
     parser.add_argument("--gap-factor", type=float, default=1.5, help="A period above expected*factor is counted as gap")
+    parser.add_argument("--max-report-items", type=int, default=200, help="Maximum burst/gap detail lines to retain")
     args = parser.parse_args()
 
     expected_hz = args.expected_mhz * 1_000_000.0
@@ -491,7 +498,8 @@ def main() -> int:
         raise SystemExit("expected_mhz must be > 0")
 
     path = Path(args.capture_file)
-    result = check_waveform(path, expected_hz, args.tolerance_percent, args.gap_factor, args.signal)
+    result = check_waveform(path, expected_hz, args.tolerance_percent, args.gap_factor, args.signal,
+                            max(1, args.max_report_items))
     expected_period_ns = 1e9 / expected_hz
 
     print("========== Clock Continuity Report ==========")
@@ -532,15 +540,15 @@ def main() -> int:
     )
     print("")
     print("[bursts]")
-    print(f"burst count: {len(result.bursts)}")
-    for burst in result.bursts[:20]:
+    print(f"burst count: {result.burst_count}")
+    for burst in result.bursts:
         print(
             f"burst {burst.index}: rises={burst.rise_count}, periods={burst.period_count}, "
             f"estimated_duration={burst.estimated_duration_s * 1e6:.3f} us, "
             f"start={burst.start_s:.9f}s, last_rise={burst.last_rise_s:.9f}s"
         )
-    if len(result.bursts) > 20:
-        print(f"... {len(result.bursts) - 20} more bursts omitted")
+    if result.burst_count > len(result.bursts):
+        print(f"... {result.burst_count - len(result.bursts)} more bursts omitted")
 
     print("")
     print("[inter-burst gaps]")
@@ -555,6 +563,8 @@ def main() -> int:
                 f"gap {idx}->{idx + 1}: rise_to_rise={period_s * 1e9:.3f} ns, "
                 f"extra_gap={extra_s * 1e9:.3f} ns"
             )
+        if result.gap_cycles > len(result.inter_burst_periods_s):
+            print(f"... {result.gap_cycles - len(result.inter_burst_periods_s)} more gaps omitted")
 
     print("")
     print("[continuity]")
