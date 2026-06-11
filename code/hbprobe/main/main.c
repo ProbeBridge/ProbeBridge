@@ -1,81 +1,81 @@
-#include <assert.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "driver/gpio.h"
-#include "driver/spi_master.h"
-#include "esp_cpu.h"
+#include "driver/uart.h"
+#include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_check.h"
-#include "esp_err.h"
-#include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_ldo_regulator.h"
-#include "esp_private/gdma.h"
-#include "esp_private/gdma_link.h"
 #include "esp_rom_sys.h"
-#include "esp_rom_gpio.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "hal/axi_dma_ll.h"
-#include "hal/spi_ll.h"
-#include "soc/gpio_pins.h"
-#include "soc/axi_dma_struct.h"
-#include "soc/spi_reg.h"
-#include "soc/spi_struct.h"
-#include "soc/spi_periph.h"
+#include "hal/gpio_ll.h"
+#include "DAP_queue.h"
+#include "hbprobe_dap.h"
+#include "hbprobe_usb.h"
+#include "soc/gpio_struct.h"
+#include "tinyusb.h"
+#include "tinyusb_default_config.h"
+#include "tusb.h"
+#include "device/usbd_pvt.h"
 
-#if SOC_SPI_SCT_SUPPORTED
-#include "esp_private/spi_master_internal.h"
-#endif
+static const char *TAG = "hbprobe";
 
-#define QSPI_HOST               SPI2_HOST
-#define QSPI_CLOCK_HZ           (80 * 1000 * 1000)
-#define QSPI_HW_MAX_BYTES       ((SPI_MS_DATA_BITLEN / 8U) & ~0x3U)
-#define QSPI_SEGMENT_BYTES      QSPI_HW_MAX_BYTES
-#define QSPI_SCT_SEGMENTS       128U
-#define QSPI_BUFFER_256K        (256U * 1024U)
-#define QSPI_BUFFER_128K        (128U * 1024U)
-#define QSPI_BUFFER_64K         (64U * 1024U)
-#define RAW_SCT_SEGMENT_BYTES   32764U
-#define RAW_SCT_DATA_SEGMENTS   2U
-#define RAW_SCT_CONF_SEGMENTS   1U
-#define RAW_SCT_CONF_WORDS      1U
-#define RAW_SCT_CONF_BYTES      (RAW_SCT_CONF_WORDS * sizeof(uint32_t))
-#define RAW_SCT_CONF_RING_BYTES (RAW_SCT_CONF_SEGMENTS * RAW_SCT_CONF_BYTES)
-#define RAW_SCT_CONF_RING_SYNC_BYTES (((RAW_SCT_CONF_RING_BYTES + 63U) / 64U) * 64U)
-#define RAW_SCT_CONF_BITLEN     0U
-#define RAW_SCT_MAGIC           0x2U
-#define RAW_SCT_BITMAP_REGS     0x00000000U
-#define RAW_SCT_RX_DESC_PER_SEG ((RAW_SCT_SEGMENT_BYTES + 4091U) / 4092U)
-#define RAW_SCT_START_DELAY_MS  5000U
+#define DAP_ITF 2
+#define BRIDGE_ITF 3
+#define LA_ITF 4
+#define DAP_OPEN_BIT BIT0
+#define BRIDGE_OPEN_BIT BIT1
+#define LA_OPEN_BIT BIT2
+#define ANY_VENDOR_OPEN_BITS (DAP_OPEN_BIT | BRIDGE_OPEN_BIT | LA_OPEN_BIT)
+#define USB_ITF 0
+#define TX_CHUNK 65024
+#define RX_CHUNK 32768
+#define HBPROBE_TRACE_GPIO_ENABLE 0
+#define TRACE_GPIO_SUBMIT GPIO_NUM_45
+#define TRACE_GPIO_DONE GPIO_NUM_46
+#define TRACE_GPIO_ERROR GPIO_NUM_47
+#define TARGET_UART UART_NUM_1
+#define TARGET_UART_RX_GPIO GPIO_NUM_3
+#define TARGET_UART_TX_GPIO GPIO_NUM_4
+#define TARGET_UART_DEFAULT_BAUD 5000000
+#define CDC_CHUNK 4096
+#define HBPROBE_PIN_TOGGLE_TEST 0
+#define PIN_TOGGLE_SWDIO GPIO_NUM_8
+#define PIN_TOGGLE_SWCLK GPIO_NUM_7
+#define PIN_TOGGLE_SWO GPIO_NUM_5
+#define PIN_TOGGLE_MIRROR_SWDIO GPIO_NUM_47
+#define PIN_TOGGLE_MIRROR_SWCLK GPIO_NUM_48
+#define PIN_TOGGLE_MIRROR_SWO GPIO_NUM_53
 
-#define QSPI_CS_GPIO            GPIO_NUM_28
-#define QSPI_CLK_GPIO           GPIO_NUM_32
-#define QSPI_IO0_GPIO           GPIO_NUM_30
-#define QSPI_IO1_GPIO           GPIO_NUM_31
-#define QSPI_IO2_GPIO           GPIO_NUM_29
-#define QSPI_IO3_GPIO           GPIO_NUM_33
-#define MARKER_GPIO             GPIO_NUM_48
+const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
+const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
+const char **hbprobe_usb_string_descriptor(void);
+int hbprobe_usb_string_descriptor_count(void);
+const uint8_t *hbprobe_usb_fs_config_descriptor(void);
+const uint8_t *hbprobe_usb_hs_config_descriptor(void);
+const uint8_t *hbprobe_usb_ms_os_20_descriptor(void);
+uint16_t hbprobe_usb_ms_os_20_descriptor_len(void);
 
-static spi_device_handle_t s_spi_dev;
-static uint8_t *s_rx_buffer;
-static size_t s_rx_buffer_size;
+static volatile hbprobe_mode_t s_mode = HBPROBE_MODE_IDLE;
+static volatile hbprobe_cdc_mode_t s_cdc_mode = HBPROBE_CDC_MODE_UART;
+static volatile uint32_t s_vendor_open_mask = 0;
+static hbprobe_stats_t s_stats;
+static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
+static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
+static DMA_ATTR DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
+static volatile bool s_dap_response_idle = true;
 static esp_ldo_channel_handle_t s_ldo_vo4;
-static gdma_channel_handle_t s_raw_tx_dma;
-static gdma_channel_handle_t s_raw_rx_dma;
-static gdma_link_list_handle_t s_raw_tx_link;
-static gdma_link_list_handle_t s_raw_rx_link;
-static uint32_t *s_raw_conf_ring;
-static uint8_t *s_raw_rx_ring_buffer;
-static uint32_t s_raw_clock_reg_val;
-static int s_raw_actual_clock_khz;
-static int s_raw_tx_dma_group = -1;
-static int s_raw_tx_dma_channel = -1;
-static int s_raw_rx_dma_group = -1;
-static int s_raw_rx_dma_channel = -1;
 
 static void board_power_init(void)
 {
@@ -86,552 +86,679 @@ static void board_power_init(void)
     };
 
     ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo4_config, &s_ldo_vo4));
-    printf("board power: ESP_LDO_VO4 configured to 3.3V for VDDPST_5/GPIO48 domain\n");
+    ESP_LOGI(TAG, "ESP_LDO_VO4 configured to 3.3 V for board pad domain");
 }
 
-static void marker_init(void)
+static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
 {
-    ESP_ERROR_CHECK(gpio_reset_pin(MARKER_GPIO));
-    ESP_ERROR_CHECK(gpio_set_direction(MARKER_GPIO, GPIO_MODE_OUTPUT));
-    ESP_ERROR_CHECK(gpio_set_drive_capability(MARKER_GPIO, GPIO_DRIVE_CAP_3));
-    ESP_ERROR_CHECK(gpio_set_level(MARKER_GPIO, 0));
-}
-
-static void qspi_data_pull_init(void)
-{
-    const gpio_num_t data_pins[] = {
-        QSPI_IO0_GPIO,
-        QSPI_IO1_GPIO,
-        QSPI_IO2_GPIO,
-        QSPI_IO3_GPIO,
-    };
-
-    for (size_t i = 0; i < sizeof(data_pins) / sizeof(data_pins[0]); i++) {
-        ESP_ERROR_CHECK(gpio_reset_pin(data_pins[i]));
-        ESP_ERROR_CHECK(gpio_set_pull_mode(data_pins[i], GPIO_PULLDOWN_ONLY));
-    }
-}
-
-static void allocate_rx_buffer(void)
-{
-    const size_t candidates[] = {
-        QSPI_BUFFER_256K,
-        QSPI_BUFFER_128K,
-        QSPI_BUFFER_64K,
-    };
-
-    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-        size_t alloc_size = candidates[i];
-        if (alloc_size > QSPI_HW_MAX_BYTES) {
-            alloc_size = QSPI_HW_MAX_BYTES;
-        }
-        uint8_t *buf = heap_caps_malloc(alloc_size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (buf) {
-            s_rx_buffer = buf;
-            s_rx_buffer_size = alloc_size;
-            memset(s_rx_buffer, 0, s_rx_buffer_size);
-            return;
-        }
-    }
-
-    printf("error: no DMA internal RX buffer available\n");
-    abort();
-}
-
-static void init_qspi_bus(void)
-{
-    spi_bus_config_t bus_cfg = {
-        .data0_io_num = QSPI_IO0_GPIO,
-        .data1_io_num = QSPI_IO1_GPIO,
-        .sclk_io_num = QSPI_CLK_GPIO,
-        .data2_io_num = QSPI_IO2_GPIO,
-        .data3_io_num = QSPI_IO3_GPIO,
-        .data4_io_num = -1,
-        .data5_io_num = -1,
-        .data6_io_num = -1,
-        .data7_io_num = -1,
-        .data_io_default_level = false,
-        .max_transfer_sz = (int)s_rx_buffer_size,
-        .flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_QUAD,
-        .isr_cpu_id = ESP_INTR_CPU_AFFINITY_AUTO,
-        .intr_flags = 0,
-    };
-
-    spi_device_interface_config_t dev_cfg = {
-        .command_bits = 0,
-        .address_bits = 0,
-        .dummy_bits = 0,
-        .mode = 0,
-        .clock_source = SPI_CLK_SRC_DEFAULT,
-        .clock_speed_hz = QSPI_CLOCK_HZ,
-        .input_delay_ns = 0,
-        .sample_point = SPI_SAMPLING_POINT_PHASE_0,
-        .spics_io_num = QSPI_CS_GPIO,
-        .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_NO_DUMMY,
-        .queue_size = 2,
-        .pre_cb = NULL,
-        .post_cb = NULL,
-    };
-
-    ESP_ERROR_CHECK(spi_bus_initialize(QSPI_HOST, &bus_cfg, SPI_DMA_CH_AUTO));
-    ESP_ERROR_CHECK(spi_bus_add_device(QSPI_HOST, &dev_cfg, &s_spi_dev));
-}
-
-static void dump_pin_configuration(void)
-{
-    uint64_t mask = 0;
-
-    mask |= BIT64(QSPI_CS_GPIO);
-    mask |= BIT64(QSPI_CLK_GPIO);
-    mask |= BIT64(QSPI_IO0_GPIO);
-    mask |= BIT64(QSPI_IO1_GPIO);
-    mask |= BIT64(QSPI_IO2_GPIO);
-    mask |= BIT64(QSPI_IO3_GPIO);
-    mask |= BIT64(MARKER_GPIO);
-
-    ESP_ERROR_CHECK(gpio_dump_io_configuration(stdout, mask));
-}
-
-static int get_actual_clock_khz(void)
-{
-    int actual_freq_khz = 0;
-    if (spi_device_get_actual_freq(s_spi_dev, &actual_freq_khz) != ESP_OK) {
-        actual_freq_khz = 0;
-    }
-    return actual_freq_khz;
-}
-
-static void run_single_80mhz(void)
-{
-    spi_transaction_t trans = {
-        .flags = SPI_TRANS_MODE_QIO,
-        .cmd = 0,
-        .addr = 0,
-        .length = 0,
-        .rxlength = s_rx_buffer_size * 8U,
-        .tx_buffer = NULL,
-        .rx_buffer = s_rx_buffer,
-    };
-
-    printf("mode=single_80mhz actual_clock_khz=%d segment_bytes=%u total_bytes=%u start\n",
-           get_actual_clock_khz(),
-           (unsigned)s_rx_buffer_size,
-           (unsigned)s_rx_buffer_size);
-
-    memset(s_rx_buffer, 0, s_rx_buffer_size);
-    uint32_t start_ccount = esp_cpu_get_cycle_count();
-    esp_err_t ret = spi_device_polling_transmit(s_spi_dev, &trans);
-    uint32_t end_ccount = esp_cpu_get_cycle_count();
-
-    uint32_t duration_us = (end_ccount - start_ccount) / esp_rom_get_cpu_ticks_per_us();
-    printf("mode=single_80mhz result=%s duration_us=%" PRIu32 " bytes=%u actual_clock_khz=%d\n",
-           esp_err_to_name(ret),
-           duration_us,
-           (unsigned)s_rx_buffer_size,
-           get_actual_clock_khz());
-}
-
-static void run_sct128_80mhz(void)
-{
-#if SOC_SPI_SCT_SUPPORTED
-    spi_multi_transaction_t *segments = heap_caps_calloc(QSPI_SCT_SEGMENTS,
-                                                         sizeof(spi_multi_transaction_t),
-                                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!segments) {
-        printf("mode=sct128_80mhz result=ESP_ERR_NO_MEM allocating segment descriptors\n");
-        return;
-    }
-
-    for (uint32_t i = 0; i < QSPI_SCT_SEGMENTS; i++) {
-        segments[i].base.flags = SPI_TRANS_MODE_QIO;
-        segments[i].base.rxlength = QSPI_SEGMENT_BYTES * 8U;
-        segments[i].base.rx_buffer = s_rx_buffer;
-        segments[i].sct_gap_len = 0;
-    }
-
-    esp_err_t ret = spi_bus_multi_trans_mode_enable(s_spi_dev, true);
-    if (ret != ESP_OK) {
-        printf("mode=sct128_80mhz result=%s at=multi_trans_enable actual_clock_khz=%d\n",
-               esp_err_to_name(ret), get_actual_clock_khz());
-        free(segments);
-        return;
-    }
-
-    printf("mode=sct128_80mhz actual_clock_khz=%d segment_bytes=%u total_bytes=%u start\n",
-           get_actual_clock_khz(),
-           (unsigned)QSPI_SEGMENT_BYTES,
-           (unsigned)(QSPI_SEGMENT_BYTES * QSPI_SCT_SEGMENTS));
-
-    spi_multi_transaction_t *ret_segments = NULL;
-    gpio_set_level(MARKER_GPIO, 1);
-    uint32_t start_ccount = esp_cpu_get_cycle_count();
-    ret = spi_device_queue_multi_trans(s_spi_dev, segments, QSPI_SCT_SEGMENTS, portMAX_DELAY);
-    if (ret == ESP_OK) {
-        ret = spi_device_get_multi_trans_result(s_spi_dev, &ret_segments, portMAX_DELAY);
-    }
-    uint32_t end_ccount = esp_cpu_get_cycle_count();
-    gpio_set_level(MARKER_GPIO, 0);
-
-    uint32_t duration_us = (end_ccount - start_ccount) / esp_rom_get_cpu_ticks_per_us();
-    printf("mode=sct128_80mhz result=%s duration_us=%" PRIu32
-           " segment_bytes=%u total_bytes=%u ret_match=%u actual_clock_khz=%d\n",
-           esp_err_to_name(ret),
-           duration_us,
-           (unsigned)QSPI_SEGMENT_BYTES,
-           (unsigned)(QSPI_SEGMENT_BYTES * QSPI_SCT_SEGMENTS),
-           (unsigned)(ret_segments == segments),
-           get_actual_clock_khz());
-
-    esp_err_t dis_ret = spi_bus_multi_trans_mode_enable(s_spi_dev, false);
-    printf("mode=sct128_80mhz disable_result=%s\n", esp_err_to_name(dis_ret));
-    free(segments);
+#if HBPROBE_TRACE_GPIO_ENABLE
+    gpio_set_level(gpio_num, 1);
+    gpio_set_level(gpio_num, 0);
 #else
-    printf("mode=sct128_80mhz result=ESP_ERR_NOT_SUPPORTED reason=SOC_SPI_SCT_SUPPORTED_is_0\n");
+    (void)gpio_num;
 #endif
 }
 
-static void raw_qspi_gpio_init(void)
+#if HBPROBE_PIN_TOGGLE_TEST
+static void IRAM_ATTR pin_toggle_test_loop(void)
 {
-    const spi_signal_conn_t *sig = &spi_periph_signal[QSPI_HOST];
-    const struct {
-        gpio_num_t gpio;
-        int out_sig;
-        int in_sig;
-        bool output_en;
-        bool input_en;
-    } pins[] = {
-        {QSPI_CS_GPIO,  sig->spics_out[0], sig->spics_in,  true,  true},
-        {QSPI_CLK_GPIO, sig->spiclk_out,   sig->spiclk_in, true,  false},
-        {QSPI_IO0_GPIO, sig->spid_out,     sig->spid_in,   true,  true},
-        {QSPI_IO1_GPIO, sig->spiq_out,     sig->spiq_in,   true,  true},
-        {QSPI_IO2_GPIO, sig->spiwp_out,    sig->spiwp_in,  true,  true},
-        {QSPI_IO3_GPIO, sig->spihd_out,    sig->spihd_in,  true,  true},
+    const gpio_config_t pin_config = {
+        .pin_bit_mask = BIT64(PIN_TOGGLE_SWDIO) | BIT64(PIN_TOGGLE_SWCLK) | BIT64(PIN_TOGGLE_SWO) |
+                        BIT64(PIN_TOGGLE_MIRROR_SWDIO) | BIT64(PIN_TOGGLE_MIRROR_SWCLK) |
+                        BIT64(PIN_TOGGLE_MIRROR_SWO),
+        .mode = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&pin_config));
+    gpio_set_drive_capability(PIN_TOGGLE_SWDIO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_SWCLK, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_SWO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWDIO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWCLK, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(PIN_TOGGLE_MIRROR_SWO, GPIO_DRIVE_CAP_3);
+
+    while (true) {
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWDIO, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWCLK, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWO, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWDIO, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWCLK, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWO, 1);
+        esp_rom_delay_us(5);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWDIO, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWCLK, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_SWO, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWDIO, 0);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWCLK, 1);
+        gpio_ll_set_level(&GPIO, PIN_TOGGLE_MIRROR_SWO, 0);
+        esp_rom_delay_us(5);
+    }
+}
+#endif
+
+static void fill_tx_pattern(void)
+{
+    for (size_t i = 0; i < sizeof(s_tx_buf); ++i) {
+        s_tx_buf[i] = (uint8_t)(i ^ (i >> 8) ^ 0xA5);
+    }
+}
+
+static void reset_stats(void)
+{
+    memset(&s_stats, 0, sizeof(s_stats));
+    s_stats.magic = HBPROBE_STATS_MAGIC;
+    s_stats.version = 1;
+    s_stats.mode = s_mode;
+}
+
+static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
+{
+    if (s_mode != HBPROBE_MODE_SOURCE || s_vendor_open_mask == 0) {
+        return false;
+    }
+
+    if (!usbd_edpt_claim(0, ep_addr)) {
+        trace_pulse(TRACE_GPIO_ERROR);
+        return false;
+    }
+
+    trace_pulse(TRACE_GPIO_SUBMIT);
+    if (!usbd_edpt_xfer(0, ep_addr, s_tx_buf, sizeof(s_tx_buf))) {
+        usbd_edpt_release(0, ep_addr);
+        trace_pulse(TRACE_GPIO_ERROR);
+        return false;
+    }
+
+    s_stats.tx_bytes += sizeof(s_tx_buf);
+    s_stats.tx_packets++;
+    return true;
+}
+
+static void IRAM_ATTR source_submit_all(void)
+{
+    if (s_vendor_open_mask & DAP_OPEN_BIT) {
+        source_submit_ep(HBPROBE_BULK_EP_IN);
+    }
+    if (s_vendor_open_mask & BRIDGE_OPEN_BIT) {
+        source_submit_ep(HBPROBE_BRIDGE_EP_IN);
+        source_submit_ep(HBPROBE_BRIDGE_EP_IN1);
+    }
+    if (s_vendor_open_mask & LA_OPEN_BIT) {
+        source_submit_ep(HBPROBE_LA_EP_IN0);
+        source_submit_ep(HBPROBE_LA_EP_IN1);
+    }
+}
+
+static uint8_t *IRAM_ATTR sink_buf_for_ep(uint8_t ep_addr)
+{
+    if (ep_addr == HBPROBE_BRIDGE_EP_OUT) {
+        return s_rx_bridge_buf;
+    }
+    if (ep_addr == HBPROBE_BRIDGE_EP_OUT1) {
+        return s_rx_bridge1_buf;
+    }
+    if (ep_addr == HBPROBE_LA_EP_OUT) {
+        return s_rx_la_buf;
+    }
+    return s_rx_dap_buf;
+}
+
+static bool IRAM_ATTR sink_submit_out_ep(uint8_t ep_addr)
+{
+    if (s_vendor_open_mask == 0) {
+        return false;
+    }
+    if (!usbd_edpt_claim(0, ep_addr)) {
+        return false;
+    }
+    if (!usbd_edpt_xfer(0, ep_addr, sink_buf_for_ep(ep_addr), RX_CHUNK)) {
+        usbd_edpt_release(0, ep_addr);
+        return false;
+    }
+    return true;
+}
+
+static void target_uart_init(void)
+{
+    const uart_config_t uart_config = {
+        .baud_rate = TARGET_UART_DEFAULT_BAUD,
+        .data_bits = UART_DATA_8_BITS,
+        .parity = UART_PARITY_DISABLE,
+        .stop_bits = UART_STOP_BITS_1,
+        .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
+        .source_clk = UART_SCLK_DEFAULT,
     };
 
-    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
-        ESP_ERROR_CHECK(gpio_reset_pin(pins[i].gpio));
-        ESP_ERROR_CHECK(gpio_set_pull_mode(pins[i].gpio, GPIO_PULLDOWN_ONLY));
-        ESP_ERROR_CHECK(gpio_set_drive_capability(pins[i].gpio, GPIO_DRIVE_CAP_3));
-        if (pins[i].output_en) {
-            esp_rom_gpio_connect_out_signal(pins[i].gpio, pins[i].out_sig, false, false);
+    ESP_ERROR_CHECK(uart_driver_install(TARGET_UART, 64 * 1024, 16 * 1024, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(TARGET_UART, &uart_config));
+    ESP_ERROR_CHECK(uart_set_pin(TARGET_UART, TARGET_UART_TX_GPIO, TARGET_UART_RX_GPIO,
+                                 UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+}
+
+static void IRAM_ATTR sink_submit_all_out(void)
+{
+    if (s_vendor_open_mask & DAP_OPEN_BIT) {
+        sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+    }
+    if (s_vendor_open_mask & BRIDGE_OPEN_BIT) {
+        sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT);
+        sink_submit_out_ep(HBPROBE_BRIDGE_EP_OUT1);
+    }
+    if (s_vendor_open_mask & LA_OPEN_BIT) {
+        sink_submit_out_ep(HBPROBE_LA_EP_OUT);
+    }
+}
+
+static bool dap_send_next_response(void)
+{
+    uint8_t *send_buf = NULL;
+    size_t send_len = 0;
+
+    if (!DAP_queue_get_send_buf(&s_dap_cmd_queue, &send_buf, &send_len)) {
+        s_dap_response_idle = true;
+        return false;
+    }
+
+    if (send_len == 0 || !usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
+        s_dap_response_idle = true;
+        return false;
+    }
+
+    esp_err_t tx_sync = esp_cache_msync(send_buf, send_len,
+                                        ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    if (tx_sync != ESP_OK) {
+        trace_pulse(TRACE_GPIO_ERROR);
+    }
+
+    s_dap_response_idle = false;
+    if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, send_buf, send_len)) {
+        usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
+        s_dap_response_idle = true;
+        return false;
+    }
+
+    return true;
+}
+
+static void device_event_handler(tinyusb_event_t *event, void *arg)
+{
+    (void)arg;
+    switch (event->id) {
+    case TINYUSB_EVENT_ATTACHED:
+        ESP_LOGI(TAG, "USB attached on rhport %u", event->rhport);
+        break;
+    case TINYUSB_EVENT_DETACHED:
+        ESP_LOGI(TAG, "USB detached on rhport %u", event->rhport);
+        break;
+    default:
+        break;
+    }
+}
+
+static void set_mode(hbprobe_mode_t mode)
+{
+    if (mode > HBPROBE_MODE_ECHO) {
+        mode = HBPROBE_MODE_IDLE;
+    }
+    s_mode = mode;
+    s_stats.mode = mode;
+    if (mode == HBPROBE_MODE_SOURCE) {
+        source_submit_all();
+    } else if (mode == HBPROBE_MODE_SINK || mode == HBPROBE_MODE_ECHO) {
+        sink_submit_all_out();
+    }
+}
+
+bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
+                                tusb_control_request_t const *request)
+{
+    if (stage != CONTROL_STAGE_SETUP ||
+        request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) {
+        return true;
+    }
+
+    switch (request->bRequest) {
+    case HBPROBE_REQ_SET_MODE:
+        set_mode((hbprobe_mode_t)request->wValue);
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_RESET:
+        reset_stats();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_GET_STATS:
+        s_stats.mode = s_mode;
+        s_stats.usb_speed = tud_speed_get();
+        return tud_control_xfer(rhport, request, &s_stats, sizeof(s_stats));
+
+    case HBPROBE_REQ_SET_CDC_MODE:
+        if (request->wValue <= HBPROBE_CDC_MODE_BIDIR) {
+            s_cdc_mode = (hbprobe_cdc_mode_t)request->wValue;
+        } else {
+            s_cdc_mode = HBPROBE_CDC_MODE_UART;
         }
-        if (pins[i].input_en) {
-            esp_rom_gpio_connect_in_signal(pins[i].gpio, pins[i].in_sig, false);
-        }
-    }
+        return tud_control_status(rhport, request);
 
-    esp_rom_gpio_connect_in_signal(GPIO_MATRIX_CONST_ONE_INPUT, sig->spics_in, false);
-}
+    case HBPROBE_REQ_SET_SWO_SYNTHETIC:
+        hbprobe_swo_set_synthetic(request->wValue != 0);
+        return tud_control_status(rhport, request);
 
-static void raw_conf_init_one(uint32_t *conf)
-{
-    uint32_t pos = 0;
+    case HBPROBE_REQ_SET_SWO_RX_BACKEND:
+        hbprobe_swo_set_rx_backend((uint8_t)request->wValue);
+        return tud_control_status(rhport, request);
 
-    // TRM 43.5.9.5 BM table: bitmap 0 keeps all segment registers unchanged.
-    // Current GPSPI2 registers already describe the repeated RX-only data phase.
-    conf[pos++] = (RAW_SCT_MAGIC << 28) | RAW_SCT_BITMAP_REGS;
+    case HBPROBE_REQ_SET_SWD_SPI_ACCEL:
+        hbprobe_swd_spi_accel_set(request->wValue != 0, request->wIndex);
+        return tud_control_status(rhport, request);
 
-    assert(pos == RAW_SCT_CONF_WORDS);
-}
+    case HBPROBE_REQ_MS_OS_20:
+        return tud_control_xfer(rhport, request,
+                                (void *)hbprobe_usb_ms_os_20_descriptor(),
+                                hbprobe_usb_ms_os_20_descriptor_len());
 
-static esp_err_t raw_conf_ring_alloc(void)
-{
-    s_raw_conf_ring = heap_caps_aligned_calloc(64, 1, RAW_SCT_CONF_RING_SYNC_BYTES,
-                                               MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!s_raw_conf_ring) {
-        return ESP_ERR_NO_MEM;
-    }
-
-    for (uint32_t i = 0; i < RAW_SCT_CONF_SEGMENTS; i++) {
-        raw_conf_init_one(&s_raw_conf_ring[i * RAW_SCT_CONF_WORDS]);
-    }
-    return esp_cache_msync(s_raw_conf_ring, RAW_SCT_CONF_RING_SYNC_BYTES,
-                           ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-}
-
-static esp_err_t raw_gdma_init(void)
-{
-    gdma_channel_alloc_config_t alloc_config = {};
-    gdma_transfer_config_t trans_cfg = {
-        .max_data_burst_size = 32,
-        .access_ext_mem = false,
-    };
-    ESP_RETURN_ON_ERROR(gdma_new_axi_channel(&alloc_config, &s_raw_tx_dma, NULL), "raw_qspi", "alloc tx gdma");
-    ESP_RETURN_ON_ERROR(gdma_new_axi_channel(&alloc_config, NULL, &s_raw_rx_dma), "raw_qspi", "alloc rx gdma");
-    ESP_RETURN_ON_ERROR(gdma_connect(s_raw_tx_dma, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_SPI, 2)), "raw_qspi", "connect tx");
-    ESP_RETURN_ON_ERROR(gdma_connect(s_raw_rx_dma, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_SPI, 2)), "raw_qspi", "connect rx");
-    gdma_strategy_config_t tx_strategy = {
-        .owner_check = false,
-        .auto_update_desc = false,
-        .eof_till_data_popped = true,
-    };
-    gdma_strategy_config_t rx_strategy = {
-        .owner_check = false,
-        .auto_update_desc = true,
-    };
-    ESP_RETURN_ON_ERROR(gdma_apply_strategy(s_raw_tx_dma, &tx_strategy), "raw_qspi", "tx strategy");
-    ESP_RETURN_ON_ERROR(gdma_apply_strategy(s_raw_rx_dma, &rx_strategy), "raw_qspi", "rx strategy");
-    ESP_RETURN_ON_ERROR(gdma_config_transfer(s_raw_tx_dma, &trans_cfg), "raw_qspi", "tx transfer cfg");
-    ESP_RETURN_ON_ERROR(gdma_config_transfer(s_raw_rx_dma, &trans_cfg), "raw_qspi", "rx transfer cfg");
-    ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(s_raw_tx_dma, &s_raw_tx_dma_group, &s_raw_tx_dma_channel),
-                        "raw_qspi", "tx channel id");
-    ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(s_raw_rx_dma, &s_raw_rx_dma_group, &s_raw_rx_dma_channel),
-                        "raw_qspi", "rx channel id");
-
-    s_raw_rx_ring_buffer = heap_caps_aligned_calloc(4, RAW_SCT_DATA_SEGMENTS, RAW_SCT_SEGMENT_BYTES,
-                                                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    ESP_RETURN_ON_FALSE(s_raw_rx_ring_buffer, ESP_ERR_NO_MEM, "raw_qspi", "alloc rx ring buffer");
-
-    gdma_link_list_config_t tx_link_cfg = {
-        .num_items = RAW_SCT_CONF_SEGMENTS,
-        .item_alignment = 16,
-    };
-    gdma_link_list_config_t rx_link_cfg = {
-        .num_items = RAW_SCT_DATA_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG,
-        .item_alignment = 16,
-    };
-    ESP_RETURN_ON_ERROR(gdma_new_link_list(&tx_link_cfg, &s_raw_tx_link), "raw_qspi", "new tx link");
-    ESP_RETURN_ON_ERROR(gdma_new_link_list(&rx_link_cfg, &s_raw_rx_link), "raw_qspi", "new rx link");
-
-    gdma_buffer_mount_config_t tx_mounts[RAW_SCT_CONF_SEGMENTS] = {};
-    gdma_buffer_mount_config_t rx_mounts[RAW_SCT_DATA_SEGMENTS] = {};
-    for (uint32_t i = 0; i < RAW_SCT_CONF_SEGMENTS; i++) {
-        tx_mounts[i].buffer = &s_raw_conf_ring[i * RAW_SCT_CONF_WORDS];
-        tx_mounts[i].buffer_alignment = 4;
-        tx_mounts[i].length = RAW_SCT_CONF_BYTES;
-        tx_mounts[i].flags.mark_eof = 1;
-        tx_mounts[i].flags.mark_final = (i == RAW_SCT_CONF_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
-    }
-
-    for (uint32_t i = 0; i < RAW_SCT_DATA_SEGMENTS; i++) {
-        rx_mounts[i].buffer = &s_raw_rx_ring_buffer[i * RAW_SCT_SEGMENT_BYTES];
-        rx_mounts[i].buffer_alignment = 4;
-        rx_mounts[i].length = RAW_SCT_SEGMENT_BYTES;
-        rx_mounts[i].flags.mark_eof = 1;
-        rx_mounts[i].flags.mark_final = (i == RAW_SCT_DATA_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
-    }
-
-    int end_idx = 0;
-    ESP_RETURN_ON_ERROR(gdma_link_mount_buffers(s_raw_tx_link, 0, tx_mounts, RAW_SCT_CONF_SEGMENTS, &end_idx),
-                        "raw_qspi", "mount tx");
-    ESP_RETURN_ON_ERROR(gdma_link_mount_buffers(s_raw_rx_link, 0, rx_mounts, RAW_SCT_DATA_SEGMENTS, &end_idx),
-                        "raw_qspi", "mount rx");
-    return ESP_OK;
-}
-
-static void raw_spi_prepare_registers(uint32_t clock_reg_val)
-{
-    spi_dev_t *hw = &GPSPI2;
-
-    _spi_ll_enable_bus_clock(QSPI_HOST, true);
-    _spi_ll_enable_clock(QSPI_HOST, true);
-
-    hw->slave.slave_mode = 0;
-    hw->slave.dma_seg_magic_value = RAW_SCT_MAGIC;
-    hw->slave.usr_conf = 0;
-    // TRM 43.5.9.5: SPI_CONF_BITLEN controls CONF-state CS high time.
-    // Start with a nonzero conservative value; reduce after SCT starts reliably.
-    hw->cmd.conf_bitlen = RAW_SCT_CONF_BITLEN;
-    hw->clock.val = clock_reg_val;
-
-    hw->user.usr_command = 0;
-    hw->user.usr_addr = 0;
-    hw->user.usr_dummy = 0;
-    hw->user.usr_mosi = 0;
-    // Infinite empty-CONF SCT: the current register image is the repeated data
-    // phase; each CONF buffer only validates magic and leaves this image intact.
-    hw->user.usr_miso = 1;
-    hw->user.usr_conf_nxt = 1;
-    hw->user.fwrite_dual = 0;
-    hw->user.fwrite_quad = 1;
-    hw->user.fwrite_oct = 0;
-    hw->user1.mst_wfull_err_end_en = 0;
-    hw->ctrl.fread_dual = 0;
-    hw->ctrl.fread_quad = 1;
-    hw->ctrl.fread_oct = 0;
-    hw->ms_dlen.ms_data_bitlen = RAW_SCT_SEGMENT_BYTES * 8U - 1U;
-    hw->dma_conf.rx_eof_en = 0;
-    hw->dma_conf.dma_rx_ena = 1;
-    hw->dma_conf.dma_tx_ena = 0;
-    hw->dma_int_clr.val = UINT32_MAX;
-    hw->dma_int_ena.val = 0;
-    hw->dma_int_ena.dma_seg_trans_done_int = 1;
-
-    hw->cmd.update = 1;
-    while (hw->cmd.update) {
+    default:
+        return false;
     }
 }
 
-static void raw_spi_reset_afifo_before_start(spi_dev_t *hw)
+void tud_vendor_rx_cb(uint8_t itf, const uint8_t *buffer, uint16_t bufsize)
 {
-    // TRM 43.5.9.5 step 15: reset DMA TX AFIFO, BUF TX AFIFO, and RX AFIFO
-    // after DMA links are started and before SPI_USR starts the transfer.
-    hw->dma_conf.dma_afifo_rst = 1;
-    hw->dma_conf.buf_afifo_rst = 1;
-    hw->dma_conf.rx_afifo_rst = 1;
-    hw->dma_conf.dma_afifo_rst = 0;
-    hw->dma_conf.buf_afifo_rst = 0;
-    hw->dma_conf.rx_afifo_rst = 0;
-}
+    (void)itf;
 
-static uint32_t raw_count_dma_owned(gdma_link_list_handle_t link, uint32_t count)
-{
-    uint32_t dma_owned = 0;
-
-    for (uint32_t i = 0; i < count; i++) {
-        gdma_lli_owner_t owner = GDMA_LLI_OWNER_CPU;
-        if (gdma_link_get_owner(link, (int)i, &owner) == ESP_OK && owner == GDMA_LLI_OWNER_DMA) {
-            dma_owned++;
-        }
-    }
-
-    return dma_owned;
-}
-
-static void raw_dump_axi_dma_state(void)
-{
-    if (s_raw_tx_dma_channel < 0 || s_raw_rx_dma_channel < 0) {
+    hbprobe_mode_t mode = s_mode;
+    if (mode == HBPROBE_MODE_SINK) {
+        s_stats.rx_bytes += bufsize;
+        s_stats.rx_packets++;
         return;
     }
 
-    volatile axi_dma_out_reg_t *tx = &AXI_DMA.out[s_raw_tx_dma_channel];
-    volatile axi_dma_in_reg_t *rx = &AXI_DMA.in[s_raw_rx_dma_channel];
+    if (mode == HBPROBE_MODE_ECHO) {
+        s_stats.rx_bytes += bufsize;
+        s_stats.rx_packets++;
 
-    printf("axi_dma tx_ch=%d rx_ch=%d tx_raw=0x%08" PRIx32 " tx_conf0=0x%08" PRIx32
-           " tx_conf1=0x%08" PRIx32 " tx_fifo=0x%08" PRIx32
-           " tx_link1=0x%08" PRIx32 " tx_link2=0x%08" PRIx32
-           " tx_state=0x%08" PRIx32 " tx_eof_desc=0x%08" PRIx32
-           " tx_dscr=0x%08" PRIx32 " tx_bf0=0x%08" PRIx32 " tx_bf1=0x%08" PRIx32
-           " rx_raw=0x%08" PRIx32 " rx_conf0=0x%08" PRIx32 " rx_conf1=0x%08" PRIx32
-           " rx_fifo=0x%08" PRIx32 " rx_link1=0x%08" PRIx32 " rx_link2=0x%08" PRIx32
-           " rx_state=0x%08" PRIx32 " rx_eof_desc=0x%08" PRIx32
-           " rx_dscr=0x%08" PRIx32 " rx_bf0=0x%08" PRIx32 " rx_bf1=0x%08" PRIx32 "\n",
-           s_raw_tx_dma_channel,
-           s_raw_rx_dma_channel,
-           tx->intr.raw.val,
-           tx->conf.out_conf0.val,
-           tx->conf.out_conf1.val,
-           tx->conf.outfifo_status.val,
-           tx->conf.out_link1.val,
-           tx->conf.out_link2.val,
-           tx->conf.out_state.val,
-           tx->conf.out_eof_des_addr.val,
-           tx->conf.out_dscr.val,
-           tx->conf.out_dscr_bf0.val,
-           tx->conf.out_dscr_bf1.val,
-           rx->intr.raw.val,
-           rx->conf.in_conf0.val,
-           rx->conf.in_conf1.val,
-           rx->conf.infifo_status.val,
-           rx->conf.in_link1.val,
-           rx->conf.in_link2.val,
-           rx->conf.in_state.val,
-           rx->conf.in_suc_eof_des_addr.val,
-           rx->conf.in_dscr.val,
-           rx->conf.in_dscr_bf0.val,
-           rx->conf.in_dscr_bf1.val);
+        uint32_t off = 0;
+        while (off < bufsize) {
+            uint32_t written = tud_vendor_n_write(USB_ITF, buffer + off, bufsize - off);
+            if (written == 0) {
+                s_stats.rx_dropped += bufsize - off;
+                break;
+            }
+            off += written;
+            s_stats.tx_bytes += written;
+        }
+        if (off > 0) {
+            tud_vendor_n_write_flush(USB_ITF);
+            s_stats.tx_packets++;
+        }
+    }
 }
 
-static void run_raw_ring_80mhz(void)
+void IRAM_ATTR tud_vendor_tx_cb(uint8_t itf, uint32_t sent_bytes)
 {
-    s_raw_clock_reg_val = GPSPI2.clock.val;
-    s_raw_actual_clock_khz = get_actual_clock_khz();
-    printf("mode=raw_ring_80mhz phase=release_spi_driver driver_actual_clock_khz=%d driver_clock_reg=0x%08" PRIx32 "\n",
-           s_raw_actual_clock_khz,
-           s_raw_clock_reg_val);
-    ESP_ERROR_CHECK(spi_bus_remove_device(s_spi_dev));
-    s_spi_dev = NULL;
-    ESP_ERROR_CHECK(spi_bus_free(QSPI_HOST));
+    (void)itf;
+    (void)sent_bytes;
+    source_submit_ep(HBPROBE_BULK_EP_IN);
+}
 
-    raw_qspi_gpio_init();
-    raw_spi_prepare_registers(s_raw_clock_reg_val);
-    ESP_ERROR_CHECK(raw_conf_ring_alloc());
-    ESP_ERROR_CHECK(raw_gdma_init());
+static void la_init(void)
+{
+}
 
-    spi_dev_t *hw = &GPSPI2;
-    ESP_ERROR_CHECK(gdma_reset(s_raw_tx_dma));
-    ESP_ERROR_CHECK(gdma_reset(s_raw_rx_dma));
-    spi_ll_infifo_full_clr(hw);
-    spi_ll_dma_rx_enable(hw, true);
-    ESP_ERROR_CHECK(gdma_start(s_raw_rx_dma, gdma_link_get_head_addr(s_raw_rx_link)));
-    spi_ll_outfifo_empty_clr(hw);
-    spi_ll_dma_tx_enable(hw, true);
-    ESP_ERROR_CHECK(gdma_start(s_raw_tx_dma, gdma_link_get_head_addr(s_raw_tx_link)));
-    // TRM 43.5.9.5 step 12: enable CONF state after TX/RX DMA links are active.
-    hw->slave.usr_conf = 1;
-    raw_spi_reset_afifo_before_start(hw);
+static bool la_deinit(void)
+{
+    return true;
+}
 
-    printf("mode=raw_empty_conf_ring_80mhz actual_clock_khz=%d segment_bytes=%u data_segments=%u conf_segments=%u"
-           " tx_desc=%u rx_desc=%u conf_bytes=%u conf_words=%u magic=%u conf0=0x%08" PRIx32
-           " slave=0x%08" PRIx32 " cmd=0x%08" PRIx32 " dma_conf=0x%08" PRIx32
-           " tx_head=0x%08" PRIxPTR " rx_head=0x%08" PRIxPTR
-           " tx_dma_g=%d tx_dma_ch=%d rx_dma_g=%d rx_dma_ch=%d start_infinite\n",
-           s_raw_actual_clock_khz,
-           (unsigned)RAW_SCT_SEGMENT_BYTES,
-           (unsigned)RAW_SCT_DATA_SEGMENTS,
-           (unsigned)RAW_SCT_CONF_SEGMENTS,
-           (unsigned)RAW_SCT_CONF_SEGMENTS,
-           (unsigned)(RAW_SCT_DATA_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG),
-           (unsigned)RAW_SCT_CONF_BYTES,
-           (unsigned)RAW_SCT_CONF_WORDS,
-           (unsigned)RAW_SCT_MAGIC,
-           s_raw_conf_ring[0],
-           hw->slave.val,
-           hw->cmd.val,
-           hw->dma_conf.val,
-           gdma_link_get_head_addr(s_raw_tx_link),
-           gdma_link_get_head_addr(s_raw_rx_link),
-           s_raw_tx_dma_group,
-           s_raw_tx_dma_channel,
-           s_raw_rx_dma_group,
-           s_raw_rx_dma_channel);
+static void la_reset(uint8_t rhport)
+{
+    (void)rhport;
+    s_vendor_open_mask = 0;
+    DAP_queue_init(&s_dap_cmd_queue);
+    s_dap_response_idle = true;
+}
 
-    hw->cmd.usr = 1;
-    raw_dump_axi_dma_state();
+static bool vendor_itf_supported(uint8_t itf)
+{
+    return itf == DAP_ITF || itf == BRIDGE_ITF || itf == LA_ITF;
+}
 
-    for (uint32_t sec = 1; sec <= 10; sec++) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        printf("mode=raw_empty_conf_ring_80mhz t=%u cmd_usr=%u seg_done=%u magic_err=%u"
-               " in_full=%u out_empty=%u rx_wfull=%u trans_done=%u"
-               " tx_dma_owned=%u rx_dma_owned=%u marker=disabled\n",
-               (unsigned)sec,
-               (unsigned)hw->cmd.usr,
-               (unsigned)hw->dma_int_raw.dma_seg_trans_done_int,
-               (unsigned)hw->dma_int_raw.seg_magic_err_int_raw,
-               (unsigned)hw->dma_int_raw.dma_infifo_full_err_int,
-               (unsigned)hw->dma_int_raw.dma_outfifo_empty_err_int,
-               (unsigned)hw->dma_int_raw.mst_rx_afifo_wfull_err_int,
-               (unsigned)hw->dma_int_raw.trans_done_int,
-               (unsigned)raw_count_dma_owned(s_raw_tx_link, RAW_SCT_CONF_SEGMENTS),
-               (unsigned)raw_count_dma_owned(s_raw_rx_link, RAW_SCT_DATA_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG));
-        raw_dump_axi_dma_state();
+static uint32_t vendor_itf_bit(uint8_t itf)
+{
+    if (itf == DAP_ITF) {
+        return DAP_OPEN_BIT;
+    }
+    if (itf == BRIDGE_ITF) {
+        return BRIDGE_OPEN_BIT;
+    }
+    if (itf == LA_ITF) {
+        return LA_OPEN_BIT;
+    }
+    return 0;
+}
+
+static bool vendor_ep_supported(uint8_t ep_addr)
+{
+    return ep_addr == HBPROBE_BULK_EP_OUT ||
+           ep_addr == HBPROBE_BULK_EP_IN ||
+           ep_addr == HBPROBE_BRIDGE_EP_OUT ||
+           ep_addr == HBPROBE_BRIDGE_EP_IN ||
+           ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
+           ep_addr == HBPROBE_BRIDGE_EP_IN1 ||
+           ep_addr == HBPROBE_LA_EP_OUT ||
+           ep_addr == HBPROBE_LA_EP_IN0 ||
+           ep_addr == HBPROBE_LA_EP_IN1;
+}
+
+static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, uint16_t max_len)
+{
+    if (!vendor_itf_supported(desc_intf->bInterfaceNumber)) {
+        return 0;
+    }
+
+    uint8_t const *p_desc = (uint8_t const *)desc_intf + desc_intf->bLength;
+    uint8_t const *desc_end = (uint8_t const *)desc_intf + max_len;
+
+    while (p_desc + 1 < desc_end) {
+        uint8_t const len = p_desc[0];
+        uint8_t const type = p_desc[1];
+        if (len == 0 || p_desc + len > desc_end) {
+            return 0;
+        }
+        if (type == TUSB_DESC_INTERFACE) {
+            break;
+        }
+        if (type == TUSB_DESC_ENDPOINT) {
+            tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
+            if (vendor_ep_supported(desc_ep->bEndpointAddress)) {
+                TU_ASSERT(usbd_edpt_open(rhport, desc_ep), 0);
+            }
+        }
+        p_desc += len;
+    }
+
+    s_vendor_open_mask |= vendor_itf_bit(desc_intf->bInterfaceNumber);
+    sink_submit_all_out();
+    return (uint16_t)(p_desc - (uint8_t const *)desc_intf);
+}
+
+static bool la_control_xfer_cb(uint8_t rhport, uint8_t stage,
+                               tusb_control_request_t const *request)
+{
+    return tud_vendor_control_xfer_cb(rhport, stage, request);
+}
+
+static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
+                                 xfer_result_t result, uint32_t xferred_bytes)
+{
+    (void)rhport;
+    (void)result;
+
+    if (ep_addr == HBPROBE_BULK_EP_IN ||
+        ep_addr == HBPROBE_BRIDGE_EP_IN ||
+        ep_addr == HBPROBE_BRIDGE_EP_IN1 ||
+        ep_addr == HBPROBE_LA_EP_IN0 ||
+        ep_addr == HBPROBE_LA_EP_IN1) {
+        trace_pulse(TRACE_GPIO_DONE);
+        if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
+            if (!dap_send_next_response()) {
+                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            }
+        } else {
+            source_submit_ep(ep_addr);
+        }
+    } else if (ep_addr == HBPROBE_BULK_EP_OUT ||
+               ep_addr == HBPROBE_BRIDGE_EP_OUT ||
+               ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
+               ep_addr == HBPROBE_LA_EP_OUT) {
+        if (ep_addr == HBPROBE_BULK_EP_OUT &&
+            s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
+            uint8_t *response_buf = NULL;
+            esp_err_t rx_sync = esp_cache_msync(s_rx_dap_buf, xferred_bytes,
+                                                ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                                ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+            if (rx_sync != ESP_OK) {
+                trace_pulse(TRACE_GPIO_ERROR);
+            }
+
+            if (!DAP_queue_execute_buf(&s_dap_cmd_queue, s_rx_dap_buf, xferred_bytes, &response_buf)) {
+                trace_pulse(TRACE_GPIO_ERROR);
+            } else if (s_dap_response_idle) {
+                (void)dap_send_next_response();
+            }
+
+            sink_submit_out_ep(ep_addr);
+        } else if (s_mode == HBPROBE_MODE_SINK || s_mode == HBPROBE_MODE_ECHO) {
+            s_stats.rx_bytes += xferred_bytes;
+            s_stats.rx_packets++;
+            sink_submit_out_ep(ep_addr);
+        } else {
+            sink_submit_out_ep(ep_addr);
+        }
+    }
+    return true;
+}
+
+usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count)
+{
+    static usbd_class_driver_t const s_driver[] = {
+        {
+            .name = "HBProbe LA",
+            .init = la_init,
+            .deinit = la_deinit,
+            .reset = la_reset,
+            .open = la_open,
+            .control_xfer_cb = la_control_xfer_cb,
+            .xfer_cb = la_xfer_cb,
+            .xfer_isr = NULL,
+            .sof = NULL,
+        },
+    };
+
+    *driver_count = sizeof(s_driver) / sizeof(s_driver[0]);
+    return s_driver;
+}
+
+static void bulk_worker_task(void *arg)
+{
+    (void)arg;
+    int64_t last_log_us = esp_timer_get_time();
+    uint64_t last_rx = 0;
+    uint64_t last_tx = 0;
+
+    while (true) {
+        if (s_vendor_open_mask == 0) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+
+        hbprobe_mode_t mode = s_mode;
+
+        if (mode == HBPROBE_MODE_SINK) {
+            taskYIELD();
+        } else if (mode == HBPROBE_MODE_ECHO) {
+            while (tud_vendor_n_available(USB_ITF) > 0) {
+                uint32_t n = tud_vendor_n_read(USB_ITF, s_rx_dap_buf, sizeof(s_rx_dap_buf));
+                if (n == 0) {
+                    break;
+                }
+                s_stats.rx_bytes += n;
+                s_stats.rx_packets++;
+
+                if (mode == HBPROBE_MODE_ECHO) {
+                    uint32_t off = 0;
+                    while (off < n) {
+                        uint32_t can_write = tud_vendor_n_write_available(USB_ITF);
+                        if (can_write == 0) {
+                            tud_vendor_n_write_flush(USB_ITF);
+                            taskYIELD();
+                            continue;
+                        }
+                        uint32_t chunk = n - off;
+                        if (chunk > can_write) {
+                            chunk = can_write;
+                        }
+                        uint32_t written = tud_vendor_n_write(USB_ITF, s_rx_dap_buf + off, chunk);
+                        off += written;
+                        s_stats.tx_bytes += written;
+                        if (written == 0) {
+                            taskYIELD();
+                        }
+                    }
+                    tud_vendor_n_write_flush(USB_ITF);
+                    s_stats.tx_packets++;
+                }
+            }
+        }
+
+        if (mode != HBPROBE_MODE_SOURCE) {
+            taskYIELD();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+
+        int64_t now_us = esp_timer_get_time();
+        if (now_us - last_log_us >= 1000000) {
+            uint64_t rx_delta = s_stats.rx_bytes - last_rx;
+            uint64_t tx_delta = s_stats.tx_bytes - last_tx;
+            ESP_LOGI(TAG, "mode=%u speed=%u rx=%" PRIu64 " B/s tx=%" PRIu64 " B/s",
+                     (unsigned)s_mode, (unsigned)tud_speed_get(), rx_delta, tx_delta);
+            last_rx = s_stats.rx_bytes;
+            last_tx = s_stats.tx_bytes;
+            last_log_us = now_us;
+        }
+    }
+}
+
+void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const *p_line_coding)
+{
+    (void)itf;
+    if (p_line_coding->bit_rate != 0) {
+        uart_set_baudrate(TARGET_UART, p_line_coding->bit_rate);
+    }
+}
+
+static void cdc_uart_task(void *arg)
+{
+    (void)arg;
+
+    while (true) {
+        hbprobe_cdc_mode_t cdc_mode = s_cdc_mode;
+
+        while (tud_cdc_available() > 0) {
+            uint32_t n = tud_cdc_read(s_cdc_rx_buf, sizeof(s_cdc_rx_buf));
+            if (n == 0) {
+                break;
+            }
+            s_stats.rx_bytes += n;
+            if (cdc_mode == HBPROBE_CDC_MODE_UART) {
+                int written = uart_write_bytes(TARGET_UART, s_cdc_rx_buf, n);
+                if (written <= 0) {
+                    s_stats.rx_dropped += n;
+                }
+            } else if (cdc_mode == HBPROBE_CDC_MODE_ECHO) {
+                uint32_t off = 0;
+                while (off < n) {
+                    uint32_t avail = tud_cdc_write_available();
+                    if (avail == 0) {
+                        tud_cdc_write_flush();
+                        taskYIELD();
+                        continue;
+                    }
+                    uint32_t chunk = n - off;
+                    if (chunk > avail) {
+                        chunk = avail;
+                    }
+                    uint32_t written = tud_cdc_write(s_cdc_rx_buf + off, chunk);
+                    off += written;
+                    s_stats.tx_bytes += written;
+                    if (written == 0) {
+                        taskYIELD();
+                    }
+                }
+                tud_cdc_write_flush();
+            }
+        }
+
+        int got = 0;
+        if (cdc_mode == HBPROBE_CDC_MODE_UART) {
+            got = uart_read_bytes(TARGET_UART, s_cdc_tx_buf, sizeof(s_cdc_tx_buf), 0);
+        } else if (cdc_mode == HBPROBE_CDC_MODE_SOURCE || cdc_mode == HBPROBE_CDC_MODE_BIDIR) {
+            memcpy(s_cdc_tx_buf, s_tx_buf, sizeof(s_cdc_tx_buf));
+            got = sizeof(s_cdc_tx_buf);
+        }
+
+        if (got > 0) {
+            uint32_t off = 0;
+            while (off < (uint32_t)got) {
+                uint32_t avail = tud_cdc_write_available();
+                if (avail == 0) {
+                    tud_cdc_write_flush();
+                    taskYIELD();
+                    continue;
+                }
+                uint32_t chunk = (uint32_t)got - off;
+                if (chunk > avail) {
+                    chunk = avail;
+                }
+                uint32_t n = tud_cdc_write(s_cdc_tx_buf + off, chunk);
+                off += n;
+                s_stats.tx_bytes += n;
+                if (n == 0) {
+                    taskYIELD();
+                }
+            }
+            tud_cdc_write_flush();
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
     }
 }
 
 void app_main(void)
 {
     board_power_init();
-    printf("boot ok\n");
 
-    marker_init();
-    qspi_data_pull_init();
-    allocate_rx_buffer();
-    init_qspi_bus();
-    dump_pin_configuration();
+#if HBPROBE_PIN_TOGGLE_TEST
+    pin_toggle_test_loop();
+#endif
 
-    printf("qspi summary: host=%d req_clock_hz=%u buffer_bytes=%u segment_bytes=%u"
-           " sct_segments=%u total_sct_bytes=%u route=GPIO_matrix\n",
-           QSPI_HOST,
-           (unsigned)QSPI_CLOCK_HZ,
-           (unsigned)s_rx_buffer_size,
-           (unsigned)QSPI_SEGMENT_BYTES,
-           (unsigned)QSPI_SCT_SEGMENTS,
-           (unsigned)(QSPI_SEGMENT_BYTES * QSPI_SCT_SEGMENTS));
+#if HBPROBE_TRACE_GPIO_ENABLE
+    const gpio_config_t trace_gpio_config = {
+        .pin_bit_mask = BIT64(TRACE_GPIO_SUBMIT) | BIT64(TRACE_GPIO_DONE) | BIT64(TRACE_GPIO_ERROR),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&trace_gpio_config));
+    gpio_set_level(TRACE_GPIO_SUBMIT, 0);
+    gpio_set_level(TRACE_GPIO_DONE, 0);
+    gpio_set_level(TRACE_GPIO_ERROR, 0);
+#endif
 
-    vTaskDelay(pdMS_TO_TICKS(RAW_SCT_START_DELAY_MS));
-    run_raw_ring_80mhz();
+    fill_tx_pattern();
+    reset_stats();
+    DAP_queue_init(&s_dap_cmd_queue);
+    s_dap_response_idle = true;
+    target_uart_init();
+    hbprobe_swo_uart_init();
+    hbprobe_dap_init();
 
-    while (true) {
-        vTaskDelay(portMAX_DELAY);
-    }
+    tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
+    tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 10, 1);
+    tusb_cfg.descriptor.device = hbprobe_usb_device_descriptor();
+    tusb_cfg.descriptor.qualifier = hbprobe_usb_qualifier_descriptor();
+    tusb_cfg.descriptor.string = hbprobe_usb_string_descriptor();
+    tusb_cfg.descriptor.string_count = hbprobe_usb_string_descriptor_count();
+    tusb_cfg.descriptor.full_speed_config = hbprobe_usb_fs_config_descriptor();
+    tusb_cfg.descriptor.high_speed_config = hbprobe_usb_hs_config_descriptor();
+
+    ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
+    ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
+
+    xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
+    xTaskCreatePinnedToCore(cdc_uart_task, "cdc_uart", 8192, NULL, 5, NULL, 0);
 }

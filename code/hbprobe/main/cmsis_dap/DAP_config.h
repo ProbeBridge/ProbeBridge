@@ -36,9 +36,9 @@
 #define DELAY_FAST_CYCLES 1U
 #define DELAY_SLOW_CYCLES 7U
 
-#define PIN_SWCLK_GPIO GPIO_NUM_48
-#define PIN_SWDIO_GPIO GPIO_NUM_47
-#define PIN_nRESET_GPIO GPIO_NUM_24
+#define PIN_SWCLK_GPIO GPIO_NUM_7
+#define PIN_SWDIO_GPIO GPIO_NUM_8
+#define PIN_nRESET_GPIO GPIO_NUM_6
 
 void hbprobe_dap_port_setup(void);
 uint8_t hbprobe_dap_reset_target(void);
