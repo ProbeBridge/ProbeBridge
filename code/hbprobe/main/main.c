@@ -50,6 +50,7 @@
 #define RAW_SCT_MAGIC           0x2U
 #define RAW_SCT_BITMAP_REGS     0x00000848U
 #define RAW_SCT_RX_DESC_PER_SEG ((RAW_SCT_SEGMENT_BYTES + 4091U) / 4092U)
+#define RAW_SCT_START_DELAY_MS  5000U
 
 #define QSPI_CS_GPIO            GPIO_NUM_28
 #define QSPI_CLK_GPIO           GPIO_NUM_32
@@ -657,7 +658,7 @@ void app_main(void)
            (unsigned)QSPI_SCT_SEGMENTS,
            (unsigned)(QSPI_SEGMENT_BYTES * QSPI_SCT_SEGMENTS));
 
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(RAW_SCT_START_DELAY_MS));
     run_raw_ring_80mhz();
 
     while (true) {

@@ -13,10 +13,11 @@ Example:
 from __future__ import annotations
 
 import argparse
+import configparser
 import csv
-import io
 import math
-import subprocess
+import re
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, TextIO, Tuple
@@ -56,14 +57,6 @@ def find_columns(header: list[str], signal: Optional[str]) -> Tuple[int, int]:
 
 
 def open_capture_csv(path: Path) -> TextIO:
-    if path.suffix.lower() == ".sr":
-        cp = subprocess.run(
-            ["sigrok-cli", "-i", str(path), "-O", "csv:time=true:label=channel"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return io.StringIO(cp.stdout)
     return path.open("r", encoding="utf-8-sig", newline="")
 
 
@@ -78,7 +71,167 @@ def time_scale(header_name: str, path: Path) -> float:
     return 1.0
 
 
+def parse_sr_samplerate(text: str) -> float:
+    value = clean(text).lower().replace(" ", "")
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(hz|khz|mhz|ghz)?", value)
+    if not match:
+        raise ValueError(f"unsupported .sr samplerate: {text}")
+    number = float(match.group(1))
+    unit = match.group(2) or "hz"
+    scale = {
+        "hz": 1.0,
+        "khz": 1_000.0,
+        "mhz": 1_000_000.0,
+        "ghz": 1_000_000_000.0,
+    }[unit]
+    return number * scale
+
+
+def parse_sr_metadata(raw: bytes) -> configparser.ConfigParser:
+    cfg = configparser.ConfigParser()
+    cfg.optionxform = str
+    cfg.read_string(raw.decode("utf-8", errors="replace"))
+    return cfg
+
+
+def sr_logic_names(names: list[str]) -> list[str]:
+    logic_names = [
+        name for name in names
+        if re.fullmatch(r"logic-\d+-\d+", name)
+    ]
+    return sorted(
+        logic_names,
+        key=lambda name: (int(name.split("-")[1]), int(name.split("-")[2])),
+    )
+
+
+def sr_signal_bit(cfg: configparser.ConfigParser, signal: Optional[str]) -> int:
+    dev = cfg["device 1"]
+    total = int(dev.get("total probes", "0"))
+    probes: list[tuple[int, str]] = []
+    for probe_idx in range(1, total + 1):
+        name = dev.get(f"probe{probe_idx}")
+        if name:
+            probes.append((probe_idx - 1, name))
+
+    if not probes:
+        raise ValueError(".sr metadata has no named probes")
+
+    if signal:
+        wanted = clean(signal).lower()
+        for bit, name in probes:
+            if clean(name).lower() == wanted:
+                return bit
+        for bit, name in probes:
+            if wanted in clean(name).lower():
+                return bit
+        raise ValueError(f".sr signal not found: {signal}; available={', '.join(name for _, name in probes)}")
+
+    if len(probes) == 1:
+        return probes[0][0]
+    raise ValueError("signal is required when .sr has more than one named probe")
+
+
+def sample_iter_sr_numpy(
+    zf: zipfile.ZipFile,
+    logic_names: list[str],
+    unitsize: int,
+    bit_index: int,
+    samplerate_hz: float,
+) -> Iterator[Tuple[float, int]]:
+    import numpy as np
+
+    dtype_by_unitsize = {
+        1: np.uint8,
+        2: np.dtype("<u2"),
+        4: np.dtype("<u4"),
+        8: np.dtype("<u8"),
+    }
+    dtype = dtype_by_unitsize.get(unitsize)
+    if dtype is None:
+        raise ValueError(f"numpy fast path does not support .sr unitsize {unitsize}")
+
+    sample_base = 0
+    prev_level: Optional[int] = None
+    mask = 1 << bit_index
+
+    for name in logic_names:
+        data = zf.read(name)
+        if len(data) % unitsize != 0:
+            raise ValueError(f".sr logic chunk {name} is not aligned to unitsize {unitsize}")
+        words = np.frombuffer(data, dtype=dtype)
+        if len(words) == 0:
+            continue
+
+        levels = ((words & mask) != 0).astype(np.uint8, copy=False)
+        first_level = int(levels[0])
+        if prev_level is None or first_level != prev_level:
+            yield sample_base / samplerate_hz, first_level
+
+        change_indices = np.flatnonzero(levels[1:] != levels[:-1]) + 1
+        for rel_idx in change_indices:
+            yield (sample_base + int(rel_idx)) / samplerate_hz, int(levels[rel_idx])
+
+        prev_level = int(levels[-1])
+        sample_base += len(levels)
+
+
+def sample_iter_sr_legacy(
+    zf: zipfile.ZipFile,
+    logic_names: list[str],
+    unitsize: int,
+    bit_index: int,
+    samplerate_hz: float,
+) -> Iterator[Tuple[float, int]]:
+    sample_index = 0
+    prev_level: Optional[int] = None
+    mask = 1 << bit_index
+
+    for name in logic_names:
+        data = zf.read(name)
+        if len(data) % unitsize != 0:
+            raise ValueError(f".sr logic chunk {name} is not aligned to unitsize {unitsize}")
+        for pos in range(0, len(data), unitsize):
+            word = int.from_bytes(data[pos:pos + unitsize], "little")
+            level = 1 if word & mask else 0
+            if prev_level is None or level != prev_level:
+                yield sample_index / samplerate_hz, level
+            prev_level = level
+            sample_index += 1
+
+
+def sample_iter_sr(path: Path, signal: Optional[str]) -> Iterator[Tuple[float, int]]:
+    with zipfile.ZipFile(path, "r") as zf:
+        names = zf.namelist()
+        if "metadata" not in names:
+            raise ValueError("input is not a sigrok srzip session: missing metadata")
+        cfg = parse_sr_metadata(zf.read("metadata"))
+        if "device 1" not in cfg:
+            raise ValueError(".sr metadata is missing [device 1]")
+
+        dev = cfg["device 1"]
+        unitsize = int(dev.get("unitsize", "1"))
+        samplerate_hz = parse_sr_samplerate(dev.get("samplerate", "1 Hz"))
+        bit_index = sr_signal_bit(cfg, signal)
+        logic = sr_logic_names(names)
+        if not logic:
+            raise ValueError("input .sr has no logic data chunks")
+
+        try:
+            yield from sample_iter_sr_numpy(zf, logic, unitsize, bit_index, samplerate_hz)
+        except ImportError:
+            yield from sample_iter_sr_legacy(zf, logic, unitsize, bit_index, samplerate_hz)
+        except ValueError as exc:
+            if "numpy fast path" not in str(exc):
+                raise
+            yield from sample_iter_sr_legacy(zf, logic, unitsize, bit_index, samplerate_hz)
+
+
 def sample_iter(path: Path, signal: Optional[str]) -> Iterator[Tuple[float, int]]:
+    if path.suffix.lower() == ".sr":
+        yield from sample_iter_sr(path, signal)
+        return
+
     with open_capture_csv(path) as f:
         reader = csv.reader(f)
         header = None
@@ -155,6 +308,16 @@ class RunningStats:
 
 
 @dataclass
+class ClockBurst:
+    index: int
+    start_s: float
+    last_rise_s: float
+    rise_count: int
+    period_count: int
+    estimated_duration_s: float
+
+
+@dataclass
 class CheckResult:
     sample_edges: int
     cycles: int
@@ -166,6 +329,9 @@ class CheckResult:
     duty_stats: RunningStats
     first_bad: Optional[str]
     first_gap: Optional[str]
+    bursts: list[ClockBurst]
+    inter_burst_periods_s: list[float]
+    inter_burst_extra_gaps_s: list[float]
 
 
 def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float, gap_factor: float,
@@ -192,6 +358,44 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
     missing_cycles_est = 0
     first_bad: Optional[str] = None
     first_gap: Optional[str] = None
+    bursts: list[ClockBurst] = []
+    inter_burst_periods_s: list[float] = []
+    inter_burst_extra_gaps_s: list[float] = []
+    burst_start_s: Optional[float] = None
+    burst_last_rise_s: Optional[float] = None
+    burst_rise_count = 0
+
+    def start_burst(t: float) -> None:
+        nonlocal burst_start_s, burst_last_rise_s, burst_rise_count
+        burst_start_s = t
+        burst_last_rise_s = t
+        burst_rise_count = 1
+
+    def extend_burst(t: float) -> None:
+        nonlocal burst_last_rise_s, burst_rise_count
+        if burst_rise_count == 0:
+            start_burst(t)
+            return
+        burst_last_rise_s = t
+        burst_rise_count += 1
+
+    def close_burst() -> None:
+        nonlocal burst_start_s, burst_last_rise_s, burst_rise_count
+        if burst_start_s is None or burst_last_rise_s is None or burst_rise_count == 0:
+            return
+        bursts.append(
+            ClockBurst(
+                index=len(bursts) + 1,
+                start_s=burst_start_s,
+                last_rise_s=burst_last_rise_s,
+                rise_count=burst_rise_count,
+                period_count=max(0, burst_rise_count - 1),
+                estimated_duration_s=burst_rise_count * expected_period,
+            )
+        )
+        burst_start_s = None
+        burst_last_rise_s = None
+        burst_rise_count = 0
 
     for t, v in sample_iter(path, signal):
         edges += 1
@@ -207,6 +411,8 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
                 low_time += dt
 
         if prev_v == 0 and v == 1:
+            gap_this_rise = False
+            period = 0.0
             if last_rise_t is not None:
                 period = t - last_rise_t
                 if period > 0:
@@ -226,6 +432,7 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
                             )
 
                     if period > gap_period:
+                        gap_this_rise = True
                         gap_cycles += 1
                         missing = max(1, int(round(period / expected_period)) - 1)
                         missing_cycles_est += missing
@@ -235,11 +442,23 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
                                 f"estimated_missing_cycles={missing}"
                             )
 
+            if last_rise_t is None:
+                start_burst(t)
+            elif gap_this_rise:
+                close_burst()
+                inter_burst_periods_s.append(period)
+                inter_burst_extra_gaps_s.append(max(0.0, period - expected_period))
+                start_burst(t)
+            else:
+                extend_burst(t)
+
             last_rise_t = t
             high_time = 0.0
             low_time = 0.0
 
         prev_t, prev_v = t, v
+
+    close_burst()
 
     return CheckResult(
         sample_edges=edges,
@@ -252,6 +471,9 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
         duty_stats=duty_stats,
         first_bad=first_bad,
         first_gap=first_gap,
+        bursts=bursts,
+        inter_burst_periods_s=inter_burst_periods_s,
+        inter_burst_extra_gaps_s=inter_burst_extra_gaps_s,
     )
 
 
@@ -308,6 +530,32 @@ def main() -> int:
         f"min={result.duty_stats.min_value * 100:.3f}%, "
         f"max={result.duty_stats.max_value * 100:.3f}%"
     )
+    print("")
+    print("[bursts]")
+    print(f"burst count: {len(result.bursts)}")
+    for burst in result.bursts[:20]:
+        print(
+            f"burst {burst.index}: rises={burst.rise_count}, periods={burst.period_count}, "
+            f"estimated_duration={burst.estimated_duration_s * 1e6:.3f} us, "
+            f"start={burst.start_s:.9f}s, last_rise={burst.last_rise_s:.9f}s"
+        )
+    if len(result.bursts) > 20:
+        print(f"... {len(result.bursts) - 20} more bursts omitted")
+
+    print("")
+    print("[inter-burst gaps]")
+    if not result.inter_burst_periods_s:
+        print("none")
+    else:
+        for idx, (period_s, extra_s) in enumerate(
+            zip(result.inter_burst_periods_s, result.inter_burst_extra_gaps_s),
+            start=1,
+        ):
+            print(
+                f"gap {idx}->{idx + 1}: rise_to_rise={period_s * 1e9:.3f} ns, "
+                f"extra_gap={extra_s * 1e9:.3f} ns"
+            )
+
     print("")
     print("[continuity]")
     print(f"cycles outside deviation threshold: {result.bad_cycles}")

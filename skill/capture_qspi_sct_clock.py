@@ -2,8 +2,9 @@
 """Capture and check ESP32-P4 QSPI SCT SCLK continuity.
 
 Default wiring follows the current bench setup:
-- CH1: GPIO48 MARKER, rising-edge trigger
-- CH3: GPIO32 SCLK, analyzed clock
+- CH3: GPIO32 SCLK, rising-edge trigger and analyzed clock
+- Voltage threshold defaults to 0.9 V because the 40 MHz SCLK edge may not
+  cross a 1.65 V logic-analyzer threshold reliably.
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "capture" / "qspi_sct"
 WAVEFORM_STATS = ROOT / "skill" / "waveform_stats.py"
+DSVIEW_CONVERTER = ROOT / "skill" / "sr_to_dsview_fast.py"
 IDF_EXPORT = Path(r"G:\esp32-s3\esp-idf\export.bat")
+ESPTOOL_EXE = Path(r"C:\Users\dev\.espressif\python_env\idf6.0_py3.13_env\Scripts\esptool.exe")
 
 
 def resolve_driver(driver: str) -> str:
@@ -51,36 +54,46 @@ def run_optional_reset(args: argparse.Namespace) -> None:
         subprocess.run(args.reset_command, cwd=ROOT, shell=True, check=True, timeout=args.reset_timeout)
         return
     if args.reset == "esptool":
-        command = (
-            f'"{IDF_EXPORT}" && '
-            f'python -m esptool --chip esp32p4 -p {args.port} '
-            f'--before default-reset --after hard-reset chip-id'
-        )
-        subprocess.run(["cmd", "/c", command], cwd=ROOT, check=True, timeout=args.reset_timeout)
+        command = [
+            str(ESPTOOL_EXE) if ESPTOOL_EXE.exists() else sys.executable,
+            "--chip",
+            "esp32p4",
+            "-p",
+            args.port,
+            "--before",
+            "default-reset",
+            "--after",
+            "hard-reset",
+            "chip-id",
+        ]
+        if not ESPTOOL_EXE.exists():
+            command[1:1] = ["-m", "esptool"]
+        subprocess.run(command, cwd=ROOT, check=True, timeout=args.reset_timeout)
         return
     raise SystemExit(f"unsupported reset mode: {args.reset}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Capture QSPI SCT SCLK and check continuity.")
-    parser.add_argument("--name", default="qspi_sct64_80mhz")
+    parser.add_argument("--name", default="qspi_sct_ch3_500m")
     parser.add_argument("--output-dir", default=str(DEFAULT_OUT))
     parser.add_argument("--driver", default="auto")
-    parser.add_argument("--channels", default="CH1,CH3")
-    parser.add_argument("--trigger", default="CH1=r")
+    parser.add_argument("--channels", default="CH3")
+    parser.add_argument("--trigger", default="CH3=r")
     parser.add_argument("--signal", default="CH3")
-    parser.add_argument("--expected-mhz", type=float, default=80.0)
+    parser.add_argument("--expected-mhz", type=float, default=40.0)
     parser.add_argument("--samplerate", default="500MHz")
-    parser.add_argument("--samples", default="5000000")
-    parser.add_argument("--threshold", default="1.4-1.4")
+    parser.add_argument("--samples", default="500000000")
+    parser.add_argument("--threshold", default="0.9-0.9")
     parser.add_argument("--capture-ratio", type=int, default=1)
-    parser.add_argument("--capture-timeout", type=float, default=60.0)
-    parser.add_argument("--arm-delay", type=float, default=0.8)
+    parser.add_argument("--capture-timeout", type=float, default=180.0)
+    parser.add_argument("--arm-delay", type=float, default=1.2)
     parser.add_argument("--reset", choices=("manual", "none", "esptool", "command"), default="manual")
     parser.add_argument("--reset-command", default=None)
     parser.add_argument("--reset-timeout", type=float, default=25.0)
     parser.add_argument("--port", default="COM23")
     parser.add_argument("--no-analyze", action="store_true")
+    parser.add_argument("--no-dsview", action="store_true")
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -133,6 +146,9 @@ def main() -> int:
 
     analysis_cmd = None
     analysis_returncode = None
+    dsl = sr.with_suffix(".dsl")
+    dsview_cmd = None
+    dsview_returncode = None
     if not args.no_analyze:
         analysis_cmd = [
             sys.executable,
@@ -149,6 +165,23 @@ def main() -> int:
             print(cp.stderr, end="", file=sys.stderr)
         analysis_returncode = cp.returncode
 
+    if not args.no_dsview:
+        dsview_cmd = [
+            sys.executable,
+            str(DSVIEW_CONVERTER),
+            str(sr),
+            "-o",
+            str(dsl),
+            "--force",
+        ]
+        cp = subprocess.run(dsview_cmd, cwd=ROOT, capture_output=True, text=True)
+        print(cp.stdout, end="")
+        if cp.stderr:
+            print(cp.stderr, end="", file=sys.stderr)
+        dsview_returncode = cp.returncode
+        if cp.returncode != 0:
+            raise SystemExit(cp.returncode)
+
     meta.write_text(
         json.dumps(
             {
@@ -158,11 +191,16 @@ def main() -> int:
                 "capture_cmd": capture_cmd,
                 "analysis_cmd": analysis_cmd,
                 "analysis_returncode": analysis_returncode,
+                "dsl": str(dsl) if dsl.exists() else None,
+                "dsview_cmd": dsview_cmd,
+                "dsview_returncode": dsview_returncode,
                 "channels": args.channels,
                 "trigger": args.trigger,
                 "signal": args.signal,
                 "samplerate": args.samplerate,
                 "samples": args.samples,
+                "threshold": args.threshold,
+                "arm_delay": args.arm_delay,
                 "reset": args.reset,
             },
             indent=2,
@@ -174,6 +212,8 @@ def main() -> int:
     print(f"META={meta}")
     if stats.exists():
         print(f"STATS={stats}")
+    if dsl.exists():
+        print(f"DSL={dsl}")
     return analysis_returncode or 0
 
 
