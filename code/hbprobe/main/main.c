@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <inttypes.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -39,14 +40,15 @@
 #define QSPI_BUFFER_128K        (128U * 1024U)
 #define QSPI_BUFFER_64K         (64U * 1024U)
 #define RAW_SCT_SEGMENT_BYTES   32764U
-#define RAW_SCT_SEGMENTS        2U
-#define RAW_SCT_CONF_WORDS      15U
+#define RAW_SCT_DATA_SEGMENTS   2U
+#define RAW_SCT_CONF_SEGMENTS   RAW_SCT_DATA_SEGMENTS
+#define RAW_SCT_CONF_WORDS      4U
 #define RAW_SCT_CONF_BYTES      (RAW_SCT_CONF_WORDS * sizeof(uint32_t))
-#define RAW_SCT_CONF_RING_BYTES (RAW_SCT_SEGMENTS * RAW_SCT_CONF_BYTES)
+#define RAW_SCT_CONF_RING_BYTES (RAW_SCT_CONF_SEGMENTS * RAW_SCT_CONF_BYTES)
 #define RAW_SCT_CONF_RING_SYNC_BYTES (((RAW_SCT_CONF_RING_BYTES + 63U) / 64U) * 64U)
 #define RAW_SCT_CONF_BITLEN     0U
 #define RAW_SCT_MAGIC           0x2U
-#define RAW_SCT_BITMAP_REGS     0x3FFFU
+#define RAW_SCT_BITMAP_REGS     0x00000848U
 #define RAW_SCT_RX_DESC_PER_SEG ((RAW_SCT_SEGMENT_BYTES + 4091U) / 4092U)
 
 #define QSPI_CS_GPIO            GPIO_NUM_28
@@ -323,36 +325,11 @@ static void raw_qspi_gpio_init(void)
 static void raw_conf_init_one(uint32_t *conf, bool continue_next)
 {
     spi_dev_t *hw = &GPSPI2;
+    uint32_t pos = 0;
 
-    conf[0] = (RAW_SCT_MAGIC << 28) | RAW_SCT_BITMAP_REGS;
-    conf[1] = hw->addr.usr_addr_value;
-    conf[2] = hw->ctrl.val;
-    conf[3] = hw->clock.val;
-    conf[4] = hw->user.val;
-    conf[5] = hw->user1.val;
-    conf[6] = hw->user2.val;
-    conf[7] = hw->ms_dlen.val;
-    conf[8] = hw->misc.val;
-    conf[9] = hw->din_mode.val;
-    conf[10] = hw->din_num.val;
-    conf[11] = hw->dout_mode.val;
-    conf[12] = hw->dma_conf.val;
-    conf[13] = hw->dma_int_ena.val;
-    conf[14] = hw->dma_int_clr.val;
+    conf[pos++] = (RAW_SCT_MAGIC << 28) | RAW_SCT_BITMAP_REGS;
 
-    spi_ctrl_reg_t ctrl = {.val = conf[2]};
-    ctrl.fread_dual = 0;
-    ctrl.fread_quad = 1;
-    ctrl.fread_oct = 0;
-    ctrl.fcmd_dual = 0;
-    ctrl.fcmd_quad = 0;
-    ctrl.fcmd_oct = 0;
-    ctrl.faddr_dual = 0;
-    ctrl.faddr_quad = 0;
-    ctrl.faddr_oct = 0;
-    conf[2] = ctrl.val;
-
-    spi_user_reg_t user = {.val = conf[4]};
+    spi_user_reg_t user = {.val = hw->user.val};
     user.cs_hold = 0;
     user.cs_setup = 0;
     user.fwrite_dual = 0;
@@ -365,52 +342,22 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
     user.usr_dummy = 0;
     user.usr_addr = 0;
     user.usr_command = 0;
-    conf[4] = user.val;
+    conf[pos++] = user.val;
 
-    spi_user1_reg_t user1 = {.val = conf[5]};
-    user1.cs_setup_time = 0;
-    user1.cs_hold_time = 0;
-    user1.mst_wfull_err_end_en = 0;
-    user1.usr_addr_bitlen = 0;
-    conf[5] = user1.val;
-
-    spi_user2_reg_t user2 = {.val = conf[6]};
-    user2.usr_command_value = 0;
-    user2.usr_command_bitlen = 0;
-    conf[6] = user2.val;
-
-    spi_ms_dlen_reg_t ms_dlen = {.val = conf[7]};
+    spi_ms_dlen_reg_t ms_dlen = {.val = hw->ms_dlen.val};
     ms_dlen.ms_data_bitlen = RAW_SCT_SEGMENT_BYTES * 8U - 1U;
-    conf[7] = ms_dlen.val;
+    conf[pos++] = ms_dlen.val;
 
-    spi_misc_reg_t misc = {.val = conf[8]};
-    misc.cs0_dis = 0;
-    misc.cs1_dis = 1;
-    misc.cs2_dis = 1;
-    misc.cs3_dis = 1;
-    misc.cs4_dis = 1;
-    misc.cs5_dis = 1;
-    misc.ck_dis = 0;
-    misc.master_cs_pol = 0;
-    misc.cs_keep_active = 0;
-    conf[8] = misc.val;
-
-    spi_dma_conf_reg_t dma_conf = {.val = conf[12]};
+    spi_dma_conf_reg_t dma_conf = {.val = hw->dma_conf.val};
     dma_conf.dma_rx_ena = 1;
     // TRM 43.5.9.5: TX data after each CONF buffer is optional. Match the
     // IDF SCT formatter for RX-only segments: keep MOSI disabled and clear
     // the per-segment data-phase TX DMA enable.
     dma_conf.dma_tx_ena = 0;
     dma_conf.rx_eof_en = 0;
-    conf[12] = dma_conf.val;
+    conf[pos++] = dma_conf.val;
 
-    spi_dma_int_reg_t dma_int_ena = {.val = conf[13]};
-    dma_int_ena.dma_seg_trans_done_int = 1;
-    conf[13] = dma_int_ena.val;
-
-    spi_dma_int_reg_t dma_int_clr = {.val = conf[14]};
-    dma_int_clr.val = UINT32_MAX;
-    conf[14] = dma_int_clr.val;
+    assert(pos == RAW_SCT_CONF_WORDS);
 }
 
 static esp_err_t raw_conf_ring_alloc(void)
@@ -421,8 +368,8 @@ static esp_err_t raw_conf_ring_alloc(void)
         return ESP_ERR_NO_MEM;
     }
 
-    for (uint32_t i = 0; i < RAW_SCT_SEGMENTS; i++) {
-        raw_conf_init_one(&s_raw_conf_ring[i * RAW_SCT_CONF_WORDS], i != (RAW_SCT_SEGMENTS - 1U));
+    for (uint32_t i = 0; i < RAW_SCT_CONF_SEGMENTS; i++) {
+        raw_conf_init_one(&s_raw_conf_ring[i * RAW_SCT_CONF_WORDS], i != (RAW_SCT_CONF_SEGMENTS - 1U));
     }
     return esp_cache_msync(s_raw_conf_ring, RAW_SCT_CONF_RING_SYNC_BYTES,
                            ESP_CACHE_MSYNC_FLAG_DIR_C2M);
@@ -457,41 +404,43 @@ static esp_err_t raw_gdma_init(void)
     ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(s_raw_rx_dma, &s_raw_rx_dma_group, &s_raw_rx_dma_channel),
                         "raw_qspi", "rx channel id");
 
-    s_raw_rx_ring_buffer = heap_caps_aligned_calloc(4, RAW_SCT_SEGMENTS, RAW_SCT_SEGMENT_BYTES,
+    s_raw_rx_ring_buffer = heap_caps_aligned_calloc(4, RAW_SCT_DATA_SEGMENTS, RAW_SCT_SEGMENT_BYTES,
                                                     MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     ESP_RETURN_ON_FALSE(s_raw_rx_ring_buffer, ESP_ERR_NO_MEM, "raw_qspi", "alloc rx ring buffer");
 
     gdma_link_list_config_t tx_link_cfg = {
-        .num_items = RAW_SCT_SEGMENTS,
+        .num_items = RAW_SCT_CONF_SEGMENTS,
         .item_alignment = 16,
     };
     gdma_link_list_config_t rx_link_cfg = {
-        .num_items = RAW_SCT_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG,
+        .num_items = RAW_SCT_DATA_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG,
         .item_alignment = 16,
     };
     ESP_RETURN_ON_ERROR(gdma_new_link_list(&tx_link_cfg, &s_raw_tx_link), "raw_qspi", "new tx link");
     ESP_RETURN_ON_ERROR(gdma_new_link_list(&rx_link_cfg, &s_raw_rx_link), "raw_qspi", "new rx link");
 
-    gdma_buffer_mount_config_t tx_mounts[RAW_SCT_SEGMENTS] = {};
-    gdma_buffer_mount_config_t rx_mounts[RAW_SCT_SEGMENTS] = {};
-    for (uint32_t i = 0; i < RAW_SCT_SEGMENTS; i++) {
+    gdma_buffer_mount_config_t tx_mounts[RAW_SCT_CONF_SEGMENTS] = {};
+    gdma_buffer_mount_config_t rx_mounts[RAW_SCT_DATA_SEGMENTS] = {};
+    for (uint32_t i = 0; i < RAW_SCT_CONF_SEGMENTS; i++) {
         tx_mounts[i].buffer = &s_raw_conf_ring[i * RAW_SCT_CONF_WORDS];
         tx_mounts[i].buffer_alignment = 4;
         tx_mounts[i].length = RAW_SCT_CONF_BYTES;
         tx_mounts[i].flags.mark_eof = 1;
-        tx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT;
+        tx_mounts[i].flags.mark_final = (i == RAW_SCT_CONF_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT;
+    }
 
+    for (uint32_t i = 0; i < RAW_SCT_DATA_SEGMENTS; i++) {
         rx_mounts[i].buffer = &s_raw_rx_ring_buffer[i * RAW_SCT_SEGMENT_BYTES];
         rx_mounts[i].buffer_alignment = 4;
         rx_mounts[i].length = RAW_SCT_SEGMENT_BYTES;
         rx_mounts[i].flags.mark_eof = 1;
-        rx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT;
+        rx_mounts[i].flags.mark_final = (i == RAW_SCT_DATA_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT;
     }
 
     int end_idx = 0;
-    ESP_RETURN_ON_ERROR(gdma_link_mount_buffers(s_raw_tx_link, 0, tx_mounts, RAW_SCT_SEGMENTS, &end_idx),
+    ESP_RETURN_ON_ERROR(gdma_link_mount_buffers(s_raw_tx_link, 0, tx_mounts, RAW_SCT_CONF_SEGMENTS, &end_idx),
                         "raw_qspi", "mount tx");
-    ESP_RETURN_ON_ERROR(gdma_link_mount_buffers(s_raw_rx_link, 0, rx_mounts, RAW_SCT_SEGMENTS, &end_idx),
+    ESP_RETURN_ON_ERROR(gdma_link_mount_buffers(s_raw_rx_link, 0, rx_mounts, RAW_SCT_DATA_SEGMENTS, &end_idx),
                         "raw_qspi", "mount rx");
     return ESP_OK;
 }
@@ -515,7 +464,9 @@ static void raw_spi_prepare_registers(uint32_t clock_reg_val)
     hw->user.usr_addr = 0;
     hw->user.usr_dummy = 0;
     hw->user.usr_mosi = 0;
-    hw->user.usr_miso = 1;
+    // Bootstrap segment: no data phase. The actual RX segments are emitted
+    // by CONF buffers, which avoids one extra current-register data burst.
+    hw->user.usr_miso = 0;
     hw->user.usr_conf_nxt = 1;
     hw->user.fwrite_dual = 0;
     hw->user.fwrite_quad = 1;
@@ -524,7 +475,7 @@ static void raw_spi_prepare_registers(uint32_t clock_reg_val)
     hw->ctrl.fread_dual = 0;
     hw->ctrl.fread_quad = 1;
     hw->ctrl.fread_oct = 0;
-    hw->ms_dlen.ms_data_bitlen = RAW_SCT_SEGMENT_BYTES * 8U - 1U;
+    hw->ms_dlen.ms_data_bitlen = 0;
     hw->dma_conf.rx_eof_en = 0;
     hw->dma_conf.dma_rx_ena = 1;
     hw->dma_conf.dma_tx_ena = 0;
@@ -636,26 +587,24 @@ static void run_raw_ring_80mhz(void)
     hw->slave.usr_conf = 1;
     raw_spi_reset_afifo_before_start(hw);
 
-    printf("mode=raw_ring_80mhz actual_clock_khz=%d segment_bytes=%u ring_segments=%u"
+    printf("mode=raw_ring_80mhz actual_clock_khz=%d segment_bytes=%u data_segments=%u conf_segments=%u"
            " tx_desc=%u rx_desc=%u conf_bytes=%u magic=%u conf0=0x%08" PRIx32
-           " conf3=0x%08" PRIx32 " conf4=0x%08" PRIx32 " conf12=0x%08" PRIx32
-           " conf13=0x%08" PRIx32 " conf14=0x%08" PRIx32
+           " conf1_user=0x%08" PRIx32 " conf2_ms_dlen=0x%08" PRIx32 " conf3_dma=0x%08" PRIx32
            " slave=0x%08" PRIx32 " cmd=0x%08" PRIx32 " dma_conf=0x%08" PRIx32
            " tx_head=0x%08" PRIxPTR " rx_head=0x%08" PRIxPTR
            " tx_dma_g=%d tx_dma_ch=%d rx_dma_g=%d rx_dma_ch=%d start_infinite\n",
            s_raw_actual_clock_khz,
            (unsigned)RAW_SCT_SEGMENT_BYTES,
-           (unsigned)RAW_SCT_SEGMENTS,
-           (unsigned)RAW_SCT_SEGMENTS,
-           (unsigned)(RAW_SCT_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG),
+           (unsigned)RAW_SCT_DATA_SEGMENTS,
+           (unsigned)RAW_SCT_CONF_SEGMENTS,
+           (unsigned)RAW_SCT_CONF_SEGMENTS,
+           (unsigned)(RAW_SCT_DATA_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG),
            (unsigned)RAW_SCT_CONF_BYTES,
            (unsigned)RAW_SCT_MAGIC,
            s_raw_conf_ring[0],
+           s_raw_conf_ring[1],
+           s_raw_conf_ring[2],
            s_raw_conf_ring[3],
-           s_raw_conf_ring[4],
-           s_raw_conf_ring[12],
-           s_raw_conf_ring[13],
-           s_raw_conf_ring[14],
            hw->slave.val,
            hw->cmd.val,
            hw->dma_conf.val,
@@ -682,8 +631,8 @@ static void run_raw_ring_80mhz(void)
                (unsigned)hw->dma_int_raw.dma_outfifo_empty_err_int,
                (unsigned)hw->dma_int_raw.mst_rx_afifo_wfull_err_int,
                (unsigned)hw->dma_int_raw.trans_done_int,
-               (unsigned)raw_count_dma_owned(s_raw_tx_link, RAW_SCT_SEGMENTS),
-               (unsigned)raw_count_dma_owned(s_raw_rx_link, RAW_SCT_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG));
+               (unsigned)raw_count_dma_owned(s_raw_tx_link, RAW_SCT_CONF_SEGMENTS),
+               (unsigned)raw_count_dma_owned(s_raw_rx_link, RAW_SCT_DATA_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG));
         raw_dump_axi_dma_state();
     }
 }
