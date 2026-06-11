@@ -21,6 +21,7 @@
 #include "hal/axi_dma_ll.h"
 #include "hal/spi_ll.h"
 #include "soc/gpio_pins.h"
+#include "soc/axi_dma_struct.h"
 #include "soc/spi_reg.h"
 #include "soc/spi_struct.h"
 #include "soc/spi_periph.h"
@@ -37,12 +38,15 @@
 #define QSPI_BUFFER_256K        (256U * 1024U)
 #define QSPI_BUFFER_128K        (128U * 1024U)
 #define QSPI_BUFFER_64K         (64U * 1024U)
-#define RAW_SCT_SEGMENT_BYTES   4092U
-#define RAW_SCT_SEGMENTS        64U
-#define RAW_SCT_CONF_WORDS      15U
+#define RAW_SCT_SEGMENT_BYTES   32764U
+#define RAW_SCT_SEGMENTS        2U
+#define RAW_SCT_CONF_WORDS      13U
 #define RAW_SCT_CONF_BYTES      (RAW_SCT_CONF_WORDS * sizeof(uint32_t))
+#define RAW_SCT_CONF_RING_BYTES (RAW_SCT_SEGMENTS * RAW_SCT_CONF_BYTES)
+#define RAW_SCT_CONF_RING_SYNC_BYTES (((RAW_SCT_CONF_RING_BYTES + 63U) / 64U) * 64U)
+#define RAW_SCT_CONF_BITLEN     0U
 #define RAW_SCT_MAGIC           0x2U
-#define RAW_SCT_BITMAP_ALL      0x7FFFU
+#define RAW_SCT_BITMAP_REGS     0x0FFFU
 #define RAW_SCT_RX_DESC_PER_SEG ((RAW_SCT_SEGMENT_BYTES + 4091U) / 4092U)
 
 #define QSPI_CS_GPIO            GPIO_NUM_28
@@ -63,6 +67,8 @@ static gdma_link_list_handle_t s_raw_tx_link;
 static gdma_link_list_handle_t s_raw_rx_link;
 static uint32_t *s_raw_conf_ring;
 static uint8_t *s_raw_rx_ring_buffer;
+static int s_raw_tx_dma_group = -1;
+static int s_raw_tx_dma_channel = -1;
 static int s_raw_rx_dma_group = -1;
 static int s_raw_rx_dma_channel = -1;
 
@@ -316,7 +322,7 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
 {
     spi_dev_t *hw = &GPSPI2;
 
-    conf[0] = (RAW_SCT_MAGIC << 28) | RAW_SCT_BITMAP_ALL;
+    conf[0] = (RAW_SCT_MAGIC << 28) | RAW_SCT_BITMAP_REGS;
     conf[1] = hw->addr.usr_addr_value;
     conf[2] = hw->ctrl.val;
     conf[3] = hw->clock.val;
@@ -329,8 +335,6 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
     conf[10] = hw->din_num.val;
     conf[11] = hw->dout_mode.val;
     conf[12] = hw->dma_conf.val;
-    conf[13] = hw->dma_int_ena.val;
-    conf[14] = hw->dma_int_clr.val;
 
     spi_ctrl_reg_t ctrl = {.val = conf[2]};
     ctrl.fread_dual = 0;
@@ -362,6 +366,7 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
     spi_user1_reg_t user1 = {.val = conf[5]};
     user1.cs_setup_time = 0;
     user1.cs_hold_time = 0;
+    user1.mst_wfull_err_end_en = 0;
     user1.usr_addr_bitlen = 0;
     conf[5] = user1.val;
 
@@ -393,22 +398,20 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
     dma_conf.rx_eof_en = 0;
     conf[12] = dma_conf.val;
 
-    conf[13] = 0;
-    conf[14] = UINT32_MAX;
 }
 
 static esp_err_t raw_conf_ring_alloc(void)
 {
-    s_raw_conf_ring = heap_caps_aligned_calloc(4, RAW_SCT_SEGMENTS, RAW_SCT_CONF_BYTES,
+    s_raw_conf_ring = heap_caps_aligned_calloc(64, 1, RAW_SCT_CONF_RING_SYNC_BYTES,
                                                MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!s_raw_conf_ring) {
         return ESP_ERR_NO_MEM;
     }
 
     for (uint32_t i = 0; i < RAW_SCT_SEGMENTS; i++) {
-        raw_conf_init_one(&s_raw_conf_ring[i * RAW_SCT_CONF_WORDS], true);
+        raw_conf_init_one(&s_raw_conf_ring[i * RAW_SCT_CONF_WORDS], i != (RAW_SCT_SEGMENTS - 1U));
     }
-    return esp_cache_msync(s_raw_conf_ring, RAW_SCT_SEGMENTS * RAW_SCT_CONF_BYTES,
+    return esp_cache_msync(s_raw_conf_ring, RAW_SCT_CONF_RING_SYNC_BYTES,
                            ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 }
 
@@ -423,8 +426,21 @@ static esp_err_t raw_gdma_init(void)
     ESP_RETURN_ON_ERROR(gdma_new_axi_channel(&alloc_config, NULL, &s_raw_rx_dma), "raw_qspi", "alloc rx gdma");
     ESP_RETURN_ON_ERROR(gdma_connect(s_raw_tx_dma, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_SPI, 2)), "raw_qspi", "connect tx");
     ESP_RETURN_ON_ERROR(gdma_connect(s_raw_rx_dma, GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_SPI, 2)), "raw_qspi", "connect rx");
+    gdma_strategy_config_t tx_strategy = {
+        .owner_check = false,
+        .auto_update_desc = false,
+        .eof_till_data_popped = true,
+    };
+    gdma_strategy_config_t rx_strategy = {
+        .owner_check = false,
+        .auto_update_desc = true,
+    };
+    ESP_RETURN_ON_ERROR(gdma_apply_strategy(s_raw_tx_dma, &tx_strategy), "raw_qspi", "tx strategy");
+    ESP_RETURN_ON_ERROR(gdma_apply_strategy(s_raw_rx_dma, &rx_strategy), "raw_qspi", "rx strategy");
     ESP_RETURN_ON_ERROR(gdma_config_transfer(s_raw_tx_dma, &trans_cfg), "raw_qspi", "tx transfer cfg");
     ESP_RETURN_ON_ERROR(gdma_config_transfer(s_raw_rx_dma, &trans_cfg), "raw_qspi", "rx transfer cfg");
+    ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(s_raw_tx_dma, &s_raw_tx_dma_group, &s_raw_tx_dma_channel),
+                        "raw_qspi", "tx channel id");
     ESP_RETURN_ON_ERROR(gdma_get_group_channel_id(s_raw_rx_dma, &s_raw_rx_dma_group, &s_raw_rx_dma_channel),
                         "raw_qspi", "rx channel id");
 
@@ -434,11 +450,11 @@ static esp_err_t raw_gdma_init(void)
 
     gdma_link_list_config_t tx_link_cfg = {
         .num_items = RAW_SCT_SEGMENTS,
-        .item_alignment = 4,
+        .item_alignment = 16,
     };
     gdma_link_list_config_t rx_link_cfg = {
         .num_items = RAW_SCT_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG,
-        .item_alignment = 4,
+        .item_alignment = 16,
     };
     ESP_RETURN_ON_ERROR(gdma_new_link_list(&tx_link_cfg, &s_raw_tx_link), "raw_qspi", "new tx link");
     ESP_RETURN_ON_ERROR(gdma_new_link_list(&rx_link_cfg, &s_raw_rx_link), "raw_qspi", "new rx link");
@@ -450,13 +466,13 @@ static esp_err_t raw_gdma_init(void)
         tx_mounts[i].buffer_alignment = 4;
         tx_mounts[i].length = RAW_SCT_CONF_BYTES;
         tx_mounts[i].flags.mark_eof = 1;
-        tx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
+        tx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT;
 
         rx_mounts[i].buffer = &s_raw_rx_ring_buffer[i * RAW_SCT_SEGMENT_BYTES];
         rx_mounts[i].buffer_alignment = 4;
         rx_mounts[i].length = RAW_SCT_SEGMENT_BYTES;
         rx_mounts[i].flags.mark_eof = 1;
-        rx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_HEAD : GDMA_FINAL_LINK_TO_DEFAULT;
+        rx_mounts[i].flags.mark_final = (i == RAW_SCT_SEGMENTS - 1U) ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT;
     }
 
     int end_idx = 0;
@@ -476,8 +492,10 @@ static void raw_spi_prepare_registers(void)
 
     hw->slave.slave_mode = 0;
     hw->slave.dma_seg_magic_value = RAW_SCT_MAGIC;
-    hw->slave.usr_conf = 1;
-    hw->cmd.conf_bitlen = 0;
+    hw->slave.usr_conf = 0;
+    // TRM 43.5.9.5: SPI_CONF_BITLEN controls CONF-state CS high time.
+    // Start with a nonzero conservative value; reduce after SCT starts reliably.
+    hw->cmd.conf_bitlen = RAW_SCT_CONF_BITLEN;
 
     hw->user.usr_command = 0;
     hw->user.usr_addr = 0;
@@ -485,6 +503,7 @@ static void raw_spi_prepare_registers(void)
     hw->user.usr_mosi = 0;
     hw->user.usr_miso = 1;
     hw->user.usr_conf_nxt = 1;
+    hw->user1.mst_wfull_err_end_en = 0;
     hw->ctrl.fread_dual = 0;
     hw->ctrl.fread_quad = 1;
     hw->ctrl.fread_oct = 0;
@@ -501,6 +520,18 @@ static void raw_spi_prepare_registers(void)
     }
 }
 
+static void raw_spi_reset_afifo_before_start(spi_dev_t *hw)
+{
+    // TRM 43.5.9.5 step 15: reset DMA TX AFIFO, BUF TX AFIFO, and RX AFIFO
+    // after DMA links are started and before SPI_USR starts the transfer.
+    hw->dma_conf.dma_afifo_rst = 1;
+    hw->dma_conf.buf_afifo_rst = 1;
+    hw->dma_conf.rx_afifo_rst = 1;
+    hw->dma_conf.dma_afifo_rst = 0;
+    hw->dma_conf.buf_afifo_rst = 0;
+    hw->dma_conf.rx_afifo_rst = 0;
+}
+
 static uint32_t raw_count_dma_owned(gdma_link_list_handle_t link, uint32_t count)
 {
     uint32_t dma_owned = 0;
@@ -513,6 +544,50 @@ static uint32_t raw_count_dma_owned(gdma_link_list_handle_t link, uint32_t count
     }
 
     return dma_owned;
+}
+
+static void raw_dump_axi_dma_state(void)
+{
+    if (s_raw_tx_dma_channel < 0 || s_raw_rx_dma_channel < 0) {
+        return;
+    }
+
+    volatile axi_dma_out_reg_t *tx = &AXI_DMA.out[s_raw_tx_dma_channel];
+    volatile axi_dma_in_reg_t *rx = &AXI_DMA.in[s_raw_rx_dma_channel];
+
+    printf("axi_dma tx_ch=%d rx_ch=%d tx_raw=0x%08" PRIx32 " tx_conf0=0x%08" PRIx32
+           " tx_conf1=0x%08" PRIx32 " tx_fifo=0x%08" PRIx32
+           " tx_link1=0x%08" PRIx32 " tx_link2=0x%08" PRIx32
+           " tx_state=0x%08" PRIx32 " tx_eof_desc=0x%08" PRIx32
+           " tx_dscr=0x%08" PRIx32 " tx_bf0=0x%08" PRIx32 " tx_bf1=0x%08" PRIx32
+           " rx_raw=0x%08" PRIx32 " rx_conf0=0x%08" PRIx32 " rx_conf1=0x%08" PRIx32
+           " rx_fifo=0x%08" PRIx32 " rx_link1=0x%08" PRIx32 " rx_link2=0x%08" PRIx32
+           " rx_state=0x%08" PRIx32 " rx_eof_desc=0x%08" PRIx32
+           " rx_dscr=0x%08" PRIx32 " rx_bf0=0x%08" PRIx32 " rx_bf1=0x%08" PRIx32 "\n",
+           s_raw_tx_dma_channel,
+           s_raw_rx_dma_channel,
+           tx->intr.raw.val,
+           tx->conf.out_conf0.val,
+           tx->conf.out_conf1.val,
+           tx->conf.outfifo_status.val,
+           tx->conf.out_link1.val,
+           tx->conf.out_link2.val,
+           tx->conf.out_state.val,
+           tx->conf.out_eof_des_addr.val,
+           tx->conf.out_dscr.val,
+           tx->conf.out_dscr_bf0.val,
+           tx->conf.out_dscr_bf1.val,
+           rx->intr.raw.val,
+           rx->conf.in_conf0.val,
+           rx->conf.in_conf1.val,
+           rx->conf.infifo_status.val,
+           rx->conf.in_link1.val,
+           rx->conf.in_link2.val,
+           rx->conf.in_state.val,
+           rx->conf.in_suc_eof_des_addr.val,
+           rx->conf.in_dscr.val,
+           rx->conf.in_dscr_bf0.val,
+           rx->conf.in_dscr_bf1.val);
 }
 
 static void run_raw_ring_80mhz(void)
@@ -530,21 +605,22 @@ static void run_raw_ring_80mhz(void)
     spi_dev_t *hw = &GPSPI2;
     ESP_ERROR_CHECK(gdma_reset(s_raw_tx_dma));
     ESP_ERROR_CHECK(gdma_reset(s_raw_rx_dma));
-    spi_ll_dma_rx_fifo_reset(hw);
     spi_ll_infifo_full_clr(hw);
     spi_ll_dma_rx_enable(hw, true);
     ESP_ERROR_CHECK(gdma_start(s_raw_rx_dma, gdma_link_get_head_addr(s_raw_rx_link)));
-    spi_ll_dma_tx_fifo_reset(hw);
     spi_ll_outfifo_empty_clr(hw);
     spi_ll_dma_tx_enable(hw, true);
     ESP_ERROR_CHECK(gdma_start(s_raw_tx_dma, gdma_link_get_head_addr(s_raw_tx_link)));
+    // TRM 43.5.9.5 step 12: enable CONF state after TX/RX DMA links are active.
+    hw->slave.usr_conf = 1;
+    raw_spi_reset_afifo_before_start(hw);
 
     printf("mode=raw_ring_80mhz actual_clock_khz=80000 segment_bytes=%u ring_segments=%u"
            " tx_desc=%u rx_desc=%u conf_bytes=%u magic=%u conf0=0x%08" PRIx32
            " conf4=0x%08" PRIx32 " conf12=0x%08" PRIx32
-           " slave=0x%08" PRIx32 " dma_conf=0x%08" PRIx32
+           " slave=0x%08" PRIx32 " cmd=0x%08" PRIx32 " dma_conf=0x%08" PRIx32
            " tx_head=0x%08" PRIxPTR " rx_head=0x%08" PRIxPTR
-           " rx_dma_g=%d rx_dma_ch=%d start_infinite\n",
+           " tx_dma_g=%d tx_dma_ch=%d rx_dma_g=%d rx_dma_ch=%d start_infinite\n",
            (unsigned)RAW_SCT_SEGMENT_BYTES,
            (unsigned)RAW_SCT_SEGMENTS,
            (unsigned)RAW_SCT_SEGMENTS,
@@ -555,27 +631,34 @@ static void run_raw_ring_80mhz(void)
            s_raw_conf_ring[4],
            s_raw_conf_ring[12],
            hw->slave.val,
+           hw->cmd.val,
            hw->dma_conf.val,
            gdma_link_get_head_addr(s_raw_tx_link),
            gdma_link_get_head_addr(s_raw_rx_link),
+           s_raw_tx_dma_group,
+           s_raw_tx_dma_channel,
            s_raw_rx_dma_group,
            s_raw_rx_dma_channel);
 
     hw->cmd.usr = 1;
+    raw_dump_axi_dma_state();
 
     for (uint32_t sec = 1; sec <= 10; sec++) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         printf("mode=raw_ring_80mhz t=%u cmd_usr=%u seg_done=%u magic_err=%u"
-               " in_full=%u out_empty=%u trans_done=%u tx_dma_owned=%u rx_dma_owned=%u marker=disabled\n",
+               " in_full=%u out_empty=%u rx_wfull=%u trans_done=%u"
+               " tx_dma_owned=%u rx_dma_owned=%u marker=disabled\n",
                (unsigned)sec,
                (unsigned)hw->cmd.usr,
                (unsigned)hw->dma_int_raw.dma_seg_trans_done_int,
                (unsigned)hw->dma_int_raw.seg_magic_err_int_raw,
                (unsigned)hw->dma_int_raw.dma_infifo_full_err_int,
                (unsigned)hw->dma_int_raw.dma_outfifo_empty_err_int,
+               (unsigned)hw->dma_int_raw.mst_rx_afifo_wfull_err_int,
                (unsigned)hw->dma_int_raw.trans_done_int,
                (unsigned)raw_count_dma_owned(s_raw_tx_link, RAW_SCT_SEGMENTS),
                (unsigned)raw_count_dma_owned(s_raw_rx_link, RAW_SCT_SEGMENTS * RAW_SCT_RX_DESC_PER_SEG));
+        raw_dump_axi_dma_state();
     }
 }
 
