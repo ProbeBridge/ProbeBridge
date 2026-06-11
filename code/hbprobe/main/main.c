@@ -40,13 +40,13 @@
 #define QSPI_BUFFER_64K         (64U * 1024U)
 #define RAW_SCT_SEGMENT_BYTES   32764U
 #define RAW_SCT_SEGMENTS        2U
-#define RAW_SCT_CONF_WORDS      13U
+#define RAW_SCT_CONF_WORDS      15U
 #define RAW_SCT_CONF_BYTES      (RAW_SCT_CONF_WORDS * sizeof(uint32_t))
 #define RAW_SCT_CONF_RING_BYTES (RAW_SCT_SEGMENTS * RAW_SCT_CONF_BYTES)
 #define RAW_SCT_CONF_RING_SYNC_BYTES (((RAW_SCT_CONF_RING_BYTES + 63U) / 64U) * 64U)
 #define RAW_SCT_CONF_BITLEN     0U
 #define RAW_SCT_MAGIC           0x2U
-#define RAW_SCT_BITMAP_REGS     0x0FFFU
+#define RAW_SCT_BITMAP_REGS     0x3FFFU
 #define RAW_SCT_RX_DESC_PER_SEG ((RAW_SCT_SEGMENT_BYTES + 4091U) / 4092U)
 
 #define QSPI_CS_GPIO            GPIO_NUM_28
@@ -67,6 +67,8 @@ static gdma_link_list_handle_t s_raw_tx_link;
 static gdma_link_list_handle_t s_raw_rx_link;
 static uint32_t *s_raw_conf_ring;
 static uint8_t *s_raw_rx_ring_buffer;
+static uint32_t s_raw_clock_reg_val;
+static int s_raw_actual_clock_khz;
 static int s_raw_tx_dma_group = -1;
 static int s_raw_tx_dma_channel = -1;
 static int s_raw_rx_dma_group = -1;
@@ -335,6 +337,8 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
     conf[10] = hw->din_num.val;
     conf[11] = hw->dout_mode.val;
     conf[12] = hw->dma_conf.val;
+    conf[13] = hw->dma_int_ena.val;
+    conf[14] = hw->dma_int_clr.val;
 
     spi_ctrl_reg_t ctrl = {.val = conf[2]};
     ctrl.fread_dual = 0;
@@ -352,7 +356,7 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
     user.cs_hold = 0;
     user.cs_setup = 0;
     user.fwrite_dual = 0;
-    user.fwrite_quad = 0;
+    user.fwrite_quad = 1;
     user.fwrite_oct = 0;
     user.usr_conf_nxt = continue_next ? 1 : 0;
     user.sio = 0;
@@ -393,11 +397,20 @@ static void raw_conf_init_one(uint32_t *conf, bool continue_next)
 
     spi_dma_conf_reg_t dma_conf = {.val = conf[12]};
     dma_conf.dma_rx_ena = 1;
-    // SCT uses TX DMA to fetch the next CONF buffer even for RX-only data phases.
-    dma_conf.dma_tx_ena = 1;
+    // TRM 43.5.9.5: TX data after each CONF buffer is optional. Match the
+    // IDF SCT formatter for RX-only segments: keep MOSI disabled and clear
+    // the per-segment data-phase TX DMA enable.
+    dma_conf.dma_tx_ena = 0;
     dma_conf.rx_eof_en = 0;
     conf[12] = dma_conf.val;
 
+    spi_dma_int_reg_t dma_int_ena = {.val = conf[13]};
+    dma_int_ena.dma_seg_trans_done_int = 1;
+    conf[13] = dma_int_ena.val;
+
+    spi_dma_int_reg_t dma_int_clr = {.val = conf[14]};
+    dma_int_clr.val = UINT32_MAX;
+    conf[14] = dma_int_clr.val;
 }
 
 static esp_err_t raw_conf_ring_alloc(void)
@@ -483,7 +496,7 @@ static esp_err_t raw_gdma_init(void)
     return ESP_OK;
 }
 
-static void raw_spi_prepare_registers(void)
+static void raw_spi_prepare_registers(uint32_t clock_reg_val)
 {
     spi_dev_t *hw = &GPSPI2;
 
@@ -496,6 +509,7 @@ static void raw_spi_prepare_registers(void)
     // TRM 43.5.9.5: SPI_CONF_BITLEN controls CONF-state CS high time.
     // Start with a nonzero conservative value; reduce after SCT starts reliably.
     hw->cmd.conf_bitlen = RAW_SCT_CONF_BITLEN;
+    hw->clock.val = clock_reg_val;
 
     hw->user.usr_command = 0;
     hw->user.usr_addr = 0;
@@ -503,6 +517,9 @@ static void raw_spi_prepare_registers(void)
     hw->user.usr_mosi = 0;
     hw->user.usr_miso = 1;
     hw->user.usr_conf_nxt = 1;
+    hw->user.fwrite_dual = 0;
+    hw->user.fwrite_quad = 1;
+    hw->user.fwrite_oct = 0;
     hw->user1.mst_wfull_err_end_en = 0;
     hw->ctrl.fread_dual = 0;
     hw->ctrl.fread_quad = 1;
@@ -510,7 +527,7 @@ static void raw_spi_prepare_registers(void)
     hw->ms_dlen.ms_data_bitlen = RAW_SCT_SEGMENT_BYTES * 8U - 1U;
     hw->dma_conf.rx_eof_en = 0;
     hw->dma_conf.dma_rx_ena = 1;
-    hw->dma_conf.dma_tx_ena = 1;
+    hw->dma_conf.dma_tx_ena = 0;
     hw->dma_int_clr.val = UINT32_MAX;
     hw->dma_int_ena.val = 0;
     hw->dma_int_ena.dma_seg_trans_done_int = 1;
@@ -592,15 +609,19 @@ static void raw_dump_axi_dma_state(void)
 
 static void run_raw_ring_80mhz(void)
 {
-    printf("mode=raw_ring_80mhz phase=release_spi_driver\n");
+    s_raw_clock_reg_val = GPSPI2.clock.val;
+    s_raw_actual_clock_khz = get_actual_clock_khz();
+    printf("mode=raw_ring_80mhz phase=release_spi_driver driver_actual_clock_khz=%d driver_clock_reg=0x%08" PRIx32 "\n",
+           s_raw_actual_clock_khz,
+           s_raw_clock_reg_val);
     ESP_ERROR_CHECK(spi_bus_remove_device(s_spi_dev));
     s_spi_dev = NULL;
     ESP_ERROR_CHECK(spi_bus_free(QSPI_HOST));
 
     raw_qspi_gpio_init();
+    raw_spi_prepare_registers(s_raw_clock_reg_val);
     ESP_ERROR_CHECK(raw_conf_ring_alloc());
     ESP_ERROR_CHECK(raw_gdma_init());
-    raw_spi_prepare_registers();
 
     spi_dev_t *hw = &GPSPI2;
     ESP_ERROR_CHECK(gdma_reset(s_raw_tx_dma));
@@ -615,12 +636,14 @@ static void run_raw_ring_80mhz(void)
     hw->slave.usr_conf = 1;
     raw_spi_reset_afifo_before_start(hw);
 
-    printf("mode=raw_ring_80mhz actual_clock_khz=80000 segment_bytes=%u ring_segments=%u"
+    printf("mode=raw_ring_80mhz actual_clock_khz=%d segment_bytes=%u ring_segments=%u"
            " tx_desc=%u rx_desc=%u conf_bytes=%u magic=%u conf0=0x%08" PRIx32
-           " conf4=0x%08" PRIx32 " conf12=0x%08" PRIx32
+           " conf3=0x%08" PRIx32 " conf4=0x%08" PRIx32 " conf12=0x%08" PRIx32
+           " conf13=0x%08" PRIx32 " conf14=0x%08" PRIx32
            " slave=0x%08" PRIx32 " cmd=0x%08" PRIx32 " dma_conf=0x%08" PRIx32
            " tx_head=0x%08" PRIxPTR " rx_head=0x%08" PRIxPTR
            " tx_dma_g=%d tx_dma_ch=%d rx_dma_g=%d rx_dma_ch=%d start_infinite\n",
+           s_raw_actual_clock_khz,
            (unsigned)RAW_SCT_SEGMENT_BYTES,
            (unsigned)RAW_SCT_SEGMENTS,
            (unsigned)RAW_SCT_SEGMENTS,
@@ -628,8 +651,11 @@ static void run_raw_ring_80mhz(void)
            (unsigned)RAW_SCT_CONF_BYTES,
            (unsigned)RAW_SCT_MAGIC,
            s_raw_conf_ring[0],
+           s_raw_conf_ring[3],
            s_raw_conf_ring[4],
            s_raw_conf_ring[12],
+           s_raw_conf_ring[13],
+           s_raw_conf_ring[14],
            hw->slave.val,
            hw->cmd.val,
            hw->dma_conf.val,
