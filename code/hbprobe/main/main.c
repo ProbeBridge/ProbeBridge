@@ -208,11 +208,9 @@ static void run_single_80mhz(void)
            (unsigned)s_rx_buffer_size);
 
     memset(s_rx_buffer, 0, s_rx_buffer_size);
-    gpio_set_level(MARKER_GPIO, 1);
     uint32_t start_ccount = esp_cpu_get_cycle_count();
     esp_err_t ret = spi_device_polling_transmit(s_spi_dev, &trans);
     uint32_t end_ccount = esp_cpu_get_cycle_count();
-    gpio_set_level(MARKER_GPIO, 0);
 
     uint32_t duration_us = (end_ccount - start_ccount) / esp_rom_get_cpu_ticks_per_us();
     printf("mode=single_80mhz result=%s duration_us=%" PRIu32 " bytes=%u actual_clock_khz=%d\n",
