@@ -173,23 +173,25 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint32_t n;                                                                   \
                                                                                 \
   /* Packet Request */                                                          \
-  parity = 0U;                                                                  \
-  SW_WRITE_BIT(1U);                     /* Start Bit */                         \
-  bit = request >> 0;                                                           \
-  SW_WRITE_BIT(bit);                    /* APnDP Bit */                         \
-  parity += bit;                                                                \
-  bit = request >> 1;                                                           \
-  SW_WRITE_BIT(bit);                    /* RnW Bit */                           \
-  parity += bit;                                                                \
-  bit = request >> 2;                                                           \
-  SW_WRITE_BIT(bit);                    /* A2 Bit */                            \
-  parity += bit;                                                                \
-  bit = request >> 3;                                                           \
-  SW_WRITE_BIT(bit);                    /* A3 Bit */                            \
-  parity += bit;                                                                \
-  SW_WRITE_BIT(parity);                 /* Parity Bit */                        \
-  SW_WRITE_BIT(0U);                     /* Stop Bit */                          \
-  SW_WRITE_BIT(1U);                     /* Park Bit */                          \
+  if ((DAP_Data.fast_clock == 0U) || !hbprobe_swd_spi_request_out(request)) {   \
+    parity = 0U;                                                                \
+    SW_WRITE_BIT(1U);                   /* Start Bit */                         \
+    bit = request >> 0;                                                         \
+    SW_WRITE_BIT(bit);                  /* APnDP Bit */                         \
+    parity += bit;                                                              \
+    bit = request >> 1;                                                         \
+    SW_WRITE_BIT(bit);                  /* RnW Bit */                           \
+    parity += bit;                                                              \
+    bit = request >> 2;                                                         \
+    SW_WRITE_BIT(bit);                  /* A2 Bit */                            \
+    parity += bit;                                                              \
+    bit = request >> 3;                                                         \
+    SW_WRITE_BIT(bit);                  /* A3 Bit */                            \
+    parity += bit;                                                              \
+    SW_WRITE_BIT(parity);               /* Parity Bit */                        \
+    SW_WRITE_BIT(0U);                   /* Stop Bit */                          \
+    SW_WRITE_BIT(1U);                   /* Park Bit */                          \
+  }                                                                             \
                                                                                 \
   /* Turnaround */                                                              \
   PIN_SWDIO_OUT_DISABLE();                                                      \
@@ -235,13 +237,15 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
       PIN_SWDIO_OUT_ENABLE();                                                   \
       /* Write data */                                                          \
       val = *data;                                                              \
-      parity = 0U;                                                              \
-      for (n = 32U; n; n--) {                                                   \
-        SW_WRITE_BIT(val);              /* Write WDATA[0:31] */                 \
-        parity += val;                                                          \
-        val >>= 1;                                                              \
+      if ((DAP_Data.fast_clock == 0U) || !hbprobe_swd_spi_write_data_out(val)) {\
+        parity = 0U;                                                            \
+        for (n = 32U; n; n--) {                                                 \
+          SW_WRITE_BIT(val);            /* Write WDATA[0:31] */                 \
+          parity += val;                                                        \
+          val >>= 1;                                                            \
+        }                                                                       \
+        SW_WRITE_BIT(parity);           /* Write Parity Bit */                  \
       }                                                                         \
-      SW_WRITE_BIT(parity);             /* Write Parity Bit */                  \
     }                                                                           \
     /* Capture Timestamp */                                                     \
     if (request & DAP_TRANSFER_TIMESTAMP) {                                     \

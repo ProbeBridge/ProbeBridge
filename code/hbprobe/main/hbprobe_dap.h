@@ -12,3 +12,5 @@ void hbprobe_swo_set_synthetic(bool enabled);
 void hbprobe_swo_set_rx_backend(uint8_t backend);
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 bool hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data);
+bool hbprobe_swd_spi_request_out(uint32_t request);
+bool hbprobe_swd_spi_write_data_out(uint32_t data);

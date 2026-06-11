@@ -74,22 +74,32 @@ void hbprobe_dap_port_setup(void)
     gpio_set_level(PIN_nRESET_GPIO, 1);
 }
 
-static void hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
+static inline void IRAM_ATTR hbprobe_dap_output_signal(gpio_num_t gpio, uint32_t signal_idx)
 {
-    gpio_matrix_output(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX, false, false);
-    gpio_matrix_output(PIN_SWDIO_GPIO, SIG_GPIO_OUT_IDX, false, false);
-    gpio_set_direction(PIN_SWCLK_GPIO, GPIO_MODE_INPUT_OUTPUT);
-    gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_INPUT_OUTPUT);
-    gpio_set_drive_capability(PIN_SWCLK_GPIO, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_SWDIO_GPIO, GPIO_DRIVE_CAP_3);
-    gpio_set_level(PIN_SWDIO_GPIO, swdio_level ? 1 : 0);
-    gpio_set_level(PIN_SWCLK_GPIO, 1);
+    GPIO.func_out_sel_cfg[gpio].out_sel = signal_idx;
+    GPIO.func_out_sel_cfg[gpio].out_inv_sel = 0;
+    GPIO.func_out_sel_cfg[gpio].oen_sel = 1;
+    GPIO.func_out_sel_cfg[gpio].oen_inv_sel = 0;
 }
 
-static void hbprobe_dap_connect_swd_spi(void)
+static void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
 {
-    gpio_matrix_output(PIN_SWCLK_GPIO, spi_periph_signal[SPI3_HOST].spiclk_out, false, false);
-    gpio_matrix_output(PIN_SWDIO_GPIO, spi_periph_signal[SPI3_HOST].spid_out, false, false);
+    hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
+    hbprobe_dap_output_signal(PIN_SWDIO_GPIO, SIG_GPIO_OUT_IDX);
+    GPIO.enable_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
+    if (swdio_level) {
+        GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+    } else {
+        GPIO.out_w1tc.val = PIN_SWDIO_MASK;
+    }
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+}
+
+static void IRAM_ATTR hbprobe_dap_connect_swd_spi(void)
+{
+    hbprobe_dap_output_signal(PIN_SWCLK_GPIO, spi_periph_signal[SPI3_HOST].spiclk_out);
+    hbprobe_dap_output_signal(PIN_SWDIO_GPIO, spi_periph_signal[SPI3_HOST].spid_out);
+    GPIO.enable_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
 }
 
 static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
@@ -185,6 +195,25 @@ bool hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data)
     esp_err_t err = spi_device_polling_transmit(s_swd_spi, &trans);
     hbprobe_dap_restore_swd_gpio(last_level);
     return err == ESP_OK;
+}
+
+bool hbprobe_swd_spi_request_out(uint32_t request)
+{
+    uint8_t parity = (uint8_t)((request ^ (request >> 1) ^ (request >> 2) ^ (request >> 3)) & 1U);
+    uint8_t packet = (uint8_t)(0x81U | ((request & 0x0FU) << 1) | ((uint32_t)parity << 5));
+    return hbprobe_swd_spi_sequence_out(8, &packet);
+}
+
+bool hbprobe_swd_spi_write_data_out(uint32_t data)
+{
+    uint8_t packet[5] = {
+        (uint8_t)data,
+        (uint8_t)(data >> 8),
+        (uint8_t)(data >> 16),
+        (uint8_t)(data >> 24),
+        (uint8_t)(__builtin_parity(data) & 1U),
+    };
+    return hbprobe_swd_spi_sequence_out(33, packet);
 }
 
 uint8_t hbprobe_dap_reset_target(void)
