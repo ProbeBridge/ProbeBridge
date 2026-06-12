@@ -1,0 +1,71 @@
+sr=skill\captures\swd_ch9fall_fastack_100m_1ms_20260612_20260612_172038.sr
+samples=100065 samplerate=100.000MHz
+edges=1102 rising=551 falling=551 segments=70
+in_burst_period=median=100.0ns min=100.0ns max=110.0ns
+gaps=count=69 min=0.520us median=1.950us p95=96.360us max=300.700us
+top_gaps_us=300.700, 160.950, 131.210, 96.360, 6.350, 6.220, 5.990, 5.980, 4.550, 3.350, 3.240, 3.220
+spi_high=n:481 min:50.0ns median:50.0ns max:60.0ns
+spi_low=n:481 min:40.0ns median:50.0ns max:50.0ns
+gap_after_high=n:69 min:250.0ns median:1770.0ns max:300660.0ns
+gap_after_low=n:69 min:50.0ns median:300.0ns max:1970.0ns
+classes=data=9, gpio-bit=51, request=8, spi=1, spi-8=1
+
+segments:
+000 gpio-bit   t=    6.640us count=  1 period=   0.0ns freq=  0.000MHz prev=      n/a next= 530.0 ns bits=1 
+001 spi        t=    7.170us count=136 period= 100.0ns freq= 10.000MHz prev= 530.0 ns next=300.700 us bits=111111111111111111111111111111111111111111111111 
+002 request    t=  321.370us count=  8 period= 100.0ns freq= 10.000MHz prev=300.700 us next= 3.190 us bits=10100101 DP R A=0x0
+003 gpio-bit   t=  325.270us count=  1 period=   0.0ns freq=  0.000MHz prev= 3.190 us next= 2.270 us bits=1 
+004 gpio-bit   t=  327.540us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.270 us next= 800.0 ns bits=1 
+005 gpio-bit   t=  328.340us count=  1 period=   0.0ns freq=  0.000MHz prev= 800.0 ns next= 780.0 ns bits=0 
+006 gpio-bit   t=  329.120us count=  1 period=   0.0ns freq=  0.000MHz prev= 780.0 ns next= 1.880 us bits=0 
+007 data       t=  331.000us count= 32 period= 100.0ns freq= 10.000MHz prev= 1.880 us next= 2.690 us bits=11101110001001000000010111010110 
+008 gpio-bit   t=  336.790us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.690 us next= 2.450 us bits=1 
+009 gpio-bit   t=  339.240us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.450 us next=160.950 us bits=1 
+010 request    t=  500.190us count=  8 period= 100.0ns freq= 10.000MHz prev=160.950 us next= 3.120 us bits=10000001 DP W A=0x0
+011 gpio-bit   t=  504.010us count=  1 period=   0.0ns freq=  0.000MHz prev= 3.120 us next= 900.0 ns bits=1 
+012 gpio-bit   t=  504.910us count=  1 period=   0.0ns freq=  0.000MHz prev= 900.0 ns next= 800.0 ns bits=1 
+013 gpio-bit   t=  505.710us count=  1 period=   0.0ns freq=  0.000MHz prev= 800.0 ns next= 800.0 ns bits=0 
+014 gpio-bit   t=  506.510us count=  1 period=   0.0ns freq=  0.000MHz prev= 800.0 ns next= 550.0 ns bits=0 
+015 gpio-bit   t=  507.060us count=  1 period=   0.0ns freq=  0.000MHz prev= 550.0 ns next= 3.220 us bits=1 
+016 data       t=  510.280us count= 33 period= 100.0ns freq= 10.000MHz prev= 3.220 us next= 6.220 us bits=011110000000000000000000000000000 
+017 request    t=  519.700us count=  8 period= 100.0ns freq= 10.000MHz prev= 6.220 us next= 2.960 us bits=10111101 DP R A=0xC
+018 gpio-bit   t=  523.360us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.960 us next= 2.350 us bits=1 
+019 gpio-bit   t=  525.710us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.350 us next= 850.0 ns bits=1 
+020 gpio-bit   t=  526.560us count=  1 period=   0.0ns freq=  0.000MHz prev= 850.0 ns next= 780.0 ns bits=0 
+021 gpio-bit   t=  527.340us count=  1 period=   0.0ns freq=  0.000MHz prev= 780.0 ns next= 1.870 us bits=0 
+022 data       t=  529.210us count= 32 period= 100.0ns freq= 10.000MHz prev= 1.870 us next= 2.810 us bits=11000000000000001100000000000000 
+023 gpio-bit   t=  535.120us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.810 us next= 1.870 us bits=0 
+024 gpio-bit   t=  536.990us count=  1 period=   0.0ns freq=  0.000MHz prev= 1.870 us next=96.360 us bits=1 
+025 request    t=  633.350us count=  8 period= 100.0ns freq= 10.000MHz prev=96.360 us next= 3.040 us bits=10001101 DP W A=0x8
+026 gpio-bit   t=  637.090us count=  1 period=   0.0ns freq=  0.000MHz prev= 3.040 us next= 750.0 ns bits=1 
+027 gpio-bit   t=  637.840us count=  1 period=   0.0ns freq=  0.000MHz prev= 750.0 ns next= 750.0 ns bits=1 
+028 gpio-bit   t=  638.590us count=  1 period=   0.0ns freq=  0.000MHz prev= 750.0 ns next= 770.0 ns bits=0 
+029 gpio-bit   t=  639.360us count=  1 period=   0.0ns freq=  0.000MHz prev= 770.0 ns next= 580.0 ns bits=0 
+030 gpio-bit   t=  639.940us count=  1 period=   0.0ns freq=  0.000MHz prev= 580.0 ns next= 3.350 us bits=1 
+031 data       t=  643.290us count= 33 period= 100.0ns freq= 10.000MHz prev= 3.350 us next= 6.350 us bits=000000000000000000000000000000000 
+032 request    t=  652.840us count=  8 period= 100.0ns freq= 10.000MHz prev= 6.350 us next= 3.150 us bits=10010101 DP W A=0x4
+033 gpio-bit   t=  656.690us count=  1 period=   0.0ns freq=  0.000MHz prev= 3.150 us next= 780.0 ns bits=1 
+034 gpio-bit   t=  657.470us count=  1 period=   0.0ns freq=  0.000MHz prev= 780.0 ns next= 770.0 ns bits=1 
+035 gpio-bit   t=  658.240us count=  1 period=   0.0ns freq=  0.000MHz prev= 770.0 ns next= 780.0 ns bits=0 
+036 gpio-bit   t=  659.020us count=  1 period=   0.0ns freq=  0.000MHz prev= 780.0 ns next= 520.0 ns bits=0 
+037 gpio-bit   t=  659.540us count=  1 period=   0.0ns freq=  0.000MHz prev= 520.0 ns next= 3.240 us bits=1 
+038 data       t=  662.780us count= 33 period= 100.0ns freq= 10.000MHz prev= 3.240 us next= 5.980 us bits=010001000000000000000000000010100 
+039 request    t=  671.960us count=  8 period= 100.0ns freq= 10.000MHz prev= 5.980 us next= 3.060 us bits=10110001 DP R A=0x4
+040 gpio-bit   t=  675.720us count=  1 period=   0.0ns freq=  0.000MHz prev= 3.060 us next= 2.280 us bits=1 
+041 gpio-bit   t=  678.000us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.280 us next= 800.0 ns bits=1 
+042 gpio-bit   t=  678.800us count=  1 period=   0.0ns freq=  0.000MHz prev= 800.0 ns next= 770.0 ns bits=0 
+043 gpio-bit   t=  679.570us count=  1 period=   0.0ns freq=  0.000MHz prev= 770.0 ns next= 1.850 us bits=0 
+044 data       t=  681.420us count= 32 period= 100.0ns freq= 10.000MHz prev= 1.850 us next= 2.710 us bits=00000010000000000000000000011111 
+045 gpio-bit   t=  687.230us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.710 us next= 2.020 us bits=0 
+046 gpio-bit   t=  689.250us count=  1 period=   0.0ns freq=  0.000MHz prev= 2.020 us next= 4.550 us bits=1 
+047 request    t=  693.800us count=  8 period= 100.0ns freq= 10.000MHz prev= 4.550 us next= 3.150 us bits=10010101 DP W A=0x4
+
+request_decode:
+t=321.370us seg=2 DP R A=0x0 bits=10100101 ack=OK req_gap=3.190 us ack_to_data=1.880 us data_to_next=2.690 us
+t=500.190us seg=10 DP W A=0x0 bits=10000001 ack=OK req_gap=3.120 us ack_to_data=3.770 us data_to_next=6.220 us
+t=519.700us seg=17 DP R A=0xC bits=10111101 ack=OK req_gap=2.960 us ack_to_data=1.870 us data_to_next=2.810 us
+t=633.350us seg=25 DP W A=0x8 bits=10001101 ack=OK req_gap=3.040 us ack_to_data=3.930 us data_to_next=6.350 us
+t=652.840us seg=32 DP W A=0x4 bits=10010101 ack=OK req_gap=3.150 us ack_to_data=3.760 us data_to_next=5.980 us
+t=671.960us seg=39 DP R A=0x4 bits=10110001 ack=OK req_gap=3.060 us ack_to_data=1.850 us data_to_next=2.710 us
+t=693.800us seg=47 DP W A=0x4 bits=10010101 ack=OK req_gap=3.150 us ack_to_data=3.550 us data_to_next=5.990 us
+t=712.770us seg=54 DP R A=0x4 bits=10110001 ack=OK req_gap=2.940 us ack_to_data=1.760 us data_to_next=2.720 us

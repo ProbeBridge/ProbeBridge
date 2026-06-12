@@ -825,7 +825,6 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity
     const uint32_t rx_word = GPSPI3.data_buf[0].buf;
     s_swd_spi_last_read_count = 32U;
     s_swd_spi_last_read_raw = rx_word;
-    const uint32_t value = (uint32_t)hbprobe_swd_spi_unpack_rx_bits((const uint8_t *)&rx_word, 32U);
 
     HBPROBE_SWD_MARKER_SET();
     hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
@@ -837,6 +836,7 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity
     const uint32_t parity = (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
 
+    const uint32_t value = (uint32_t)hbprobe_swd_spi_unpack_rx_bits((const uint8_t *)&rx_word, 32U);
     *data = value;
     *parity_bit = parity;
     s_swd_spi_last_read_value = value;

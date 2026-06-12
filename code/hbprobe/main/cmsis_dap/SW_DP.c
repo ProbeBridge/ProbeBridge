@@ -251,6 +251,24 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
   PIN_SWCLK_FAST_SET();                                                        \
 } while (0)
 
+#define SW_READ_ACK_FAST(ack_value)   do {                                     \
+  uint32_t _ack_in0;                                                           \
+  uint32_t _ack_in1;                                                           \
+  uint32_t _ack_in2;                                                           \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  _ack_in0 = GPIO.in.val;                                                      \
+  PIN_SWCLK_FAST_SET();                                                        \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  _ack_in1 = GPIO.in.val;                                                      \
+  PIN_SWCLK_FAST_SET();                                                        \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  _ack_in2 = GPIO.in.val;                                                      \
+  PIN_SWCLK_FAST_SET();                                                        \
+  (ack_value) = (((_ack_in0 & PIN_SWDIO_MASK) ? 1U : 0U) << 0) |              \
+                (((_ack_in1 & PIN_SWDIO_MASK) ? 1U : 0U) << 1) |              \
+                (((_ack_in2 & PIN_SWDIO_MASK) ? 1U : 0U) << 2);               \
+} while (0)
+
 #define SW_READ_DATA_FAST_STEP(index) do {                                     \
   SW_READ_BIT_FAST(bit);                                                       \
   parity ^= bit;                                                               \
@@ -476,12 +494,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   if ((io_mode == HBPROBE_SWD_IO_SPI_SPLIT) && hbprobe_swd_spi_bits_in(3U, &bits_in)) {\
     ack = (uint32_t)bits_in & 0x07U;                                            \
   } else if (fast_gpio) {                                                       \
-    SW_READ_BIT_FAST(bit);                                                      \
-    ack  = bit << 0;                                                            \
-    SW_READ_BIT_FAST(bit);                                                      \
-    ack |= bit << 1;                                                            \
-    SW_READ_BIT_FAST(bit);                                                      \
-    ack |= bit << 2;                                                            \
+    SW_READ_ACK_FAST(ack);                                                      \
   } else {                                                                      \
     SW_READ_BIT(bit);                                                           \
     ack  = bit << 0;                                                            \
