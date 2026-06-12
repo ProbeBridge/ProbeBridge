@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-06-12T15:35:55.093909",
+  "command": [
+    "sigrok-cli",
+    "--driver",
+    "kingst-la2016:conn=1.12",
+    "--config",
+    "samplerate=500MHz",
+    "--config",
+    "voltage_threshold=0.9-0.9",
+    "--config",
+    "captureratio=1",
+    "--channels",
+    "CH8,CH9,CH10,CH11",
+    "--triggers",
+    "CH9=f",
+    "--samples",
+    "50000000",
+    "--output-file",
+    "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_directspi_fastregs_10m_ch9fall_500m_20260612.sr"
+  ],
+  "returncode": 1,
+  "stdout": "",
+  "stderr": "sr: kingst-la2016: Cannot open device: LIBUSB_ERROR_ACCESS.\nsr: kingst-la2016: Cannot communicate to MCU firmware.\nsr: kingst-la2016: Unknown or unsupported device type.\nNo devices found.\n",
+  "output": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_directspi_fastregs_10m_ch9fall_500m_20260612.sr",
+  "stim_log": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_directspi_fastregs_10m_ch9fall_500m_20260612.openocd.log",
+  "stim_returncode": 0
+}
