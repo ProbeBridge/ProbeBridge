@@ -596,9 +596,13 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
     if (word1 != NULL) {
         *word1 = GPSPI3.data_buf[1].buf;
     }
+    /*
+     * Keep SWDIO as input for the following parity bit. SWDIO was already
+     * restored to GPIO by the request phase; touching it here only lengthens
+     * the RDATA32 -> parity gap.
+     */
     hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
-    hbprobe_dap_output_signal(PIN_SWDIO_GPIO, SIG_GPIO_OUT_IDX);
-    GPIO.out_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
     GPIO.enable_w1ts.val = PIN_SWCLK_MASK;
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
     s_swd_spi_last_err = ESP_OK;
