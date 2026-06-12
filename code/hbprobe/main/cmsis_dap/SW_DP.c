@@ -460,6 +460,11 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
     SW_CLOCK_CYCLE();                                                           \
   }                                                                             \
                                                                                  \
+  if ((request & DAP_TRANSFER_RnW) &&                                            \
+      (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && (DAP_Data.fast_clock != 0U))) {\
+    (void)hbprobe_swd_spi_prepare_data32_in();                                   \
+  }                                                                             \
+                                                                                \
   /* Acknowledge response */                                                    \
   if ((io_mode == HBPROBE_SWD_IO_SPI_SPLIT) && hbprobe_swd_spi_bits_in(3U, &bits_in)) {\
     ack = (uint32_t)bits_in & 0x07U;                                            \

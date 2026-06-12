@@ -38,6 +38,7 @@ static uint32_t s_swd_spi_tx_user_reg;
 static uint32_t s_swd_spi_rx_user_reg;
 static uint32_t s_swd_spi_ctrl_reg;
 static uint32_t s_swd_spi_misc_reg;
+static bool s_swd_spi_rx32_prepared;
 static esp_err_t s_swd_spi_init_err = ESP_OK;
 static esp_err_t s_swd_spi_last_err = ESP_OK;
 static uint32_t s_swd_spi_sequence_calls;
@@ -127,10 +128,7 @@ void hbprobe_dap_port_setup(void)
 
 static inline void IRAM_ATTR hbprobe_dap_output_signal(gpio_num_t gpio, uint32_t signal_idx)
 {
-    GPIO.func_out_sel_cfg[gpio].out_sel = signal_idx;
-    GPIO.func_out_sel_cfg[gpio].out_inv_sel = 0;
-    GPIO.func_out_sel_cfg[gpio].oen_sel = 1;
-    GPIO.func_out_sel_cfg[gpio].oen_inv_sel = 0;
+    GPIO.func_out_sel_cfg[gpio].val = (signal_idx & 0x1FFU) | (1U << 10);
 }
 
 static inline void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
@@ -144,6 +142,15 @@ static inline void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
         GPIO.out_w1tc.val = PIN_SWDIO_MASK;
     }
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+}
+
+static inline void IRAM_ATTR hbprobe_dap_release_swd_turnaround(void)
+{
+    hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
+    hbprobe_dap_output_signal(PIN_SWDIO_GPIO, SIG_GPIO_OUT_IDX);
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
+    GPIO.enable_w1ts.val = PIN_SWCLK_MASK;
+    GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
 static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_tx(void)
@@ -495,6 +502,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_wait_idle(void)
 
 static inline void IRAM_ATTR hbprobe_swd_spi_config_tx(uint32_t bit_count)
 {
+    s_swd_spi_rx32_prepared = false;
     GPSPI3.user.val = s_swd_spi_tx_user_reg;
     GPSPI3.ctrl.val = s_swd_spi_ctrl_reg;
     GPSPI3.misc.val = s_swd_spi_misc_reg;
@@ -518,7 +526,8 @@ static inline uint32_t IRAM_ATTR hbprobe_swd_spi_word_bit(uint32_t bit_count,
 
 static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx_words(uint32_t bit_count,
                                                              const uint32_t *words,
-                                                             uint32_t word_count)
+                                                             uint32_t word_count,
+                                                             bool release_for_turnaround)
 {
     s_swd_spi_sequence_calls++;
     if (!s_swd_spi_enabled || s_swd_spi == NULL || words == NULL ||
@@ -556,7 +565,11 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx_words(uint32_t bit_count,
         return false;
     }
 
-    hbprobe_dap_restore_swd_gpio(hbprobe_swd_spi_word_bit(bit_count, words));
+    if (release_for_turnaround) {
+        hbprobe_dap_release_swd_turnaround();
+    } else {
+        hbprobe_dap_restore_swd_gpio(hbprobe_swd_spi_word_bit(bit_count, words));
+    }
     s_swd_spi_sequence_ok++;
     s_swd_spi_last_err = ESP_OK;
     return true;
@@ -568,7 +581,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx(uint32_t bit_count,
 {
     const uint32_t words[2] = {word0, word1};
     const uint32_t word_count = (bit_count + 31U) >> 5;
-    return hbprobe_swd_spi_direct_tx_words(bit_count, words, word_count);
+    return hbprobe_swd_spi_direct_tx_words(bit_count, words, word_count, false);
 }
 
 static inline bool IRAM_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
@@ -587,6 +600,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
     }
 
     hbprobe_dap_connect_swd_spi_rx();
+    s_swd_spi_rx32_prepared = false;
     hbprobe_swd_spi_config_rx(bit_count);
     GPSPI3.dma_conf.val &= ~((1U << 27) | (1U << 28));
     GPSPI3.data_buf[0].buf = 0;
@@ -636,7 +650,7 @@ static bool IRAM_ATTR hbprobe_swd_spi_sequence_out_common(uint32_t count, const 
     for (uint32_t i = 0; i < bytes; i++) {
         words[i >> 2] |= (uint32_t)data[i] << (8U * (i & 3U));
     }
-    return hbprobe_swd_spi_direct_tx_words(count, words, (count + 31U) >> 5);
+    return hbprobe_swd_spi_direct_tx_words(count, words, (count + 31U) >> 5, false);
 }
 
 bool IRAM_ATTR hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data)
@@ -649,7 +663,8 @@ bool IRAM_ATTR hbprobe_swd_spi_request_out(uint32_t request)
     s_swd_spi_request_calls++;
     uint8_t parity = (uint8_t)((request ^ (request >> 1) ^ (request >> 2) ^ (request >> 3)) & 1U);
     uint8_t packet = (uint8_t)(0x81U | ((request & 0x0FU) << 1) | ((uint32_t)parity << 5));
-    const bool ok = hbprobe_swd_spi_direct_tx(8U, packet, 0U);
+    const uint32_t word = packet;
+    const bool ok = hbprobe_swd_spi_direct_tx_words(8U, &word, 1U, true);
     if (ok) {
         HBPROBE_SWD_MARKER_SET();
     }
@@ -722,6 +737,35 @@ bool IRAM_ATTR hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits)
     return true;
 }
 
+bool IRAM_ATTR hbprobe_swd_spi_prepare_data32_in(void)
+{
+    if (!s_swd_spi_enabled || s_swd_spi_in == NULL) {
+        s_swd_spi_rx32_prepared = false;
+        s_swd_spi_last_err = ESP_ERR_INVALID_STATE;
+        return false;
+    }
+    if (!hbprobe_swd_spi_wait_idle()) {
+        s_swd_spi_rx32_prepared = false;
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    hbprobe_swd_spi_config_rx(32U);
+    GPSPI3.dma_conf.val &= ~((1U << 27) | (1U << 28));
+    GPSPI3.data_buf[0].buf = 0;
+    GPSPI3.data_buf[1].buf = 0;
+    GPSPI3.dma_int_clr.val = 0xFFFFFFFFU;
+    if (!hbprobe_swd_spi_apply_config()) {
+        s_swd_spi_rx32_prepared = false;
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    s_swd_spi_rx32_prepared = true;
+    s_swd_spi_last_err = ESP_OK;
+    return true;
+}
+
 bool IRAM_ATTR hbprobe_swd_spi_data32_in(uint32_t *data)
 {
     s_swd_spi_read_bits_calls++;
@@ -760,27 +804,14 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity
         s_swd_spi_last_err = ESP_ERR_INVALID_STATE;
         return false;
     }
-    if (!hbprobe_swd_spi_wait_idle()) {
+    if (!s_swd_spi_rx32_prepared && !hbprobe_swd_spi_prepare_data32_in()) {
         s_swd_spi_read_bits_fail++;
         s_swd_spi_byte_data_fail++;
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
         return false;
     }
 
     hbprobe_dap_connect_swd_spi_rx();
-    hbprobe_swd_spi_config_rx(32U);
-    GPSPI3.dma_conf.val &= ~((1U << 27) | (1U << 28));
-    GPSPI3.data_buf[0].buf = 0;
-    GPSPI3.data_buf[1].buf = 0;
-    GPSPI3.dma_int_clr.val = 0xFFFFFFFFU;
-    if (!hbprobe_swd_spi_apply_config()) {
-        hbprobe_dap_restore_swd_gpio(1U);
-        s_swd_spi_read_bits_fail++;
-        s_swd_spi_byte_data_fail++;
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
-        return false;
-    }
-
+    s_swd_spi_rx32_prepared = false;
     HBPROBE_SWD_MARKER_CLR();
     GPSPI3.cmd.usr = 1;
     if (!hbprobe_swd_spi_wait_idle()) {
