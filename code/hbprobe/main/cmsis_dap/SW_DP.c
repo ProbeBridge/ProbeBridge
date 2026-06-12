@@ -429,6 +429,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint32_t parity;                                                              \
   uint64_t bits_in;                                                             \
   hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();                    \
+  uint32_t fast_gpio = ((io_mode != HBPROBE_SWD_IO_GPIO_ONLY) && (DAP_Data.nominal_clock >= 5000000U)) ? 1U : 0U;\
                                                                                  \
   uint32_t n;                                                                   \
                                                                                  \
@@ -456,8 +457,14 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   /* Turnaround */                                                              \
   HBPROBE_SWD_MARKER_CLR();                                                     \
   PIN_SWDIO_OUT_DISABLE();                                                      \
-  for (n = DAP_Data.swd_conf.turnaround; n; n--) {                              \
-    SW_CLOCK_CYCLE();                                                           \
+  if (fast_gpio) {                                                              \
+    for (n = DAP_Data.swd_conf.turnaround; n; n--) {                            \
+      SW_CLOCK_CYCLE_FAST();                                                    \
+    }                                                                           \
+  } else {                                                                      \
+    for (n = DAP_Data.swd_conf.turnaround; n; n--) {                            \
+      SW_CLOCK_CYCLE();                                                         \
+    }                                                                           \
   }                                                                             \
                                                                                  \
   if ((request & DAP_TRANSFER_RnW) &&                                            \
@@ -468,6 +475,13 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   /* Acknowledge response */                                                    \
   if ((io_mode == HBPROBE_SWD_IO_SPI_SPLIT) && hbprobe_swd_spi_bits_in(3U, &bits_in)) {\
     ack = (uint32_t)bits_in & 0x07U;                                            \
+  } else if (fast_gpio) {                                                       \
+    SW_READ_BIT_FAST(bit);                                                      \
+    ack  = bit << 0;                                                            \
+    SW_READ_BIT_FAST(bit);                                                      \
+    ack |= bit << 1;                                                            \
+    SW_READ_BIT_FAST(bit);                                                      \
+    ack |= bit << 2;                                                            \
   } else {                                                                      \
     SW_READ_BIT(bit);                                                           \
     ack  = bit << 0;                                                            \
@@ -513,21 +527,37 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
       }                                                                         \
       if (data) { *data = val; }                                                \
       /* Turnaround */                                                          \
-      for (n = DAP_Data.swd_conf.turnaround; n; n--) {                          \
-        SW_CLOCK_CYCLE();                                                       \
+      if (fast_gpio) {                                                          \
+        for (n = DAP_Data.swd_conf.turnaround; n; n--) {                        \
+          SW_CLOCK_CYCLE_FAST();                                                \
+        }                                                                       \
+      } else {                                                                  \
+        for (n = DAP_Data.swd_conf.turnaround; n; n--) {                        \
+          SW_CLOCK_CYCLE();                                                     \
+        }                                                                       \
       }                                                                         \
       PIN_SWDIO_OUT_ENABLE();                                                   \
     } else {                                                                    \
       /* Turnaround */                                                          \
-      for (n = DAP_Data.swd_conf.turnaround; n; n--) {                          \
-        SW_CLOCK_CYCLE();                                                       \
+      if (fast_gpio) {                                                          \
+        for (n = DAP_Data.swd_conf.turnaround; n; n--) {                        \
+          SW_CLOCK_CYCLE_FAST();                                                \
+        }                                                                       \
+      } else {                                                                  \
+        for (n = DAP_Data.swd_conf.turnaround; n; n--) {                        \
+          SW_CLOCK_CYCLE();                                                     \
+        }                                                                       \
       }                                                                         \
       PIN_SWDIO_OUT_ENABLE();                                                   \
       /* Write data */                                                          \
       val = *data;                                                              \
       if (io_mode == HBPROBE_SWD_IO_SPI_BYTE) {                                \
         if (hbprobe_swd_spi_data32_out(val)) {                                  \
-          SW_WRITE_BIT(__builtin_parity(val) & 1U);                             \
+          if (fast_gpio) {                                                      \
+            SW_WRITE_BIT_FAST(__builtin_parity(val) & 1U);                      \
+          } else {                                                              \
+            SW_WRITE_BIT(__builtin_parity(val) & 1U);                           \
+          }                                                                     \
         } else {                                                                \
           parity = 0U;                                                          \
           for (n = 32U; n; n--) {                                               \
@@ -555,8 +585,14 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
     n = DAP_Data.transfer.idle_cycles;                                          \
     if (n) {                                                                    \
       PIN_SWDIO_OUT(0U);                                                        \
-      for (; n; n--) {                                                          \
-        SW_CLOCK_CYCLE();                                                       \
+      if (fast_gpio) {                                                          \
+        for (; n; n--) {                                                        \
+          SW_CLOCK_CYCLE_FAST();                                                \
+        }                                                                       \
+      } else {                                                                  \
+        for (; n; n--) {                                                        \
+          SW_CLOCK_CYCLE();                                                     \
+        }                                                                       \
       }                                                                         \
     }                                                                           \
     PIN_SWDIO_OUT(1U);                                                          \
