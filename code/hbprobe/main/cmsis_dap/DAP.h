@@ -274,6 +274,24 @@ typedef struct {
 extern          DAP_Data_t DAP_Data;            // DAP Data
 extern volatile uint8_t    DAP_TransferAbort;   // Transfer Abort Flag
 
+#define HBPROBE_SWD_DELAY_KIND_LINE     0U
+#define HBPROBE_SWD_DELAY_KIND_WRITE    1U
+#define HBPROBE_SWD_DELAY_KIND_READ     2U
+#define HBPROBE_SWD_DELAY_KIND_CYCLE    3U
+#define HBPROBE_SWD_DELAY_KIND_COUNT    4U
+#define HBPROBE_SWD_DELAY_NO_OVERRIDE   0xFFFFFFFFU
+
+extern volatile uint32_t hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_COUNT];
+
+__STATIC_FORCEINLINE uint32_t HBPROBE_SWD_DELAY(uint32_t kind, uint32_t fallback) {
+  uint32_t override;
+  if (kind >= HBPROBE_SWD_DELAY_KIND_COUNT) {
+    return fallback;
+  }
+  override = hbprobe_swd_delay_override[kind];
+  return (override == HBPROBE_SWD_DELAY_NO_OVERRIDE) ? fallback : override;
+}
+
 
 #ifdef  __cplusplus
 extern "C"
@@ -355,6 +373,53 @@ __STATIC_FORCEINLINE void PIN_DELAY_FAST (void) {
 #if (DELAY_FAST_CYCLES >= 3U)
   __NOP();
 #endif
+}
+
+#define HBPROBE_NOP_1()      __NOP()
+#define HBPROBE_NOP_2()      do { HBPROBE_NOP_1();   HBPROBE_NOP_1();   } while (0)
+#define HBPROBE_NOP_4()      do { HBPROBE_NOP_2();   HBPROBE_NOP_2();   } while (0)
+#define HBPROBE_NOP_8()      do { HBPROBE_NOP_4();   HBPROBE_NOP_4();   } while (0)
+#define HBPROBE_NOP_16()     do { HBPROBE_NOP_8();   HBPROBE_NOP_8();   } while (0)
+#define HBPROBE_NOP_32()     do { HBPROBE_NOP_16();  HBPROBE_NOP_16();  } while (0)
+#define HBPROBE_NOP_64()     do { HBPROBE_NOP_32();  HBPROBE_NOP_32();  } while (0)
+#define HBPROBE_NOP_128()    do { HBPROBE_NOP_64();  HBPROBE_NOP_64();  } while (0)
+#define HBPROBE_NOP_256()    do { HBPROBE_NOP_128(); HBPROBE_NOP_128(); } while (0)
+
+#ifndef HBPROBE_SWCLK_DIRECT_NOP_MAX
+#define HBPROBE_SWCLK_DIRECT_NOP_MAX 256U
+#endif
+
+#ifndef HBPROBE_SWCLK_MEDIUM_LOOP_MAX
+#define HBPROBE_SWCLK_MEDIUM_LOOP_MAX 512U
+#endif
+
+#ifndef HBPROBE_SWCLK_LOOP_CYCLES
+#define HBPROBE_SWCLK_LOOP_CYCLES 3U
+#endif
+
+__STATIC_FORCEINLINE void PIN_DELAY_SWCLK (uint32_t delay) {
+  if (delay > HBPROBE_SWCLK_DIRECT_NOP_MAX) {
+    uint32_t count;
+    if (delay <= HBPROBE_SWCLK_MEDIUM_LOOP_MAX) {
+      count = ((delay * 7U) + 19U) / 20U;
+    } else {
+      count = (delay + (HBPROBE_SWCLK_LOOP_CYCLES - 1U)) / HBPROBE_SWCLK_LOOP_CYCLES;
+    }
+    while (count-- != 0U) {
+      __NOP();
+    }
+    return;
+  }
+
+  if ((delay & 256U) != 0U) { HBPROBE_NOP_256(); }
+  if ((delay & 128U) != 0U) { HBPROBE_NOP_128(); }
+  if ((delay &  64U) != 0U) { HBPROBE_NOP_64();  }
+  if ((delay &  32U) != 0U) { HBPROBE_NOP_32();  }
+  if ((delay &  16U) != 0U) { HBPROBE_NOP_16();  }
+  if ((delay &   8U) != 0U) { HBPROBE_NOP_8();   }
+  if ((delay &   4U) != 0U) { HBPROBE_NOP_4();   }
+  if ((delay &   2U) != 0U) { HBPROBE_NOP_2();   }
+  if ((delay &   1U) != 0U) { HBPROBE_NOP_1();   }
 }
 
 #ifdef  __cplusplus

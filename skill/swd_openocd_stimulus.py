@@ -20,6 +20,7 @@ PID = 0x0205
 INTERFACE_DAP = 2
 REQ_SET_SWD_SPI_ACCEL = 0x07
 REQ_SET_SWD_IO_MODE = 0x0A
+REQ_SET_SWD_DELAY = 0x0B
 
 IO_MODES = {
     "gpio": 0,
@@ -27,6 +28,15 @@ IO_MODES = {
     "spi-req": 2,
     "spi-rx32": 3,
     "spi-byte": 4,
+}
+
+DELAY_SELECTORS = {
+    "clear": 0,
+    "line": 1,
+    "write": 2,
+    "read": 3,
+    "cycle": 4,
+    "all": 5,
 }
 
 
@@ -61,6 +71,16 @@ def set_swd_io_mode(mode: str, clock_khz: int, timeout_ms: int) -> None:
         usb.util.dispose_resources(dev)
 
 
+def set_swd_delay(selector: str, delay: int, timeout_ms: int) -> None:
+    value = (DELAY_SELECTORS[selector] & 0x0F) | ((delay >> 16) << 4)
+    index = delay & 0xFFFF
+    dev = find_device()
+    try:
+        dev.ctrl_transfer(0x40, REQ_SET_SWD_DELAY, value, index, None, timeout=timeout_ms)
+    finally:
+        usb.util.dispose_resources(dev)
+
+
 def openocd_scripts_dir() -> str | None:
     exe = shutil.which("openocd")
     if not exe:
@@ -81,6 +101,12 @@ def main() -> int:
     parser.add_argument("--spi-khz", type=int, default=1000)
     parser.add_argument("--adapter-khz", type=int, default=100)
     parser.add_argument("--timeout-ms", type=int, default=2000)
+    parser.add_argument("--clear-delay", action="store_true")
+    parser.add_argument("--all-delay", type=int)
+    parser.add_argument("--line-delay", type=int)
+    parser.add_argument("--write-delay", type=int)
+    parser.add_argument("--read-delay", type=int)
+    parser.add_argument("--cycle-delay", type=int)
     args = parser.parse_args()
 
     if args.io_mode is not None:
@@ -88,14 +114,24 @@ def main() -> int:
     else:
         set_swd_spi_accel(args.spi_accel == "on", args.spi_khz, args.timeout_ms)
 
+    if args.clear_delay:
+        set_swd_delay("clear", 0, args.timeout_ms)
+    if args.all_delay is not None:
+        set_swd_delay("all", args.all_delay, args.timeout_ms)
+    for selector in ("line", "write", "read", "cycle"):
+        delay = getattr(args, f"{selector}_delay")
+        if delay is not None:
+            set_swd_delay(selector, delay, args.timeout_ms)
+
     cmd = ["openocd"]
     scripts = openocd_scripts_dir()
     if scripts:
         cmd += ["-s", scripts]
     cmd += [
         "-f", "interface/cmsis-dap.cfg",
-        "-c", f"cmsis-dap backend usb_bulk; transport select swd; adapter speed {args.adapter_khz}",
+        "-c", "cmsis-dap backend usb_bulk; transport select swd",
         "-f", "target/stm32h7x.cfg",
+        "-c", f"adapter speed {args.adapter_khz}",
         "-c", "init; dap info; shutdown",
     ]
     return subprocess.run(cmd, check=False).returncode

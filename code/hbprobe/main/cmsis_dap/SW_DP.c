@@ -33,6 +33,42 @@
 
 static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 
+volatile uint32_t hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_COUNT] = {
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+};
+
+void hbprobe_swd_delay_override_set(uint32_t selector, uint32_t delay) {
+  if (selector == 0U) {
+    for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
+      hbprobe_swd_delay_override[i] = HBPROBE_SWD_DELAY_NO_OVERRIDE;
+    }
+  } else if (selector == 5U) {
+    for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
+      hbprobe_swd_delay_override[i] = delay;
+    }
+  } else if (selector <= HBPROBE_SWD_DELAY_KIND_COUNT) {
+    hbprobe_swd_delay_override[selector - 1U] = delay;
+  }
+}
+
+void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
+  if (status == NULL) {
+    return;
+  }
+
+  *status = (hbprobe_swd_delay_status_t) {
+    .magic = 0x53445744U,
+    .nominal_delay = DAP_Data.clock_delay,
+    .line_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_LINE],
+    .write_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_WRITE],
+    .read_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_READ],
+    .cycle_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_CYCLE],
+  };
+}
+
 #if defined(__CC_ARM)
 #pragma push
 #pragma O3
@@ -47,31 +83,42 @@ static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 #define PIN_SWCLK_SET PIN_SWCLK_TCK_SET
 #define PIN_SWCLK_CLR PIN_SWCLK_TCK_CLR
 
+#define PIN_DELAY_KIND(kind) do {                                             \
+  if (DAP_Data.fast_clock == 0U) {                                             \
+    PIN_DELAY_SWCLK(HBPROBE_SWD_DELAY((kind), DAP_Data.clock_delay));          \
+  }                                                                            \
+} while (0)
+
+#define PIN_DELAY_LINE()  PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_LINE)
+#define PIN_DELAY_WRITE() PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_WRITE)
+#define PIN_DELAY_READ()  PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_READ)
+#define PIN_DELAY_CYCLE() PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_CYCLE)
+
 #define SW_CLOCK_CYCLE()                \
   PIN_SWCLK_CLR();                      \
-  PIN_DELAY();                          \
+  PIN_DELAY_CYCLE();                    \
   PIN_SWCLK_SET();                      \
-  PIN_DELAY()
+  PIN_DELAY_CYCLE()
+
+#define SW_LINE_CLOCK_CYCLE()           \
+  PIN_SWCLK_CLR();                      \
+  PIN_DELAY_LINE();                     \
+  PIN_SWCLK_SET();                      \
+  PIN_DELAY_LINE()
 
 #define SW_WRITE_BIT(bit)               \
   PIN_SWDIO_OUT(bit);                   \
   PIN_SWCLK_CLR();                      \
-  PIN_DELAY();                          \
+  PIN_DELAY_WRITE();                    \
   PIN_SWCLK_SET();                      \
-  PIN_DELAY()
+  PIN_DELAY_WRITE()
 
 #define SW_READ_BIT(bit)                \
   PIN_SWCLK_CLR();                      \
-  PIN_DELAY();                          \
+  PIN_DELAY_READ();                     \
   bit = PIN_SWDIO_IN();                 \
   PIN_SWCLK_SET();                      \
-  PIN_DELAY()
-
-#define PIN_DELAY() do {                         \
-  if (DAP_Data.fast_clock == 0U) {                \
-    PIN_DELAY_SLOW(DAP_Data.clock_delay);         \
-  }                                               \
-} while (0)
+  PIN_DELAY_READ()
 
 
 // Generate SWJ Sequence
@@ -100,7 +147,7 @@ __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
     } else {
       PIN_SWDIO_TMS_CLR();
     }
-    SW_CLOCK_CYCLE();
+    SW_LINE_CLOCK_CYCLE();
     val >>= 1;
     n--;
   }
@@ -326,12 +373,6 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
 }
 
 
-#undef  PIN_DELAY
-#define PIN_DELAY() do { } while (0)
-SWD_TransferFunction(Fast)
-
-#undef  PIN_DELAY
-#define PIN_DELAY() PIN_DELAY_SLOW(DAP_Data.clock_delay)
 SWD_TransferFunction(Slow)
 
 
@@ -343,11 +384,7 @@ __WEAK uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
   uint8_t ack;
 
   taskENTER_CRITICAL(&s_swd_mux);
-  if (DAP_Data.fast_clock) {
-    ack = SWD_TransferFast(request, data);
-  } else {
-    ack = SWD_TransferSlow(request, data);
-  }
+  ack = SWD_TransferSlow(request, data);
   taskEXIT_CRITICAL(&s_swd_mux);
   return ack;
 }

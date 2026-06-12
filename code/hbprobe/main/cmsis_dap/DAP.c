@@ -391,23 +391,23 @@ static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
 //   return:   void
 static void Set_DAP_Clock_Delay(uint32_t clock) {
   uint32_t delay;
+  uint64_t half_cycles;
 
-  if (clock >= MAX_SWJ_CLOCK(DELAY_FAST_CYCLES)) {
-    DAP_Data.fast_clock  = 1U;
-    DAP_Data.clock_delay = 1U;
-  } else {
+  if (clock == 0U) {
     DAP_Data.fast_clock  = 0U;
-
-    delay = ((CPU_CLOCK/2U) + (clock - 1U)) / clock;
-    if (delay > IO_PORT_WRITE_CYCLES) {
-      delay -= IO_PORT_WRITE_CYCLES;
-      delay  = (delay + (DELAY_SLOW_CYCLES - 1U)) / DELAY_SLOW_CYCLES;
-    } else {
-      delay  = 1U;
-    }
-
-    DAP_Data.clock_delay = delay;
+    DAP_Data.clock_delay = 0U;
+    return;
   }
+
+  DAP_Data.fast_clock = 0U;
+  half_cycles = (((uint64_t)CPU_CLOCK) + ((uint64_t)clock * 2U) - 1U) / ((uint64_t)clock * 2U);
+  if (half_cycles > HBPROBE_SWCLK_HALF_OVERHEAD_CYCLES) {
+    delay = (uint32_t)(half_cycles - HBPROBE_SWCLK_HALF_OVERHEAD_CYCLES);
+  } else {
+    delay = 0U;
+  }
+
+  DAP_Data.clock_delay = delay;
 }
 
 
@@ -419,7 +419,6 @@ static void Set_DAP_Clock_Delay(uint32_t clock) {
 static uint32_t DAP_SWJ_Clock(const uint8_t *request, uint8_t *response) {
 #if ((DAP_SWD != 0) || (DAP_JTAG != 0))
   uint32_t clock;
-  uint32_t delay;
 
   clock = (uint32_t)(*(request+0) <<  0) |
           (uint32_t)(*(request+1) <<  8) |

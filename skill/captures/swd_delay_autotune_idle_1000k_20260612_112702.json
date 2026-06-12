@@ -1,0 +1,62 @@
+{
+  "phase": "idle",
+  "selector": "cycle",
+  "target_khz": 1000.0,
+  "best": {
+    "trial": 4,
+    "selector": "cycle",
+    "delay": 56,
+    "phase": "idle",
+    "freq_khz_median": 1000.0,
+    "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay56_20260612_112700.sr",
+    "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay56_20260612_112700.phase.txt",
+    "error_khz": 0.0
+  },
+  "trials": [
+    {
+      "trial": 0,
+      "selector": "cycle",
+      "delay": 60,
+      "phase": "idle",
+      "freq_khz_median": 976.5625,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay60_20260612_112642.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay60_20260612_112642.phase.txt"
+    },
+    {
+      "trial": 1,
+      "selector": "cycle",
+      "delay": 29,
+      "phase": "idle",
+      "freq_khz_median": 1144.1647597254005,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay29_20260612_112647.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay29_20260612_112647.phase.txt"
+    },
+    {
+      "trial": 2,
+      "selector": "cycle",
+      "delay": 44,
+      "phase": "idle",
+      "freq_khz_median": 1024.590163934426,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay44_20260612_112651.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay44_20260612_112651.phase.txt"
+    },
+    {
+      "trial": 3,
+      "selector": "cycle",
+      "delay": 52,
+      "phase": "idle",
+      "freq_khz_median": 1024.590163934426,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay52_20260612_112656.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay52_20260612_112656.phase.txt"
+    },
+    {
+      "trial": 4,
+      "selector": "cycle",
+      "delay": 56,
+      "phase": "idle",
+      "freq_khz_median": 1000.0,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay56_20260612_112700.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_idle_delay56_20260612_112700.phase.txt"
+    }
+  ]
+}

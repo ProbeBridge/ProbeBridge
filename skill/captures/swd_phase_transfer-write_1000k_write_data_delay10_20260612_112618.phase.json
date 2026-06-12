@@ -1,0 +1,121 @@
+{
+  "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-write_1000k_write_data_delay10_20260612_112618.sr",
+  "dsl": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-write_1000k_write_data_delay10_20260612_112618.dsl",
+  "stimulus": "transfer-write",
+  "clock_hz": 1000000,
+  "idle_cycles": 8,
+  "transfers": 4,
+  "io_mode": "gpio",
+  "delay_status": {
+    "magic": 1396987716,
+    "nominal_delay": 100,
+    "line_delay": 4294967295,
+    "write_delay": 10,
+    "read_delay": 6,
+    "cycle_delay": 4294967295
+  },
+  "stimulus_response": "050401",
+  "summaries": {
+    "request": {
+      "bit_count": 32,
+      "period_ns_min": 1226.0,
+      "period_ns_median": 1376.0,
+      "period_ns_max": 1776.0,
+      "low_ns_min": 448.0,
+      "low_ns_median": 524.0,
+      "low_ns_max": 722.0,
+      "high_ns_min": 728.0,
+      "high_ns_median": 828.0,
+      "high_ns_max": 1002.0000000000001,
+      "duty_median_pct": 61.24260355029586,
+      "freq_khz_median": 726.7441860465116
+    },
+    "turnaround_host_to_target": {
+      "bit_count": 4,
+      "period_ns_min": 1526.0,
+      "period_ns_median": 1563.0,
+      "period_ns_max": 1624.0,
+      "low_ns_min": 774.0,
+      "low_ns_median": 786.0,
+      "low_ns_max": 898.0,
+      "high_ns_min": 752.0,
+      "high_ns_median": 766.0,
+      "high_ns_max": 802.0,
+      "duty_median_pct": 49.355670103092784,
+      "freq_khz_median": 639.7952655150352
+    },
+    "ack": {
+      "bit_count": 12,
+      "period_ns_min": 1252.0,
+      "period_ns_median": 1350.0,
+      "period_ns_max": 1550.0,
+      "low_ns_min": 748.0,
+      "low_ns_median": 774.0,
+      "low_ns_max": 848.0,
+      "high_ns_min": 502.0,
+      "high_ns_median": 564.0,
+      "high_ns_max": 676.0,
+      "duty_median_pct": 42.152466367713004,
+      "freq_khz_median": 740.7407407407408
+    },
+    "turnaround_target_to_host": {
+      "bit_count": 4,
+      "period_ns_min": 1800.0,
+      "period_ns_median": 1862.0,
+      "period_ns_max": 2026.0000000000002,
+      "low_ns_min": 772.0,
+      "low_ns_median": 774.0,
+      "low_ns_max": 874.0,
+      "high_ns_min": 1352.0,
+      "high_ns_median": 1352.0,
+      "high_ns_max": 1428.0,
+      "duty_median_pct": 63.593603010348076,
+      "freq_khz_median": 537.0569280343716
+    },
+    "write_data": {
+      "bit_count": 128,
+      "period_ns_min": 1000.0,
+      "period_ns_median": 1013.0,
+      "period_ns_max": 1376.0,
+      "low_ns_min": 348.0,
+      "low_ns_median": 372.0,
+      "low_ns_max": 598.0,
+      "high_ns_min": 626.0,
+      "high_ns_median": 652.0,
+      "high_ns_max": 876.0,
+      "duty_median_pct": 63.671875,
+      "freq_khz_median": 987.1668311944719
+    },
+    "write_parity": {
+      "bit_count": 4,
+      "period_ns_min": 1600.0,
+      "period_ns_median": 1688.0,
+      "period_ns_max": 1900.0,
+      "low_ns_min": 498.00000000000006,
+      "low_ns_median": 535.0,
+      "low_ns_max": 674.0,
+      "high_ns_min": 776.0,
+      "high_ns_median": 840.0,
+      "high_ns_max": 976.0000000000001,
+      "duty_median_pct": 61.09090909090909,
+      "freq_khz_median": 592.4170616113744
+    },
+    "idle": {
+      "bit_count": 32,
+      "period_ns_min": 1274.0,
+      "period_ns_median": 1276.0,
+      "period_ns_max": 3326.0,
+      "low_ns_min": 648.0,
+      "low_ns_median": 648.0,
+      "low_ns_max": 924.0,
+      "high_ns_min": 626.0,
+      "high_ns_median": 628.0,
+      "high_ns_max": 2778.0,
+      "duty_median_pct": 49.21630094043887,
+      "freq_khz_median": 783.6990595611285
+    },
+    "_decode": {
+      "first_ack": 1
+    }
+  }
+}

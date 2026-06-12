@@ -1,0 +1,62 @@
+{
+  "phase": "line_reset",
+  "selector": "line",
+  "target_khz": 1000.0,
+  "best": {
+    "trial": 2,
+    "selector": "line",
+    "delay": 14,
+    "phase": "line_reset",
+    "freq_khz_median": 931.0986964618249,
+    "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay14_20260612_112713.sr",
+    "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay14_20260612_112713.phase.txt",
+    "error_khz": 68.90130353817506
+  },
+  "trials": [
+    {
+      "trial": 0,
+      "selector": "line",
+      "delay": 60,
+      "phase": "line_reset",
+      "freq_khz_median": 769.2307692307693,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay60_20260612_112705.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay60_20260612_112705.phase.txt"
+    },
+    {
+      "trial": 1,
+      "selector": "line",
+      "delay": 29,
+      "phase": "line_reset",
+      "freq_khz_median": 888.0994671403197,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay29_20260612_112709.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay29_20260612_112709.phase.txt"
+    },
+    {
+      "trial": 2,
+      "selector": "line",
+      "delay": 14,
+      "phase": "line_reset",
+      "freq_khz_median": 931.0986964618249,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay14_20260612_112713.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay14_20260612_112713.phase.txt"
+    },
+    {
+      "trial": 3,
+      "selector": "line",
+      "delay": 6,
+      "phase": "line_reset",
+      "freq_khz_median": 929.368029739777,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay6_20260612_112718.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay6_20260612_112718.phase.txt"
+    },
+    {
+      "trial": 4,
+      "selector": "line",
+      "delay": 2,
+      "phase": "line_reset",
+      "freq_khz_median": 929.368029739777,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay2_20260612_112722.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_line_1000k_line_reset_delay2_20260612_112722.phase.txt"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "phase": "read_data",
+  "selector": "read",
+  "target_khz": 1000.0,
+  "best": {
+    "trial": 3,
+    "selector": "read",
+    "delay": 6,
+    "phase": "read_data",
+    "freq_khz_median": 1000.0,
+    "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay6_20260612_112547.sr",
+    "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay6_20260612_112547.phase.txt",
+    "error_khz": 0.0
+  },
+  "trials": [
+    {
+      "trial": 0,
+      "selector": "read",
+      "delay": 60,
+      "phase": "read_data",
+      "freq_khz_median": 769.2307692307693,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay60_20260612_112534.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay60_20260612_112534.phase.txt"
+    },
+    {
+      "trial": 1,
+      "selector": "read",
+      "delay": 29,
+      "phase": "read_data",
+      "freq_khz_median": 907.4410163339383,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay29_20260612_112539.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay29_20260612_112539.phase.txt"
+    },
+    {
+      "trial": 2,
+      "selector": "read",
+      "delay": 14,
+      "phase": "read_data",
+      "freq_khz_median": 952.3809523809524,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay14_20260612_112543.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay14_20260612_112543.phase.txt"
+    },
+    {
+      "trial": 3,
+      "selector": "read",
+      "delay": 6,
+      "phase": "read_data",
+      "freq_khz_median": 1000.0,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay6_20260612_112547.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay6_20260612_112547.phase.txt"
+    },
+    {
+      "trial": 4,
+      "selector": "read",
+      "delay": 2,
+      "phase": "read_data",
+      "freq_khz_median": 1000.0,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay2_20260612_112552.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay2_20260612_112552.phase.txt"
+    },
+    {
+      "trial": 5,
+      "selector": "read",
+      "delay": 0,
+      "phase": "read_data",
+      "freq_khz_median": 976.5625,
+      "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay0_20260612_112556.sr",
+      "analysis": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_transfer-read_1000k_read_data_delay0_20260612_112556.phase.txt"
+    }
+  ]
+}
