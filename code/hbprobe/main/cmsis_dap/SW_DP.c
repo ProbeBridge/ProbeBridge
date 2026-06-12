@@ -429,7 +429,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint32_t parity;                                                              \
   uint64_t bits_in;                                                             \
   hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();                    \
-  uint32_t fast_gpio = ((io_mode != HBPROBE_SWD_IO_GPIO_ONLY) && (DAP_Data.nominal_clock >= 5000000U)) ? 1U : 0U;\
+  uint32_t fast_gpio = (io_mode != HBPROBE_SWD_IO_GPIO_ONLY) ? 1U : 0U;         \
                                                                                  \
   uint32_t n;                                                                   \
                                                                                  \
@@ -468,7 +468,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   }                                                                             \
                                                                                  \
   if ((request & DAP_TRANSFER_RnW) &&                                            \
-      (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && (DAP_Data.fast_clock != 0U))) {\
+      ((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE))) {\
     (void)hbprobe_swd_spi_prepare_data32_in();                                   \
   }                                                                             \
                                                                                 \
@@ -496,7 +496,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
     if (request & DAP_TRANSFER_RnW) {                                           \
       HBPROBE_SWD_MARKER_SET();                                                 \
       /* Read data */                                                           \
-      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && (DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_data32_in_parity(&val, &bit)) {\
+      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && hbprobe_swd_spi_data32_in_parity(&val, &bit)) {\
         if ((__builtin_parity(val) ^ bit) & 1U) {                               \
           ack = DAP_TRANSFER_ERROR;                                             \
         }                                                                       \
