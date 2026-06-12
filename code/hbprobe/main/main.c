@@ -389,6 +389,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_xfer(rhport, request, &status, sizeof(status));
     }
 
+    case HBPROBE_REQ_GET_DAP_QUEUE_STATUS: {
+        static DAP_queue_status_t status;
+        DAP_queue_get_status(&s_dap_cmd_queue, &status);
+        return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
     case HBPROBE_REQ_SET_DAP_PROFILE:
         hbprobe_profile_set(request->wValue != 0, request->wIndex);
         return tud_control_status(rhport, request);
