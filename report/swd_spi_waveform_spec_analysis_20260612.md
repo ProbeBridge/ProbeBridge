@@ -150,6 +150,8 @@ bit = PIN_SWDIO_IN();
 PIN_SWCLK_SET();
 ```
 
+This matches the upstream DAPLink/CMSIS-DAP implementation in `G:\daplink_hs\daplink\source\daplink\cmsis-dap\SW_DP.c`: `SW_READ_BIT` clears SWCLK, delays, reads `PIN_SWDIO_IN()`, then sets SWCLK. The HB Probe copy currently does the same in `code\hbprobe\main\cmsis_dap\SW_DP.c`.
+
 That places the software sample point before the rising edge, inside the long setup window. GP-SPI mode 3 samples at or slightly after the rising edge. Since the captured target-driven hold time after the rising edge can be only about 10-20 ns at the analyzer resolution, even a small P4 input-path delay can sample the next bit instead of the current bit. This matches the observed fixed one-bit phase symptoms:
 
 ```text
@@ -194,5 +196,5 @@ Items 1 and 2 are not clear SWD spec violations because SWCLK remains stable and
    - optional `input_delay_ns`.
    - capture DPIDR, CTRL/STAT, RDBUFF, AP IDR, and memory read sequences.
 4. Do not require GPIO ACK/parity to be slowed to the SPI rate for correctness experiments. It is useful only as an optional visual aid when comparing packet phase boundaries; it does not change the SPI RX sample point.
-5. Prioritize testing RX SPI mode 2 (`CPOL=1`, `CPHA=0`) because it should sample while SWCLK is low, closer to the existing GPIO bitbang sample point. Mode 3 remains the baseline.
+5. Prioritize testing RX SPI mode 2 (`CPOL=1`, `CPHA=0`) because it should sample on the falling-edge/low-phase side, closer to the upstream DAPLink read point than mode 3. Mode 3 remains the baseline.
 6. If no SPI RX mode maps exactly to SWD data order, do not use ESP-IDF `spi_device_polling_transmit()` for SWD RX. Move to GP-SPI LL/register control or another capture peripheral where the first sample edge and bit packing are explicit.
