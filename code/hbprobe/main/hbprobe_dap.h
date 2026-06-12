@@ -85,4 +85,5 @@ bool hbprobe_swd_spi_request_out(uint32_t request);
 bool hbprobe_swd_spi_write_data_out(uint32_t data);
 bool hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits);
 bool hbprobe_swd_spi_data32_in(uint32_t *data);
+bool hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit);
 bool hbprobe_swd_spi_data32_out(uint32_t data);

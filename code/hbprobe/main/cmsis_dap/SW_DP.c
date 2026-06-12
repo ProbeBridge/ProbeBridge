@@ -475,7 +475,11 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
     /* Data transfer */                                                         \
     if (request & DAP_TRANSFER_RnW) {                                           \
       /* Read data */                                                           \
-      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && hbprobe_swd_spi_data32_in(&val)) {\
+      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && (DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_data32_in_parity(&val, &bit)) {\
+        if ((__builtin_parity(val) ^ bit) & 1U) {                               \
+          ack = DAP_TRANSFER_ERROR;                                             \
+        }                                                                       \
+      } else if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && hbprobe_swd_spi_data32_in(&val)) {\
         SW_READ_BIT(bit);               /* Read Parity */                       \
         if ((__builtin_parity(val) ^ bit) & 1U) {                               \
           ack = DAP_TRANSFER_ERROR;                                             \

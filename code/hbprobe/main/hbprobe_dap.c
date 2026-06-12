@@ -729,6 +729,72 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in(uint32_t *data)
     return true;
 }
 
+bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit)
+{
+    s_swd_spi_read_bits_calls++;
+    s_swd_spi_read_32_calls++;
+    if (data == NULL || parity_bit == NULL) {
+        s_swd_spi_byte_data_fail++;
+        return false;
+    }
+    if (!s_swd_spi_enabled || s_swd_spi_in == NULL) {
+        s_swd_spi_read_bits_fail++;
+        s_swd_spi_byte_data_fail++;
+        s_swd_spi_last_err = ESP_ERR_INVALID_STATE;
+        return false;
+    }
+    if (!hbprobe_swd_spi_wait_idle()) {
+        s_swd_spi_read_bits_fail++;
+        s_swd_spi_byte_data_fail++;
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    hbprobe_dap_connect_swd_spi_rx();
+    hbprobe_swd_spi_config_rx(32U);
+    GPSPI3.dma_conf.val &= ~((1U << 27) | (1U << 28));
+    GPSPI3.data_buf[0].buf = 0;
+    GPSPI3.data_buf[1].buf = 0;
+    GPSPI3.dma_int_clr.val = 0xFFFFFFFFU;
+    if (!hbprobe_swd_spi_apply_config()) {
+        hbprobe_dap_restore_swd_gpio(1U);
+        s_swd_spi_read_bits_fail++;
+        s_swd_spi_byte_data_fail++;
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    GPSPI3.cmd.usr = 1;
+    if (!hbprobe_swd_spi_wait_idle()) {
+        hbprobe_dap_restore_swd_gpio(1U);
+        s_swd_spi_read_bits_fail++;
+        s_swd_spi_byte_data_fail++;
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    const uint32_t rx_word = GPSPI3.data_buf[0].buf;
+    s_swd_spi_last_read_count = 32U;
+    s_swd_spi_last_read_raw = rx_word;
+    const uint32_t value = (uint32_t)hbprobe_swd_spi_unpack_rx_bits((const uint8_t *)&rx_word, 32U);
+
+    hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+    GPIO.enable_w1ts.val = PIN_SWCLK_MASK;
+    GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
+    GPIO.out_w1tc.val = PIN_SWCLK_MASK;
+    const uint32_t parity = (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+
+    *data = value;
+    *parity_bit = parity;
+    s_swd_spi_last_read_value = value;
+    s_swd_spi_last_read_transform = 0U;
+    s_swd_spi_read_bits_ok++;
+    s_swd_spi_last_err = ESP_OK;
+    return true;
+}
+
 uint8_t hbprobe_dap_reset_target(void)
 {
     gpio_set_level(PIN_nRESET_GPIO, 0);
