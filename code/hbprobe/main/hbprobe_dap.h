@@ -38,11 +38,28 @@ typedef struct __attribute__((packed)) {
     uint32_t last_read_value_lo;
     uint32_t last_read_value_hi;
     uint32_t read_actual_khz;
+    uint32_t io_mode;
+    uint32_t read_32_calls;
+    uint32_t write_32_calls;
+    uint32_t byte_data_fail;
+    uint32_t last_read_transform;
 } hbprobe_swd_spi_status_t;
 
+typedef enum {
+    HBPROBE_SWD_IO_GPIO_ONLY = 0,
+    HBPROBE_SWD_IO_SPI_SPLIT = 1,
+    HBPROBE_SWD_IO_SPI_REQ = 2,
+    HBPROBE_SWD_IO_SPI_RX32 = 3,
+    HBPROBE_SWD_IO_SPI_BYTE = 4,
+} hbprobe_swd_io_mode_t;
+
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
+void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
+hbprobe_swd_io_mode_t hbprobe_swd_io_mode_get(void);
 void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status);
 bool hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data);
 bool hbprobe_swd_spi_request_out(uint32_t request);
 bool hbprobe_swd_spi_write_data_out(uint32_t data);
 bool hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits);
+bool hbprobe_swd_spi_data32_in(uint32_t *data);
+bool hbprobe_swd_spi_data32_out(uint32_t data);

@@ -170,11 +170,12 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint32_t val;                                                                 \
   uint32_t parity;                                                              \
   uint64_t bits_in;                                                             \
-                                                                                \
+  hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();                    \
+                                                                                 \
   uint32_t n;                                                                   \
-                                                                                \
+                                                                                 \
   /* Packet Request */                                                          \
-  if ((DAP_Data.fast_clock == 0U) || !hbprobe_swd_spi_request_out(request)) {   \
+  if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) || !hbprobe_swd_spi_request_out(request)) {\
     parity = 0U;                                                                \
     SW_WRITE_BIT(1U);                   /* Start Bit */                         \
     bit = request >> 0;                                                         \
@@ -199,9 +200,9 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   for (n = DAP_Data.swd_conf.turnaround; n; n--) {                              \
     SW_CLOCK_CYCLE();                                                           \
   }                                                                             \
-                                                                                \
+                                                                                 \
   /* Acknowledge response */                                                    \
-  if ((DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_bits_in(3U, &bits_in)) {   \
+  if ((io_mode == HBPROBE_SWD_IO_SPI_SPLIT) && hbprobe_swd_spi_bits_in(3U, &bits_in)) {\
     ack = (uint32_t)bits_in & 0x07U;                                            \
   } else {                                                                      \
     SW_READ_BIT(bit);                                                           \
@@ -216,7 +217,12 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
     /* Data transfer */                                                         \
     if (request & DAP_TRANSFER_RnW) {                                           \
       /* Read data */                                                           \
-      if ((DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_bits_in(33U, &bits_in)) {\
+      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && hbprobe_swd_spi_data32_in(&val)) {\
+        SW_READ_BIT(bit);               /* Read Parity */                       \
+        if ((__builtin_parity(val) ^ bit) & 1U) {                               \
+          ack = DAP_TRANSFER_ERROR;                                             \
+        }                                                                       \
+      } else if ((io_mode == HBPROBE_SWD_IO_SPI_SPLIT) && hbprobe_swd_spi_bits_in(33U, &bits_in)) {\
         val = (uint32_t)bits_in;                                                \
         bit = (uint32_t)(bits_in >> 32) & 1U;                                   \
         if ((__builtin_parity(val) ^ bit) & 1U) {                               \
@@ -250,7 +256,19 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
       PIN_SWDIO_OUT_ENABLE();                                                   \
       /* Write data */                                                          \
       val = *data;                                                              \
-      if ((DAP_Data.fast_clock == 0U) || !hbprobe_swd_spi_write_data_out(val)) {\
+      if (io_mode == HBPROBE_SWD_IO_SPI_BYTE) {                                \
+        if (hbprobe_swd_spi_data32_out(val)) {                                  \
+          SW_WRITE_BIT(__builtin_parity(val) & 1U);                             \
+        } else {                                                                \
+          parity = 0U;                                                          \
+          for (n = 32U; n; n--) {                                               \
+            SW_WRITE_BIT(val);          /* Write WDATA[0:31] */                 \
+            parity += val;                                                      \
+            val >>= 1;                                                          \
+          }                                                                     \
+          SW_WRITE_BIT(parity);         /* Write Parity Bit */                  \
+        }                                                                       \
+      } else if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) || !hbprobe_swd_spi_write_data_out(val)) {\
         parity = 0U;                                                            \
         for (n = 32U; n; n--) {                                                 \
           SW_WRITE_BIT(val);            /* Write WDATA[0:31] */                 \

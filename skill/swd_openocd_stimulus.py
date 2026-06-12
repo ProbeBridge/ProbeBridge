@@ -19,6 +19,15 @@ VID = 0x0D28
 PID = 0x0205
 INTERFACE_DAP = 2
 REQ_SET_SWD_SPI_ACCEL = 0x07
+REQ_SET_SWD_IO_MODE = 0x0A
+
+IO_MODES = {
+    "gpio": 0,
+    "spi-split": 1,
+    "spi-req": 2,
+    "spi-rx32": 3,
+    "spi-byte": 4,
+}
 
 
 def find_device():
@@ -41,6 +50,17 @@ def set_swd_spi_accel(enabled: bool, clock_khz: int, timeout_ms: int) -> None:
         usb.util.dispose_resources(dev)
 
 
+def set_swd_io_mode(mode: str, clock_khz: int, timeout_ms: int) -> None:
+    mode_value = IO_MODES[mode]
+    value = (mode_value & 0x0F) | ((clock_khz >> 16) << 4)
+    index = clock_khz & 0xFFFF
+    dev = find_device()
+    try:
+        dev.ctrl_transfer(0x40, REQ_SET_SWD_IO_MODE, value, index, None, timeout=timeout_ms)
+    finally:
+        usb.util.dispose_resources(dev)
+
+
 def openocd_scripts_dir() -> str | None:
     exe = shutil.which("openocd")
     if not exe:
@@ -56,12 +76,17 @@ def openocd_scripts_dir() -> str | None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Set HB Probe SWD SPI mode and run one OpenOCD SWD transaction.")
     parser.add_argument("--spi-accel", choices=("on", "off"), default="off")
+    parser.add_argument("--io-mode", choices=tuple(IO_MODES), default=None,
+                        help="Explicit SWD I/O mode. Overrides --spi-accel when set.")
     parser.add_argument("--spi-khz", type=int, default=1000)
     parser.add_argument("--adapter-khz", type=int, default=100)
     parser.add_argument("--timeout-ms", type=int, default=2000)
     args = parser.parse_args()
 
-    set_swd_spi_accel(args.spi_accel == "on", args.spi_khz, args.timeout_ms)
+    if args.io_mode is not None:
+        set_swd_io_mode(args.io_mode, args.spi_khz, args.timeout_ms)
+    else:
+        set_swd_spi_accel(args.spi_accel == "on", args.spi_khz, args.timeout_ms)
 
     cmd = ["openocd"]
     scripts = openocd_scripts_dir()

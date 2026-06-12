@@ -365,6 +365,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
                                   request->wIndex);
         return tud_control_status(rhport, request);
 
+    case HBPROBE_REQ_SET_SWD_IO_MODE:
+        hbprobe_swd_io_mode_set((hbprobe_swd_io_mode_t)(request->wValue & 0x0FU),
+                                ((uint32_t)(request->wValue >> 4) << 16) |
+                                request->wIndex);
+        return tud_control_status(rhport, request);
+
     case HBPROBE_REQ_GET_SWD_SPI_STATUS: {
         static hbprobe_swd_spi_status_t status;
         hbprobe_swd_spi_get_status(&status);
