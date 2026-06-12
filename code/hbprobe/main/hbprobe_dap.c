@@ -178,6 +178,11 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
     }
     s_swd_spi_bus_initialized = true;
 
+    /*
+     * Upstream DAPLink SW_WRITE_BIT presents SWDIO, then clocks low->high.
+     * SPI mode 3 keeps SWDIO stable for the target's rising-edge sample point
+     * and is the proven-good request/write mode on the H750 target.
+     */
     const spi_device_interface_config_t dev_cfg = {
         .clock_speed_hz = (int)clock_hz,
         .mode = 3,
@@ -195,7 +200,12 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 
     const spi_device_interface_config_t read_dev_cfg = {
         .clock_speed_hz = (int)read_clock_hz,
-        .mode = 3,
+        /*
+         * Upstream DAPLink SW_READ_BIT clears SWCLK, waits, samples SWDIO, then
+         * sets SWCLK. With idle-high SWCLK, GP-SPI RX must sample on the
+         * falling-edge/low-phase side, i.e. CPOL=1/CPHA=0 (SPI mode 2).
+         */
+        .mode = 2,
         .spics_io_num = -1,
         .queue_size = 1,
         .flags = SPI_DEVICE_TXBIT_LSBFIRST | SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_3WIRE,
@@ -460,10 +470,10 @@ bool hbprobe_swd_spi_data32_in(uint32_t *data)
         return false;
     }
 
-    const uint32_t value = (uint32_t)(((raw << 1U) & 0xFFFFFFFFULL) | (raw & 1ULL));
+    const uint32_t value = (uint32_t)raw;
     *data = value;
     s_swd_spi_last_read_value = value;
-    s_swd_spi_last_read_transform = 1U;
+    s_swd_spi_last_read_transform = 0U;
     s_swd_spi_read_bits_ok++;
     return true;
 }
