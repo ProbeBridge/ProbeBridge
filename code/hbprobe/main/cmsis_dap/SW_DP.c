@@ -454,6 +454,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   }                                                                             \
                                                                                 \
   /* Turnaround */                                                              \
+  HBPROBE_SWD_MARKER_CLR();                                                     \
   PIN_SWDIO_OUT_DISABLE();                                                      \
   for (n = DAP_Data.swd_conf.turnaround; n; n--) {                              \
     SW_CLOCK_CYCLE();                                                           \
@@ -474,6 +475,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   if (ack == DAP_TRANSFER_OK) {         /* OK response */                       \
     /* Data transfer */                                                         \
     if (request & DAP_TRANSFER_RnW) {                                           \
+      HBPROBE_SWD_MARKER_SET();                                                 \
       /* Read data */                                                           \
       if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && (DAP_Data.fast_clock != 0U) && hbprobe_swd_spi_data32_in_parity(&val, &bit)) {\
         if ((__builtin_parity(val) ^ bit) & 1U) {                               \

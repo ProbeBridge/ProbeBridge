@@ -107,6 +107,19 @@ void hbprobe_dap_port_setup(void)
     gpio_config(&nreset_config);
     gpio_set_drive_capability(PIN_nRESET_GPIO, GPIO_DRIVE_CAP_1);
 
+    gpio_reset_pin(PIN_SWD_MARKER_GPIO);
+    gpio_set_level(PIN_SWD_MARKER_GPIO, 0);
+    const gpio_config_t marker_config = {
+        .pin_bit_mask = BIT64(PIN_SWD_MARKER_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&marker_config);
+    gpio_set_drive_capability(PIN_SWD_MARKER_GPIO, GPIO_DRIVE_CAP_3);
+    HBPROBE_SWD_MARKER_CLR();
+
     gpio_set_level(PIN_SWCLK_GPIO, 1);
     gpio_set_level(PIN_SWDIO_GPIO, 1);
     gpio_set_level(PIN_nRESET_GPIO, 1);
@@ -636,7 +649,11 @@ bool IRAM_ATTR hbprobe_swd_spi_request_out(uint32_t request)
     s_swd_spi_request_calls++;
     uint8_t parity = (uint8_t)((request ^ (request >> 1) ^ (request >> 2) ^ (request >> 3)) & 1U);
     uint8_t packet = (uint8_t)(0x81U | ((request & 0x0FU) << 1) | ((uint32_t)parity << 5));
-    return hbprobe_swd_spi_direct_tx(8U, packet, 0U);
+    const bool ok = hbprobe_swd_spi_direct_tx(8U, packet, 0U);
+    if (ok) {
+        HBPROBE_SWD_MARKER_SET();
+    }
+    return ok;
 }
 
 bool IRAM_ATTR hbprobe_swd_spi_write_data_out(uint32_t data)
@@ -764,6 +781,7 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity
         return false;
     }
 
+    HBPROBE_SWD_MARKER_CLR();
     GPSPI3.cmd.usr = 1;
     if (!hbprobe_swd_spi_wait_idle()) {
         hbprobe_dap_restore_swd_gpio(1U);
@@ -778,10 +796,12 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity
     s_swd_spi_last_read_raw = rx_word;
     const uint32_t value = (uint32_t)hbprobe_swd_spi_unpack_rx_bits((const uint8_t *)&rx_word, 32U);
 
+    HBPROBE_SWD_MARKER_SET();
     hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
     GPIO.enable_w1ts.val = PIN_SWCLK_MASK;
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
+    HBPROBE_SWD_MARKER_CLR();
     GPIO.out_w1tc.val = PIN_SWCLK_MASK;
     const uint32_t parity = (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
