@@ -35,6 +35,7 @@
 #include "DAP.h"
 #include "info.h"
 #include "dap_strings.h"
+#include "hbprobe_dap.h"
 #include "hbprobe_profile.h"
 
 
@@ -408,6 +409,7 @@ static void Set_DAP_Clock_Delay(uint32_t clock) {
   }
 
   DAP_Data.clock_delay = delay;
+  hbprobe_swd_delay_auto_set(clock, delay);
 }
 
 

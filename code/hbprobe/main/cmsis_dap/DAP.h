@@ -282,14 +282,20 @@ extern volatile uint8_t    DAP_TransferAbort;   // Transfer Abort Flag
 #define HBPROBE_SWD_DELAY_NO_OVERRIDE   0xFFFFFFFFU
 
 extern volatile uint32_t hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_COUNT];
+extern volatile uint32_t hbprobe_swd_delay_auto[HBPROBE_SWD_DELAY_KIND_COUNT];
 
 __STATIC_FORCEINLINE uint32_t HBPROBE_SWD_DELAY(uint32_t kind, uint32_t fallback) {
   uint32_t override;
+  uint32_t automatic;
   if (kind >= HBPROBE_SWD_DELAY_KIND_COUNT) {
     return fallback;
   }
   override = hbprobe_swd_delay_override[kind];
-  return (override == HBPROBE_SWD_DELAY_NO_OVERRIDE) ? fallback : override;
+  if (override != HBPROBE_SWD_DELAY_NO_OVERRIDE) {
+    return override;
+  }
+  automatic = hbprobe_swd_delay_auto[kind];
+  return (automatic == HBPROBE_SWD_DELAY_NO_OVERRIDE) ? fallback : automatic;
 }
 
 

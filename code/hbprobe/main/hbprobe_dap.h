@@ -60,12 +60,22 @@ typedef struct __attribute__((packed)) {
     uint32_t write_delay;
     uint32_t read_delay;
     uint32_t cycle_delay;
+    uint32_t requested_hz;
+    uint32_t auto_line_delay;
+    uint32_t auto_write_delay;
+    uint32_t auto_read_delay;
+    uint32_t auto_cycle_delay;
+    uint32_t effective_line_delay;
+    uint32_t effective_write_delay;
+    uint32_t effective_read_delay;
+    uint32_t effective_cycle_delay;
 } hbprobe_swd_delay_status_t;
 
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
 hbprobe_swd_io_mode_t hbprobe_swd_io_mode_get(void);
 void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status);
+void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay);
 void hbprobe_swd_delay_override_set(uint32_t selector, uint32_t delay);
 void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status);
 bool hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data);

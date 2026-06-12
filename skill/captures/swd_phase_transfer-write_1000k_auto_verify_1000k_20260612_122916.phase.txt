@@ -1,0 +1,18 @@
+sr=G:\agent_test_project\daplinkv2_hw\skill\captures\swd_phase_transfer-write_1000k_auto_verify_1000k_20260612_122916.sr
+dsl=G:\agent_test_project\daplinkv2_hw\skill\captures\swd_phase_transfer-write_1000k_auto_verify_1000k_20260612_122916.dsl
+stimulus=transfer-write
+clock_hz=1000000
+idle_cycles=8
+transfers=4
+io_mode=gpio
+delay_status={'magic': 1396987716, 'nominal_delay': 100, 'line_delay': 4294967295, 'write_delay': 4294967295, 'read_delay': 4294967295, 'cycle_delay': 4294967295, 'requested_hz': 1000000, 'auto_line_delay': 14, 'auto_write_delay': 10, 'auto_read_delay': 6, 'auto_cycle_delay': 56, 'effective_line_delay': 14, 'effective_write_delay': 10, 'effective_read_delay': 6, 'effective_cycle_delay': 56}
+stimulus_response=050401
+
+phase,bit_count,period_ns_min,period_ns_median,period_ns_max,low_ns_min,low_ns_median,low_ns_max,high_ns_min,high_ns_median,high_ns_max,duty_median_pct,freq_khz_median
+request,32,1300.000,1450.000,1726.000,472.000,574.000,648.000,726.000,865.000,954.000,60.111,689.655
+turnaround_host_to_target,4,1550.000,1588.000,1700.000,572.000,572.000,774.000,702.000,715.000,776.000,55.556,629.723
+ack,12,1350.000,1401.000,1500.000,798.000,822.000,924.000,552.000,615.000,728.000,42.797,713.776
+turnaround_target_to_host,4,1750.000,1775.000,1926.000,672.000,710.000,774.000,1278.000,1290.000,1352.000,64.500,563.380
+write_data,128,976.000,1002.000,1326.000,348.000,372.000,574.000,626.000,652.000,902.000,63.672,998.004
+write_parity,4,1376.000,1426.000,1676.000,598.000,622.000,624.000,802.000,840.000,878.000,57.456,701.262
+idle,32,1024.000,1050.000,3326.000,498.000,522.000,798.000,526.000,540.000,2728.000,50.847,952.381

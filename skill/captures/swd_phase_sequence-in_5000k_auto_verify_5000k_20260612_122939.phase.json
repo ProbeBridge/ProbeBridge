@@ -1,0 +1,43 @@
+{
+  "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_sequence-in_5000k_auto_verify_5000k_20260612_122939.sr",
+  "dsl": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_phase_sequence-in_5000k_auto_verify_5000k_20260612_122939.dsl",
+  "stimulus": "sequence-in",
+  "clock_hz": 5000000,
+  "idle_cycles": 8,
+  "transfers": 4,
+  "io_mode": "gpio",
+  "delay_status": {
+    "magic": 1396987716,
+    "nominal_delay": 0,
+    "line_delay": 4294967295,
+    "write_delay": 4294967295,
+    "read_delay": 4294967295,
+    "cycle_delay": 4294967295,
+    "requested_hz": 5000000,
+    "auto_line_delay": 11,
+    "auto_write_delay": 5,
+    "auto_read_delay": 6,
+    "auto_cycle_delay": 11,
+    "effective_line_delay": 11,
+    "effective_write_delay": 5,
+    "effective_read_delay": 6,
+    "effective_cycle_delay": 11
+  },
+  "stimulus_response": "1d00ffffffffffffffff",
+  "summaries": {
+    "swd_sequence_in": {
+      "bit_count": 64,
+      "period_ns_min": 1024.0,
+      "period_ns_median": 1050.0,
+      "period_ns_max": 1350.0,
+      "low_ns_min": 598.0,
+      "low_ns_median": 648.0,
+      "low_ns_max": 872.0,
+      "high_ns_min": 376.0,
+      "high_ns_median": 402.0,
+      "high_ns_max": 678.0,
+      "duty_median_pct": 38.285714285714285,
+      "freq_khz_median": 952.3809523809524
+    }
+  }
+}

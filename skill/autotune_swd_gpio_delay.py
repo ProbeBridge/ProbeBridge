@@ -158,16 +158,11 @@ def control_set_delay(selector: str | int, delay: int, timeout_ms: int) -> None:
         usb.util.dispose_resources(dev)
 
 
-def control_get_delay(timeout_ms: int) -> dict[str, int]:
-    dev = find_device()
-    try:
-        data = bytes(dev.ctrl_transfer(0xC0, REQ_GET_SWD_DELAY, 0, 0, 24, timeout=timeout_ms))
-    finally:
-        usb.util.dispose_resources(dev)
+def parse_delay_status(data: bytes) -> dict[str, int]:
     if len(data) < 24:
         raise RuntimeError(f"short delay status: {data.hex()}")
     magic, nominal, line, write, read, cycle = struct.unpack("<6I", data[:24])
-    return {
+    status = {
         "magic": magic,
         "nominal_delay": nominal,
         "line_delay": line,
@@ -175,6 +170,33 @@ def control_get_delay(timeout_ms: int) -> dict[str, int]:
         "read_delay": read,
         "cycle_delay": cycle,
     }
+    if len(data) >= 60:
+        fields = struct.unpack("<15I", data[:60])
+        status.update({
+            "requested_hz": fields[6],
+            "auto_line_delay": fields[7],
+            "auto_write_delay": fields[8],
+            "auto_read_delay": fields[9],
+            "auto_cycle_delay": fields[10],
+            "effective_line_delay": fields[11],
+            "effective_write_delay": fields[12],
+            "effective_read_delay": fields[13],
+            "effective_cycle_delay": fields[14],
+        })
+    return status
+
+
+def control_get_delay_from_device(dev, timeout_ms: int) -> dict[str, int]:
+    data = bytes(dev.ctrl_transfer(0xC0, REQ_GET_SWD_DELAY, 0, 0, 60, timeout=timeout_ms))
+    return parse_delay_status(data)
+
+
+def control_get_delay(timeout_ms: int) -> dict[str, int]:
+    dev = find_device()
+    try:
+        return control_get_delay_from_device(dev, timeout_ms)
+    finally:
+        usb.util.dispose_resources(dev)
 
 
 def dap_xfer(dev, payload: bytes | list[int], timeout_ms: int) -> bytes:
@@ -532,12 +554,12 @@ def capture_one(stimulus: str, args: argparse.Namespace, suffix: str = "") -> Ca
 
     control_set_swd_io_mode(args.io_mode, args.spi_khz, args.timeout_ms)
     apply_delay_args(args)
-    delay_status = control_get_delay(args.timeout_ms)
 
     dev = find_device(claim=True)
     stimulus_response = b""
     try:
         dap_setup(dev, args.clock, args.idle_cycles, args.timeout_ms)
+        delay_status = control_get_delay_from_device(dev, args.timeout_ms)
         if stimulus == "transfer-write":
             dap_transfer_read_idcode(dev, 1, args.timeout_ms)
         capture_cmd = [
@@ -639,6 +661,113 @@ def measure(args: argparse.Namespace) -> int:
     return 0
 
 
+def summarize_capture_for_verify(result: CaptureResult, clock_hz: int) -> dict[str, object]:
+    meta = json.loads(result.analysis_json.read_text(encoding="utf-8"))
+    return {
+        "stimulus": meta["stimulus"],
+        "clock_hz": clock_hz,
+        "sr": str(result.sr),
+        "dsl": str(result.dsl) if result.dsl else None,
+        "analysis_txt": str(result.analysis_txt),
+        "analysis_json": str(result.analysis_json),
+        "delay_status": meta["delay_status"],
+        "stimulus_response": result.stimulus_response,
+        "summaries": result.summaries,
+    }
+
+
+def write_verify_markdown(path: Path, results: list[dict[str, object]]) -> None:
+    lines = [
+        "# SWD GPIO Auto Delay Verification",
+        "",
+        f"Generated: {datetime.now().isoformat(timespec='seconds')}",
+        "",
+        "## Effective Delay Table",
+        "",
+        "| Requested clock | line | write | read | cycle |",
+        "|---:|---:|---:|---:|---:|",
+    ]
+    for clock_result in results:
+        captures = clock_result.get("captures", [])
+        status = captures[0]["delay_status"] if captures else {}
+        lines.append(
+            f"| {clock_result['clock_hz']} | "
+            f"{status.get('effective_line_delay', '')} | "
+            f"{status.get('effective_write_delay', '')} | "
+            f"{status.get('effective_read_delay', '')} | "
+            f"{status.get('effective_cycle_delay', '')} |"
+        )
+
+    lines.extend([
+        "",
+        "## Phase Timing",
+        "",
+        "| Clock | Stimulus | Phase | Bits | Period ns min/median/max | Low ns median | High ns median | Duty % median | Freq kHz median |",
+        "|---:|---|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    for clock_result in results:
+        for capture in clock_result.get("captures", []):
+            for phase, summary in capture.get("summaries", {}).items():
+                if phase.startswith("_"):
+                    continue
+                period = (
+                    f"{fmt(summary.get('period_ns_min'))}/"
+                    f"{fmt(summary.get('period_ns_median'))}/"
+                    f"{fmt(summary.get('period_ns_max'))}"
+                )
+                lines.append(
+                    f"| {clock_result['clock_hz']} | {capture['stimulus']} | {phase} | "
+                    f"{summary.get('bit_count', '')} | {period} | "
+                    f"{fmt(summary.get('low_ns_median'))} | "
+                    f"{fmt(summary.get('high_ns_median'))} | "
+                    f"{fmt(summary.get('duty_median_pct'))} | "
+                    f"{fmt(summary.get('freq_khz_median'))} |"
+                )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def verify_auto(args: argparse.Namespace) -> int:
+    clocks = parse_clock_list(args.clocks)
+    if not clocks:
+        raise SystemExit("no clocks specified")
+
+    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir = CAPTURE_DIR / f"swd_auto_delay_verify_{run_id}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    stimuli = ["line", "transfer-read", "transfer-write", "sequence-out", "sequence-in"] \
+        if args.stimulus == "all" else [args.stimulus]
+    results: list[dict[str, object]] = []
+
+    for clock_hz in clocks:
+        print(f"=== verify-auto clock={clock_hz} Hz ===")
+        clock_args = argparse.Namespace(**vars(args))
+        clock_args.clock = clock_hz
+        clock_args.clear_delay = True
+        clock_args.all_delay = None
+        clock_args.line_delay = None
+        clock_args.write_delay = None
+        clock_args.read_delay = None
+        clock_args.cycle_delay = None
+
+        captures = []
+        for stimulus in stimuli:
+            result = capture_one(stimulus, clock_args,
+                                 suffix=f"auto_verify_{clock_hz // 1000}k")
+            captures.append(summarize_capture_for_verify(result, clock_hz))
+        results.append({
+            "clock_hz": clock_hz,
+            "captures": captures,
+        })
+        (run_dir / "verify_results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+    result_path = run_dir / "verify_results.json"
+    markdown_path = run_dir / "verify_summary.md"
+    write_verify_markdown(markdown_path, results)
+    print(f"verify_results={result_path}")
+    print(f"verify_summary={markdown_path}")
+    return 0
+
+
 def median_freq_for_phase(result: CaptureResult, phase: str) -> float | None:
     summary = result.summaries.get(phase)
     if not summary:
@@ -717,6 +846,163 @@ def autotune(args: argparse.Namespace) -> int:
     return 0
 
 
+def set_phase_delay_arg(args: argparse.Namespace, selector: str, delay: int | None) -> None:
+    attr = f"{selector}_delay"
+    if hasattr(args, attr):
+        setattr(args, attr, delay)
+
+
+def max_delay_for_clock(clock_hz: int) -> int:
+    if clock_hz <= 0:
+        return 2000
+    # Enough for 100 kHz with margin, without wasting captures at high speed.
+    target_khz = max(1, clock_hz // 1000)
+    return max(64, min(8000, int((2000000 + target_khz - 1) // target_khz)))
+
+
+def autotune_phase_once(base_args: argparse.Namespace, clock_hz: int, phase: str,
+                        target_khz: float, iteration_count: int) -> dict[str, object]:
+    selector = PHASE_TO_SELECTOR[phase]
+    tune_args = argparse.Namespace(**vars(base_args))
+    tune_args.clock = clock_hz
+    tune_args.phase = phase
+    tune_args.selector = selector
+    tune_args.stimulus = "auto"
+    tune_args.target_khz = target_khz
+    tune_args.min_delay = 0
+    tune_args.max_delay = max_delay_for_clock(clock_hz)
+    tune_args.iterations = iteration_count
+    set_phase_delay_arg(tune_args, selector, None)
+
+    low = tune_args.min_delay
+    high = tune_args.max_delay
+    trials: list[dict[str, object]] = []
+    best: dict[str, object] | None = None
+
+    if tune_args.stimulus == "auto":
+        if phase == "line_reset":
+            tune_args.stimulus = "line"
+        elif phase in ("ack", "read_data", "read_parity", "turnaround_target_to_host", "idle"):
+            tune_args.stimulus = "transfer-read"
+        elif phase in ("request", "write_data", "write_parity"):
+            tune_args.stimulus = "transfer-write"
+        elif phase == "swd_sequence_out":
+            tune_args.stimulus = "sequence-out"
+        elif phase == "swd_sequence_in":
+            tune_args.stimulus = "sequence-in"
+        else:
+            tune_args.stimulus = "transfer-read"
+
+    for trial in range(iteration_count):
+        delay = (low + high) // 2
+        control_set_delay(selector, delay, tune_args.timeout_ms)
+        set_phase_delay_arg(tune_args, selector, delay)
+        result = capture_one(tune_args.stimulus, tune_args,
+                             suffix=f"sweep_{clock_hz // 1000}k_{phase}_delay{delay}")
+        freq = median_freq_for_phase(result, phase)
+        item = {
+            "trial": trial,
+            "selector": selector,
+            "delay": delay,
+            "phase": phase,
+            "freq_khz_median": freq,
+            "sr": str(result.sr),
+            "dsl": str(result.dsl) if result.dsl else None,
+            "analysis": str(result.analysis_txt),
+        }
+        trials.append(item)
+        if freq is not None:
+            error = abs(freq - target_khz)
+            if best is None or error < float(best["error_khz"]):
+                best = {**item, "error_khz": error}
+            if freq > target_khz:
+                low = delay + 1
+            else:
+                high = delay - 1
+        else:
+            low = delay + 1
+
+    if best is not None:
+        control_set_delay(selector, int(best["delay"]), tune_args.timeout_ms)
+        set_phase_delay_arg(base_args, selector, int(best["delay"]))
+    return {
+        "clock_hz": clock_hz,
+        "target_khz": target_khz,
+        "phase": phase,
+        "selector": selector,
+        "best": best,
+        "trials": trials,
+    }
+
+
+def parse_clock_list(text: str) -> list[int]:
+    clocks: list[int] = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if part.lower().endswith("khz"):
+            clocks.append(int(float(part[:-3]) * 1000))
+        elif part.lower().endswith("mhz"):
+            clocks.append(int(float(part[:-3]) * 1000000))
+        else:
+            clocks.append(int(part))
+    return clocks
+
+
+def sweep(args: argparse.Namespace) -> int:
+    clocks = parse_clock_list(args.clocks)
+    phases = [part.strip() for part in args.phases.split(",") if part.strip()]
+    if not clocks:
+        raise SystemExit("no clocks specified")
+    if not phases:
+        raise SystemExit("no phases specified")
+
+    sweep_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_dir = CAPTURE_DIR / f"swd_delay_sweep_{sweep_id}"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, object]] = []
+
+    for clock_hz in clocks:
+        print(f"=== sweep clock={clock_hz} Hz ===")
+        args.clock = clock_hz
+        control_set_delay("clear", 0, args.timeout_ms)
+        for selector in ("line", "write", "read", "cycle"):
+            set_phase_delay_arg(args, selector, None)
+        target_khz = clock_hz / 1000.0
+        clock_result: dict[str, object] = {
+            "clock_hz": clock_hz,
+            "target_khz": target_khz,
+            "tunes": [],
+        }
+        for phase in phases:
+            tune = autotune_phase_once(args, clock_hz, phase, target_khz, args.iterations)
+            clock_result["tunes"].append(tune)
+        final_stimuli = ["line", "transfer-read", "transfer-write", "sequence-out", "sequence-in"] \
+            if args.final_stimulus == "all" else [args.final_stimulus]
+        final_results = []
+        for stimulus in final_stimuli:
+            measured = capture_one(stimulus, args, suffix=f"sweep_final_{clock_hz // 1000}k")
+            final_results.append({
+                "stimulus": stimulus,
+                "sr": str(measured.sr),
+                "dsl": str(measured.dsl) if measured.dsl else None,
+                "analysis_txt": str(measured.analysis_txt),
+                "analysis_json": str(measured.analysis_json),
+                "summaries": measured.summaries,
+            })
+        clock_result["final"] = {
+            "delay_status": control_get_delay(args.timeout_ms),
+            "captures": final_results,
+        }
+        results.append(clock_result)
+        (run_dir / "sweep_results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+    out = run_dir / "sweep_results.json"
+    print(f"sweep_results={out}")
+    return 0
+
+
 def analyze_existing(args: argparse.Namespace) -> int:
     summaries = analyze_capture(Path(args.sr), args.stimulus, args)
     print("\n".join(phase_summary_to_lines(summaries)))
@@ -775,6 +1061,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     add_common_args(p_measure)
     add_capture_args(p_measure)
 
+    p_verify_auto = sub.add_parser("verify-auto", help="Cross-platform multi-clock auto-delay verification.")
+    p_verify_auto.add_argument("--clocks", default="100000,500000,1000000,2000000,5000000,10000000")
+    p_verify_auto.add_argument("--stimulus", choices=("all", "line", "sequence-out", "sequence-in",
+                                                      "transfer-read", "transfer-write"), default="all")
+    add_common_args(p_verify_auto)
+    add_capture_args(p_verify_auto)
+
     p_autotune = sub.add_parser("autotune", help="Binary-search one selector for one measured phase.")
     p_autotune.add_argument("--phase", required=True,
                             choices=tuple(PHASE_TO_SELECTOR) + ("request",))
@@ -787,6 +1080,15 @@ def main(argv: Iterable[str] | None = None) -> int:
     p_autotune.add_argument("--iterations", type=int, default=8)
     add_common_args(p_autotune)
     add_capture_args(p_autotune)
+
+    p_sweep = sub.add_parser("sweep", help="Autotune selected phases across multiple SWJ clocks.")
+    p_sweep.add_argument("--clocks", default="100000,500000,1000000,2000000,5000000,10000000")
+    p_sweep.add_argument("--phases", default="read_data,write_data,idle,line_reset")
+    p_sweep.add_argument("--iterations", type=int, default=6)
+    p_sweep.add_argument("--final-stimulus", choices=("all", "line", "sequence-out", "sequence-in",
+                                                      "transfer-read", "transfer-write"), default="all")
+    add_common_args(p_sweep)
+    add_capture_args(p_sweep)
 
     p_analyze = sub.add_parser("analyze", help="Analyze an existing sigrok .sr file.")
     p_analyze.add_argument("sr")
@@ -804,8 +1106,12 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
     if args.command == "measure":
         return measure(args)
+    if args.command == "verify-auto":
+        return verify_auto(args)
     if args.command == "autotune":
         return autotune(args)
+    if args.command == "sweep":
+        return sweep(args)
     if args.command == "analyze":
         return analyze_existing(args)
     return 1

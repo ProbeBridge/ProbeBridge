@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import usb.core
@@ -107,6 +108,7 @@ def main() -> int:
     parser.add_argument("--write-delay", type=int)
     parser.add_argument("--read-delay", type=int)
     parser.add_argument("--cycle-delay", type=int)
+    parser.add_argument("--log", type=Path, help="Optional path to write combined OpenOCD stdout/stderr.")
     args = parser.parse_args()
 
     if args.io_mode is not None:
@@ -134,7 +136,16 @@ def main() -> int:
         "-c", f"adapter speed {args.adapter_khz}",
         "-c", "init; dap info; shutdown",
     ]
-    return subprocess.run(cmd, check=False).returncode
+    result = subprocess.run(cmd, check=False, capture_output=args.log is not None, text=True)
+    if args.log is not None:
+        combined = (result.stdout or "") + (result.stderr or "")
+        args.log.parent.mkdir(parents=True, exist_ok=True)
+        args.log.write_text(combined, encoding="utf-8")
+        if result.stdout:
+            print(result.stdout, end="")
+        if result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
+    return result.returncode
 
 
 if __name__ == "__main__":

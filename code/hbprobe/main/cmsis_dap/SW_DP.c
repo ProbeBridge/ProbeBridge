@@ -40,6 +40,90 @@ volatile uint32_t hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_COUNT] = {
   HBPROBE_SWD_DELAY_NO_OVERRIDE,
 };
 
+volatile uint32_t hbprobe_swd_delay_auto[HBPROBE_SWD_DELAY_KIND_COUNT] = {
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+  HBPROBE_SWD_DELAY_NO_OVERRIDE,
+};
+
+typedef struct {
+  uint32_t clock_hz;
+  uint32_t delay[HBPROBE_SWD_DELAY_KIND_COUNT];
+} hbprobe_swd_delay_point_t;
+
+static const hbprobe_swd_delay_point_t s_swd_gpio_delay_points[] = {
+  { 100000U,  { 1632U, 1634U, 1625U, 1683U } },
+  { 500000U,  { 197U,  200U,  199U,  245U  } },
+  { 1000000U, { 14U,   10U,   6U,    56U   } },
+  { 2000000U, { 11U,   5U,    6U,    11U   } },
+};
+
+static uint32_t hbprobe_swd_delay_period_ps(uint32_t clock_hz) {
+  if (clock_hz == 0U) {
+    return 0U;
+  }
+  return (uint32_t)(1000000000000ULL / clock_hz);
+}
+
+static uint32_t hbprobe_swd_delay_interp(uint32_t clock_hz,
+                                         const hbprobe_swd_delay_point_t *slow,
+                                         const hbprobe_swd_delay_point_t *fast,
+                                         uint32_t kind) {
+  uint32_t p_slow = hbprobe_swd_delay_period_ps(slow->clock_hz);
+  uint32_t p_fast = hbprobe_swd_delay_period_ps(fast->clock_hz);
+  uint32_t p_req = hbprobe_swd_delay_period_ps(clock_hz);
+  uint32_t d_slow = slow->delay[kind];
+  uint32_t d_fast = fast->delay[kind];
+  uint32_t span;
+  uint32_t pos;
+
+  if (p_slow <= p_fast) {
+    return d_fast;
+  }
+  if (p_req >= p_slow) {
+    return d_slow;
+  }
+  if (p_req <= p_fast) {
+    return d_fast;
+  }
+
+  span = p_slow - p_fast;
+  pos = p_req - p_fast;
+  if (d_slow >= d_fast) {
+    return d_fast + (uint32_t)(((uint64_t)(d_slow - d_fast) * pos + (span / 2U)) / span);
+  }
+  return d_fast - (uint32_t)(((uint64_t)(d_fast - d_slow) * pos + (span / 2U)) / span);
+}
+
+void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay) {
+  const uint32_t point_count = sizeof(s_swd_gpio_delay_points) / sizeof(s_swd_gpio_delay_points[0]);
+
+  (void)nominal_delay;
+
+  if (clock_hz < s_swd_gpio_delay_points[0].clock_hz) {
+    for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
+      hbprobe_swd_delay_auto[i] = HBPROBE_SWD_DELAY_NO_OVERRIDE;
+    }
+    return;
+  }
+
+  for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
+    if (clock_hz >= s_swd_gpio_delay_points[point_count - 1U].clock_hz) {
+      hbprobe_swd_delay_auto[i] = s_swd_gpio_delay_points[point_count - 1U].delay[i];
+      continue;
+    }
+    for (uint32_t j = 0U; j < point_count - 1U; j++) {
+      const hbprobe_swd_delay_point_t *slow = &s_swd_gpio_delay_points[j];
+      const hbprobe_swd_delay_point_t *fast = &s_swd_gpio_delay_points[j + 1U];
+      if ((clock_hz >= slow->clock_hz) && (clock_hz <= fast->clock_hz)) {
+        hbprobe_swd_delay_auto[i] = hbprobe_swd_delay_interp(clock_hz, slow, fast, i);
+        break;
+      }
+    }
+  }
+}
+
 void hbprobe_swd_delay_override_set(uint32_t selector, uint32_t delay) {
   if (selector == 0U) {
     for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
@@ -66,6 +150,15 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
     .write_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_WRITE],
     .read_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_READ],
     .cycle_delay = hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_CYCLE],
+    .requested_hz = DAP_Data.nominal_clock,
+    .auto_line_delay = hbprobe_swd_delay_auto[HBPROBE_SWD_DELAY_KIND_LINE],
+    .auto_write_delay = hbprobe_swd_delay_auto[HBPROBE_SWD_DELAY_KIND_WRITE],
+    .auto_read_delay = hbprobe_swd_delay_auto[HBPROBE_SWD_DELAY_KIND_READ],
+    .auto_cycle_delay = hbprobe_swd_delay_auto[HBPROBE_SWD_DELAY_KIND_CYCLE],
+    .effective_line_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_LINE, DAP_Data.clock_delay),
+    .effective_write_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_WRITE, DAP_Data.clock_delay),
+    .effective_read_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_READ, DAP_Data.clock_delay),
+    .effective_cycle_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_CYCLE, DAP_Data.clock_delay),
   };
 }
 
