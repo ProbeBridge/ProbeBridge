@@ -121,6 +121,45 @@ Testing `SPI_DEVICE_RXBIT_LSBFIRST` made DPIDR wrong again (`0xb5d0123b` instead
 
 Forcing a full `spi_bus_free()` / `spi_bus_initialize()` when switching modes did not move the failure. That makes a simple stale SPI bus state less likely as the root cause.
 
+## Sampling-edge compatibility check
+
+The current GP-SPI RX path uses idle-high SWCLK with SPI mode 3 semantics: the line idles high, the SPI engine toggles low, then samples on the following rising edge.
+
+That is nominally compatible with the common SWD read rule that the debugger samples target-driven SWDIO on SWCLK rising edges. However, the P4 implementation is not just an ideal edge sampler: SWDIO enters through the GPIO matrix/GP-SPI 3-wire input path, and the effective sampling point may be later than the external SWCLK rising edge.
+
+Measured from `swd_spi_rx32_busreset_fail_100k_20260612_095702.sr`:
+
+```text
+Packet 0: DP R A=0x0 ACK=OK data=0x6ba02477 parity_ok=True
+SWDIO setup before rising edge: min 9980 ns, median 19985 ns
+SWDIO hold after rising edge  : min 10 ns, median 5015 ns
+SWCLK low/high half-period    : ~5000 ns / ~5000 ns
+
+Packet 2: DP R A=0xc ACK=OK data=0xe00fe003 parity_ok=True
+SWDIO setup before rising edge: min 9990 ns, median 40000 ns
+SWDIO hold after rising edge  : min 10 ns, median 30020 ns
+SWCLK low/high half-period    : ~5000 ns / ~5000 ns
+```
+
+GPIO-only bitbang samples differently. The current bitbang read loop samples SWDIO while SWCLK is still low, then raises SWCLK:
+
+```c
+PIN_SWCLK_CLR();
+PIN_DELAY();
+bit = PIN_SWDIO_IN();
+PIN_SWCLK_SET();
+```
+
+That places the software sample point before the rising edge, inside the long setup window. GP-SPI mode 3 samples at or slightly after the rising edge. Since the captured target-driven hold time after the rising edge can be only about 10-20 ns at the analyzer resolution, even a small P4 input-path delay can sample the next bit instead of the current bit. This matches the observed fixed one-bit phase symptoms:
+
+```text
+wire example        ~= 0xf8000040
+raw/unpacked before ~= 0x7c000020
+software fix        = value << 1 | carry
+```
+
+Conclusion for this check: current SPI mode 3 RX is externally close to the SWD edge convention, but it is not proven compatible with the actual P4 GP-SPI/GPIO-matrix sample point. The failure pattern is more consistent with a sample-point/bit-phase problem than with invalid target SWD data on the wire.
+
 ## Current pass/fail matrix
 
 At nominal 100 kHz SPI setting and OpenOCD adapter request 100 kHz:
@@ -154,5 +193,6 @@ Items 1 and 2 are not clear SWD spec violations because SWCLK remains stable and
    - SPI mode 0/1/2/3 for the RX-only device.
    - optional `input_delay_ns`.
    - capture DPIDR, CTRL/STAT, RDBUFF, AP IDR, and memory read sequences.
-4. Make GPIO turnaround/ACK/parity run at the same nominal rate as SPI during experiments, so packet phases are easier to compare.
-5. If no SPI RX mode maps exactly to SWD data order, do not use ESP-IDF `spi_device_polling_transmit()` for SWD RX. Move to GP-SPI LL/register control or another capture peripheral where the first sample edge and bit packing are explicit.
+4. Do not require GPIO ACK/parity to be slowed to the SPI rate for correctness experiments. It is useful only as an optional visual aid when comparing packet phase boundaries; it does not change the SPI RX sample point.
+5. Prioritize testing RX SPI mode 2 (`CPOL=1`, `CPHA=0`) because it should sample while SWCLK is low, closer to the existing GPIO bitbang sample point. Mode 3 remains the baseline.
+6. If no SPI RX mode maps exactly to SWD data order, do not use ESP-IDF `spi_device_polling_transmit()` for SWD RX. Move to GP-SPI LL/register control or another capture peripheral where the first sample edge and bit packing are explicit.
