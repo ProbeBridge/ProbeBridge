@@ -69,6 +69,7 @@ typedef struct __attribute__((packed)) {
     uint32_t effective_write_delay;
     uint32_t effective_read_delay;
     uint32_t effective_cycle_delay;
+    uint32_t fast_clock;
 } hbprobe_swd_delay_status_t;
 
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);

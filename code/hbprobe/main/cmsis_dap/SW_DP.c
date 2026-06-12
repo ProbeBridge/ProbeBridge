@@ -57,6 +57,7 @@ static const hbprobe_swd_delay_point_t s_swd_gpio_delay_points[] = {
   { 500000U,  { 197U,  200U,  199U,  245U  } },
   { 1000000U, { 14U,   10U,   6U,    56U   } },
   { 2000000U, { 11U,   5U,    6U,    11U   } },
+  { 10000000U,{ 0U,    0U,    0U,    0U    } },
 };
 
 static uint32_t hbprobe_swd_delay_period_ps(uint32_t clock_hz) {
@@ -96,6 +97,18 @@ static uint32_t hbprobe_swd_delay_interp(uint32_t clock_hz,
   return d_fast - (uint32_t)(((uint64_t)(d_fast - d_slow) * pos + (span / 2U)) / span);
 }
 
+static void hbprobe_swd_delay_update_fast_clock(void) {
+  uint32_t all_zero = 1U;
+
+  for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
+    if (HBPROBE_SWD_DELAY(i, DAP_Data.clock_delay) != 0U) {
+      all_zero = 0U;
+      break;
+    }
+  }
+  DAP_Data.fast_clock = (uint8_t)all_zero;
+}
+
 void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay) {
   const uint32_t point_count = sizeof(s_swd_gpio_delay_points) / sizeof(s_swd_gpio_delay_points[0]);
 
@@ -105,6 +118,7 @@ void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay) {
     for (uint32_t i = 0U; i < HBPROBE_SWD_DELAY_KIND_COUNT; i++) {
       hbprobe_swd_delay_auto[i] = HBPROBE_SWD_DELAY_NO_OVERRIDE;
     }
+    hbprobe_swd_delay_update_fast_clock();
     return;
   }
 
@@ -122,6 +136,7 @@ void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay) {
       }
     }
   }
+  hbprobe_swd_delay_update_fast_clock();
 }
 
 void hbprobe_swd_delay_override_set(uint32_t selector, uint32_t delay) {
@@ -136,6 +151,7 @@ void hbprobe_swd_delay_override_set(uint32_t selector, uint32_t delay) {
   } else if (selector <= HBPROBE_SWD_DELAY_KIND_COUNT) {
     hbprobe_swd_delay_override[selector - 1U] = delay;
   }
+  hbprobe_swd_delay_update_fast_clock();
 }
 
 void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
@@ -159,6 +175,7 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
     .effective_write_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_WRITE, DAP_Data.clock_delay),
     .effective_read_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_READ, DAP_Data.clock_delay),
     .effective_cycle_delay = HBPROBE_SWD_DELAY(HBPROBE_SWD_DELAY_KIND_CYCLE, DAP_Data.clock_delay),
+    .fast_clock = DAP_Data.fast_clock,
   };
 }
 
@@ -186,6 +203,65 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
 #define PIN_DELAY_WRITE() PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_WRITE)
 #define PIN_DELAY_READ()  PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_READ)
 #define PIN_DELAY_CYCLE() PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_CYCLE)
+
+#define PIN_SWCLK_FAST_SET()         do { GPIO.out_w1ts.val = PIN_SWCLK_MASK; } while (0)
+#define PIN_SWCLK_FAST_CLR()         do { GPIO.out_w1tc.val = PIN_SWCLK_MASK; } while (0)
+#define PIN_SWDIO_FAST_SET()         do { GPIO.out_w1ts.val = PIN_SWDIO_MASK; } while (0)
+#define PIN_SWDIO_FAST_CLR()         do { GPIO.out_w1tc.val = PIN_SWDIO_MASK; } while (0)
+#define PIN_SWDIO_FAST_IN()          ((GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U)
+#define PIN_SWDIO_FAST_OUT(bit)      do {                                      \
+  if ((bit) & 1U) {                                                            \
+    PIN_SWDIO_FAST_SET();                                                      \
+  } else {                                                                     \
+    PIN_SWDIO_FAST_CLR();                                                      \
+  }                                                                            \
+} while (0)
+#define PIN_SWDIO_FAST_OUT_TRACK(bit, level) do {                              \
+  uint32_t _swdio_bit = (bit) & 1U;                                             \
+  if (_swdio_bit != (level)) {                                                  \
+    if (_swdio_bit) {                                                           \
+      PIN_SWDIO_FAST_SET();                                                     \
+    } else {                                                                    \
+      PIN_SWDIO_FAST_CLR();                                                     \
+    }                                                                           \
+    (level) = _swdio_bit;                                                       \
+  }                                                                             \
+} while (0)
+
+#define SW_CLOCK_CYCLE_FAST()        do {                                      \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  PIN_SWCLK_FAST_SET();                                                        \
+} while (0)
+
+#define SW_WRITE_BIT_FAST(bit)       do {                                      \
+  PIN_SWDIO_FAST_OUT(bit);                                                     \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  PIN_SWCLK_FAST_SET();                                                        \
+} while (0)
+
+#define SW_WRITE_BIT_FAST_TRACK(bit, level) do {                               \
+  PIN_SWDIO_FAST_OUT_TRACK((bit), (level));                                     \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  PIN_SWCLK_FAST_SET();                                                        \
+} while (0)
+
+#define SW_READ_BIT_FAST(bit)        do {                                      \
+  PIN_SWCLK_FAST_CLR();                                                        \
+  bit = PIN_SWDIO_FAST_IN();                                                   \
+  PIN_SWCLK_FAST_SET();                                                        \
+} while (0)
+
+#define SW_READ_DATA_FAST_STEP(index) do {                                     \
+  SW_READ_BIT_FAST(bit);                                                       \
+  parity ^= bit;                                                               \
+  val |= bit << (index);                                                       \
+} while (0)
+
+#define SW_WRITE_DATA_FAST_STEP(index) do {                                    \
+  bit = (val >> (index)) & 1U;                                                  \
+  SW_WRITE_BIT_FAST_TRACK(bit, swdio_level);                                    \
+  parity ^= bit;                                                               \
+} while (0)
 
 #define SW_CLOCK_CYCLE()                \
   PIN_SWCLK_CLR();                      \
@@ -222,6 +298,7 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
 __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
   uint32_t val;
   uint32_t n;
+  uint32_t swdio_level;
 
   if (hbprobe_swd_spi_sequence_out(count, data)) {
     return;
@@ -230,19 +307,34 @@ __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
   taskENTER_CRITICAL(&s_swd_mux);
   val = 0U;
   n = 0U;
-  while (count--) {
-    if (n == 0U) {
-      val = *data++;
-      n = 8U;
+  if (DAP_Data.fast_clock != 0U) {
+    swdio_level = 1U;
+    PIN_SWDIO_FAST_SET();
+    while (count--) {
+      if (n == 0U) {
+        val = *data++;
+        n = 8U;
+      }
+      PIN_SWDIO_FAST_OUT_TRACK(val, swdio_level);
+      SW_CLOCK_CYCLE_FAST();
+      val >>= 1;
+      n--;
     }
-    if (val & 1U) {
-      PIN_SWDIO_TMS_SET();
-    } else {
-      PIN_SWDIO_TMS_CLR();
+  } else {
+    while (count--) {
+      if (n == 0U) {
+        val = *data++;
+        n = 8U;
+      }
+      if (val & 1U) {
+        PIN_SWDIO_TMS_SET();
+      } else {
+        PIN_SWDIO_TMS_CLR();
+      }
+      SW_LINE_CLOCK_CYCLE();
+      val >>= 1;
+      n--;
     }
-    SW_LINE_CLOCK_CYCLE();
-    val >>= 1;
-    n--;
   }
   taskEXIT_CRITICAL(&s_swd_mux);
 }
@@ -259,6 +351,7 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
   uint32_t val;
   uint32_t bit;
   uint32_t n, k;
+  uint32_t swdio_level;
 
   n = info & SWD_SEQUENCE_CLK;
   if (n == 0U) {
@@ -267,15 +360,28 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
 
   taskENTER_CRITICAL(&s_swd_mux);
   if (info & SWD_SEQUENCE_DIN) {
-    while (n) {
-      val = 0U;
-      for (k = 8U; k && n; k--, n--) {
-        SW_READ_BIT(bit);
-        val >>= 1;
-        val  |= bit << 7;
+    if (DAP_Data.fast_clock != 0U) {
+      while (n) {
+        val = 0U;
+        for (k = 8U; k && n; k--, n--) {
+          SW_READ_BIT_FAST(bit);
+          val >>= 1;
+          val  |= bit << 7;
+        }
+        val >>= k;
+        *swdi++ = (uint8_t)val;
       }
-      val >>= k;
-      *swdi++ = (uint8_t)val;
+    } else {
+      while (n) {
+        val = 0U;
+        for (k = 8U; k && n; k--, n--) {
+          SW_READ_BIT(bit);
+          val >>= 1;
+          val  |= bit << 7;
+        }
+        val >>= k;
+        *swdi++ = (uint8_t)val;
+      }
     }
   } else {
     taskEXIT_CRITICAL(&s_swd_mux);
@@ -283,11 +389,23 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
       return;
     }
     taskENTER_CRITICAL(&s_swd_mux);
-    while (n) {
-      val = *swdo++;
-      for (k = 8U; k && n; k--, n--) {
-        SW_WRITE_BIT(val);
-        val >>= 1;
+    if (DAP_Data.fast_clock != 0U) {
+      swdio_level = 1U;
+      PIN_SWDIO_FAST_SET();
+      while (n) {
+        val = *swdo++;
+        for (k = 8U; k && n; k--, n--) {
+          SW_WRITE_BIT_FAST_TRACK(val, swdio_level);
+          val >>= 1;
+        }
+      }
+    } else {
+      while (n) {
+        val = *swdo++;
+        for (k = 8U; k && n; k--, n--) {
+          SW_WRITE_BIT(val);
+          val >>= 1;
+        }
       }
     }
   }
@@ -468,6 +586,184 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
 
 SWD_TransferFunction(Slow)
 
+static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
+  uint32_t ack;
+  uint32_t bit;
+  uint32_t val;
+  uint32_t parity;
+  uint32_t n;
+  uint32_t swdio_level = 1U;
+
+  /* Packet Request */
+  PIN_SWDIO_FAST_SET();
+  parity = 0U;
+  SW_WRITE_BIT_FAST_TRACK(1U, swdio_level);             /* Start Bit */
+  bit = (request >> 0) & 1U;
+  SW_WRITE_BIT_FAST_TRACK(bit, swdio_level);            /* APnDP Bit */
+  parity += bit;
+  bit = (request >> 1) & 1U;
+  SW_WRITE_BIT_FAST_TRACK(bit, swdio_level);            /* RnW Bit */
+  parity += bit;
+  bit = (request >> 2) & 1U;
+  SW_WRITE_BIT_FAST_TRACK(bit, swdio_level);            /* A2 Bit */
+  parity += bit;
+  bit = (request >> 3) & 1U;
+  SW_WRITE_BIT_FAST_TRACK(bit, swdio_level);            /* A3 Bit */
+  parity += bit;
+  SW_WRITE_BIT_FAST_TRACK(parity, swdio_level);         /* Parity Bit */
+  SW_WRITE_BIT_FAST_TRACK(0U, swdio_level);             /* Stop Bit */
+  SW_WRITE_BIT_FAST_TRACK(1U, swdio_level);             /* Park Bit */
+
+  /* Turnaround */
+  PIN_SWDIO_OUT_DISABLE();
+  for (n = DAP_Data.swd_conf.turnaround; n; n--) {
+    SW_CLOCK_CYCLE_FAST();
+  }
+
+  /* Acknowledge response */
+  SW_READ_BIT_FAST(bit);
+  ack  = bit << 0;
+  SW_READ_BIT_FAST(bit);
+  ack |= bit << 1;
+  SW_READ_BIT_FAST(bit);
+  ack |= bit << 2;
+
+  if (ack == DAP_TRANSFER_OK) {
+    if (request & DAP_TRANSFER_RnW) {
+      val = 0U;
+      parity = 0U;
+      SW_READ_DATA_FAST_STEP(0U);
+      SW_READ_DATA_FAST_STEP(1U);
+      SW_READ_DATA_FAST_STEP(2U);
+      SW_READ_DATA_FAST_STEP(3U);
+      SW_READ_DATA_FAST_STEP(4U);
+      SW_READ_DATA_FAST_STEP(5U);
+      SW_READ_DATA_FAST_STEP(6U);
+      SW_READ_DATA_FAST_STEP(7U);
+      SW_READ_DATA_FAST_STEP(8U);
+      SW_READ_DATA_FAST_STEP(9U);
+      SW_READ_DATA_FAST_STEP(10U);
+      SW_READ_DATA_FAST_STEP(11U);
+      SW_READ_DATA_FAST_STEP(12U);
+      SW_READ_DATA_FAST_STEP(13U);
+      SW_READ_DATA_FAST_STEP(14U);
+      SW_READ_DATA_FAST_STEP(15U);
+      SW_READ_DATA_FAST_STEP(16U);
+      SW_READ_DATA_FAST_STEP(17U);
+      SW_READ_DATA_FAST_STEP(18U);
+      SW_READ_DATA_FAST_STEP(19U);
+      SW_READ_DATA_FAST_STEP(20U);
+      SW_READ_DATA_FAST_STEP(21U);
+      SW_READ_DATA_FAST_STEP(22U);
+      SW_READ_DATA_FAST_STEP(23U);
+      SW_READ_DATA_FAST_STEP(24U);
+      SW_READ_DATA_FAST_STEP(25U);
+      SW_READ_DATA_FAST_STEP(26U);
+      SW_READ_DATA_FAST_STEP(27U);
+      SW_READ_DATA_FAST_STEP(28U);
+      SW_READ_DATA_FAST_STEP(29U);
+      SW_READ_DATA_FAST_STEP(30U);
+      SW_READ_DATA_FAST_STEP(31U);
+      SW_READ_BIT_FAST(bit);
+      if ((parity ^ bit) & 1U) {
+        ack = DAP_TRANSFER_ERROR;
+      }
+      if (data) {
+        *data = val;
+      }
+      for (n = DAP_Data.swd_conf.turnaround; n; n--) {
+        SW_CLOCK_CYCLE_FAST();
+      }
+      PIN_SWDIO_OUT_ENABLE();
+    } else {
+      for (n = DAP_Data.swd_conf.turnaround; n; n--) {
+        SW_CLOCK_CYCLE_FAST();
+      }
+      PIN_SWDIO_OUT_ENABLE();
+      val = *data;
+      parity = 0U;
+      SW_WRITE_DATA_FAST_STEP(0U);
+      SW_WRITE_DATA_FAST_STEP(1U);
+      SW_WRITE_DATA_FAST_STEP(2U);
+      SW_WRITE_DATA_FAST_STEP(3U);
+      SW_WRITE_DATA_FAST_STEP(4U);
+      SW_WRITE_DATA_FAST_STEP(5U);
+      SW_WRITE_DATA_FAST_STEP(6U);
+      SW_WRITE_DATA_FAST_STEP(7U);
+      SW_WRITE_DATA_FAST_STEP(8U);
+      SW_WRITE_DATA_FAST_STEP(9U);
+      SW_WRITE_DATA_FAST_STEP(10U);
+      SW_WRITE_DATA_FAST_STEP(11U);
+      SW_WRITE_DATA_FAST_STEP(12U);
+      SW_WRITE_DATA_FAST_STEP(13U);
+      SW_WRITE_DATA_FAST_STEP(14U);
+      SW_WRITE_DATA_FAST_STEP(15U);
+      SW_WRITE_DATA_FAST_STEP(16U);
+      SW_WRITE_DATA_FAST_STEP(17U);
+      SW_WRITE_DATA_FAST_STEP(18U);
+      SW_WRITE_DATA_FAST_STEP(19U);
+      SW_WRITE_DATA_FAST_STEP(20U);
+      SW_WRITE_DATA_FAST_STEP(21U);
+      SW_WRITE_DATA_FAST_STEP(22U);
+      SW_WRITE_DATA_FAST_STEP(23U);
+      SW_WRITE_DATA_FAST_STEP(24U);
+      SW_WRITE_DATA_FAST_STEP(25U);
+      SW_WRITE_DATA_FAST_STEP(26U);
+      SW_WRITE_DATA_FAST_STEP(27U);
+      SW_WRITE_DATA_FAST_STEP(28U);
+      SW_WRITE_DATA_FAST_STEP(29U);
+      SW_WRITE_DATA_FAST_STEP(30U);
+      SW_WRITE_DATA_FAST_STEP(31U);
+      SW_WRITE_BIT_FAST_TRACK(parity, swdio_level);
+    }
+
+    if (request & DAP_TRANSFER_TIMESTAMP) {
+      DAP_Data.timestamp = TIMESTAMP_GET();
+    }
+
+    n = DAP_Data.transfer.idle_cycles;
+    if (n) {
+      PIN_SWDIO_FAST_CLR();
+      swdio_level = 0U;
+      for (; n; n--) {
+        SW_CLOCK_CYCLE_FAST();
+      }
+    }
+    PIN_SWDIO_FAST_SET();
+    swdio_level = 1U;
+    return (uint8_t)ack;
+  }
+
+  if ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)) {
+    if (DAP_Data.swd_conf.data_phase && ((request & DAP_TRANSFER_RnW) != 0U)) {
+      for (n = 32U + 1U; n; n--) {
+        SW_CLOCK_CYCLE_FAST();
+      }
+    }
+    for (n = DAP_Data.swd_conf.turnaround; n; n--) {
+      SW_CLOCK_CYCLE_FAST();
+    }
+    PIN_SWDIO_OUT_ENABLE();
+    if (DAP_Data.swd_conf.data_phase && ((request & DAP_TRANSFER_RnW) == 0U)) {
+      PIN_SWDIO_FAST_CLR();
+      swdio_level = 0U;
+      for (n = 32U + 1U; n; n--) {
+        SW_CLOCK_CYCLE_FAST();
+      }
+    }
+    PIN_SWDIO_FAST_SET();
+    swdio_level = 1U;
+    return (uint8_t)ack;
+  }
+
+  for (n = DAP_Data.swd_conf.turnaround + 32U + 1U; n; n--) {
+    SW_CLOCK_CYCLE_FAST();
+  }
+  PIN_SWDIO_OUT_ENABLE();
+  PIN_SWDIO_FAST_SET();
+  return (uint8_t)ack;
+}
+
 
 // SWD Transfer I/O
 //   request: A[3:2] RnW APnDP
@@ -475,9 +771,14 @@ SWD_TransferFunction(Slow)
 //   return:  ACK[2:0]
 __WEAK uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
   uint8_t ack;
+  hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();
 
   taskENTER_CRITICAL(&s_swd_mux);
-  ack = SWD_TransferSlow(request, data);
+  if ((DAP_Data.fast_clock != 0U) && (io_mode == HBPROBE_SWD_IO_GPIO_ONLY)) {
+    ack = SWD_TransferFast(request, data);
+  } else {
+    ack = SWD_TransferSlow(request, data);
+  }
   taskEXIT_CRITICAL(&s_swd_mux);
   return ack;
 }

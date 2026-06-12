@@ -183,11 +183,13 @@ def parse_delay_status(data: bytes) -> dict[str, int]:
             "effective_read_delay": fields[13],
             "effective_cycle_delay": fields[14],
         })
+    if len(data) >= 64:
+        status["fast_clock"] = struct.unpack("<I", data[60:64])[0]
     return status
 
 
 def control_get_delay_from_device(dev, timeout_ms: int) -> dict[str, int]:
-    data = bytes(dev.ctrl_transfer(0xC0, REQ_GET_SWD_DELAY, 0, 0, 60, timeout=timeout_ms))
+    data = bytes(dev.ctrl_transfer(0xC0, REQ_GET_SWD_DELAY, 0, 0, 64, timeout=timeout_ms))
     return parse_delay_status(data)
 
 
@@ -684,14 +686,15 @@ def write_verify_markdown(path: Path, results: list[dict[str, object]]) -> None:
         "",
         "## Effective Delay Table",
         "",
-        "| Requested clock | line | write | read | cycle |",
-        "|---:|---:|---:|---:|---:|",
+        "| Requested clock | fast | line | write | read | cycle |",
+        "|---:|---:|---:|---:|---:|---:|",
     ]
     for clock_result in results:
         captures = clock_result.get("captures", [])
         status = captures[0]["delay_status"] if captures else {}
         lines.append(
             f"| {clock_result['clock_hz']} | "
+            f"{status.get('fast_clock', '')} | "
             f"{status.get('effective_line_delay', '')} | "
             f"{status.get('effective_write_delay', '')} | "
             f"{status.get('effective_read_delay', '')} | "
