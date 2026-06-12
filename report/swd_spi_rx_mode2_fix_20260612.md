@@ -63,6 +63,47 @@ spi-rx32 @10000 kHz requested: PASS.
 
 OpenOCD still reports `clock speed 1800 kHz` for these runs. That is the existing DAP clock reporting/adapter speed path and remains separate from this GP-SPI RX sampling fix.
 
+## Waveform evidence
+
+Capture command path:
+
+```text
+python skill\capture_h750_swd.py --name swd_spi_rx32_mode2_100k_500m --output-dir skill\captures --samplerate "500 MHz" --samples 100000000 --threshold 0.9-0.9 --channels CH8,CH9,CH10,CH11 --trigger CH9=r --arm-delay 1.0 --capture-timeout 90 --stimulus "python skill\swd_openocd_stimulus.py --io-mode spi-rx32 --spi-khz 100 --adapter-khz 100"
+```
+
+Saved waveform files:
+
+```text
+skill\captures\swd_spi_rx32_mode2_100k_500m_20260612_104355.sr
+skill\captures\swd_spi_rx32_mode2_100k_500m_20260612_104355.dsl
+skill\captures\swd_spi_rx32_mode2_100k_500m_20260612_104355.analysis.txt
+```
+
+Capture setup:
+
+```text
+CH8  = SWDIO
+CH9  = SWCLK
+CH10 = SWO
+CH11 = NRST
+sample rate = 500 MHz
+samples = 100000000
+threshold = 0.9 V
+trigger = CH9 rising
+```
+
+Analysis summary:
+
+```text
+samples=100000155 samplerate=500.000 MHz
+edges: CH9=20464 CH8=3957 CH10=1
+SWCLK burst: avg=103.840 kHz median=99.980 kHz period=9.630 us samples=1138
+SWDIO around SWCLK rising: stable=1200/1200 (100.0%)
+OpenOCD stimulus: PASS, DPIDR 0x6ba02477, H750 CPU examination succeeds.
+```
+
+The capture includes the fixed `spi-rx32` mode running against the H750 target. The DSView `.dsl` copy is kept for manual inspection.
+
 ## Conclusion
 
 The SWD RX failure was caused by using a GP-SPI RX sample point equivalent to mode 3, which sampled too close to or after the target's next-bit transition. Matching DAPLink's read sample point requires RX mode 2. The write/request side must remain mode 3 on the current ESP32-P4 GP-SPI implementation because it is the verified mapping for target-visible request timing.
