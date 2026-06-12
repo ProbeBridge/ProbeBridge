@@ -1,0 +1,28 @@
+{
+  "timestamp": "2026-06-12T15:17:45.600212",
+  "command": [
+    "sigrok-cli",
+    "--driver",
+    "kingst-la2016:conn=1.12",
+    "--config",
+    "samplerate=500MHz",
+    "--config",
+    "voltage_threshold=0.9-0.9",
+    "--config",
+    "captureratio=1",
+    "--channels",
+    "CH8,CH9,CH10,CH11",
+    "--triggers",
+    "CH9=r",
+    "--samples",
+    "50000000",
+    "--output-file",
+    "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_directspi_rx32_10m_clockfix_capratio1_500m_20260612.sr"
+  ],
+  "returncode": 0,
+  "stdout": "",
+  "stderr": "sr: kingst-la2016: Manufacture date fails checksum test.\nDevice only sent 49999765 samples.\n",
+  "output": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_directspi_rx32_10m_clockfix_capratio1_500m_20260612.sr",
+  "stim_log": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\swd_directspi_rx32_10m_clockfix_capratio1_500m_20260612.openocd.log",
+  "stim_returncode": 0
+}

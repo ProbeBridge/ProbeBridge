@@ -77,6 +77,23 @@ def swd_ack_name(ack: int) -> str:
     }.get(ack, f"invalid_{ack:03b}")
 
 
+def percentile(values: list[int], pct: float) -> int:
+    if not values:
+        return 0
+    ordered = sorted(values)
+    pos = int(round((len(ordered) - 1) * pct / 100.0))
+    return ordered[max(0, min(pos, len(ordered) - 1))]
+
+
+def fmt_time(samples: int, samplerate: float) -> str:
+    seconds = samples / samplerate
+    if seconds < 1e-6:
+        return f"{seconds * 1e9:.1f} ns"
+    if seconds < 1e-3:
+        return f"{seconds * 1e6:.3f} us"
+    return f"{seconds * 1e3:.3f} ms"
+
+
 def summarize_swd_packets(samples: list[int], swdio_bit: int, rising: list[int], limit: int) -> None:
     bits = [1 if level(samples, swdio_bit, idx) else 0 for idx in rising[:limit]]
     counts: dict[str, int] = {}
@@ -139,6 +156,7 @@ def main() -> int:
     median_period = statistics.median(periods)
     burst_periods = [p for p in periods if p <= median_period * 3]
     burst_avg_period = sum(burst_periods) / len(burst_periods) if burst_periods else avg_period
+    gap_periods = [p for p in periods if p > median_period * 3]
     freq = samplerate / avg_period
     burst_freq = samplerate / burst_avg_period
     median_freq = samplerate / median_period
@@ -159,7 +177,19 @@ def main() -> int:
           f"period={burst_avg_period / samplerate * 1e6:.3f} us samples={len(burst_periods)}")
     if high_avg and low_avg:
         duty = high_avg / (high_avg + low_avg) * 100.0
-        print(f"SWCLK duty: high={high_avg / samplerate * 1e6:.3f} us low={low_avg / samplerate * 1e6:.3f} us duty={duty:.1f}%")
+    print(f"SWCLK duty: high={high_avg / samplerate * 1e6:.3f} us low={low_avg / samplerate * 1e6:.3f} us duty={duty:.1f}%")
+    if gap_periods:
+        top = sorted(gap_periods, reverse=True)[:8]
+        print(
+            "SWCLK inter-burst gaps: "
+            f"threshold>{fmt_time(int(median_period * 3), samplerate)} "
+            f"count={len(gap_periods)} "
+            f"min={fmt_time(min(gap_periods), samplerate)} "
+            f"median={fmt_time(int(statistics.median(gap_periods)), samplerate)} "
+            f"p95={fmt_time(percentile(gap_periods, 95), samplerate)} "
+            f"max={fmt_time(max(gap_periods), samplerate)}"
+        )
+        print("SWCLK top gaps: " + ", ".join(fmt_time(v, samplerate) for v in top))
 
     stable = 0
     checked = 0
