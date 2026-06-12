@@ -833,13 +833,15 @@ __WEAK uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
   uint8_t ack;
   hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();
 
-  taskENTER_CRITICAL(&s_swd_mux);
+  if (hbprobe_swd_spi_transfer_fast(request, data, &ack)) {
+    return ack;
+  }
+
   if ((DAP_Data.fast_clock != 0U) && (io_mode == HBPROBE_SWD_IO_GPIO_ONLY)) {
     ack = SWD_TransferFast(request, data);
   } else {
     ack = SWD_TransferSlow(request, data);
   }
-  taskEXIT_CRITICAL(&s_swd_mux);
   return ack;
 }
 

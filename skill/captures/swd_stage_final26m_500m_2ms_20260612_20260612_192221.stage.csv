@@ -1,0 +1,13 @@
+transfer,stage,start_us,end_us,width_ns,swclk_edges_inside,prev_swclk_gap_ns,next_swclk_gap_ns
+0,request_or_reqack,17.328,25.576,8248.0,0,,1510852.0
+1,request_or_reqack,1752.648,1754.150,1502.0,0,582.0,550.0
+1,ack_unpack_or_data_prep,1757.374,1758.576,1202.0,0,298.0,512.0
+1,data_spi_route,1760.824,1762.326,1502.0,0,572.0,752.0
+1,data_done_to_parity,1763.350,1765.278,1928.0,1,272.0,129584.0
+2,request_or_reqack,1895.630,1898.208,2578.0,0,504.0,552.0
+2,ack_unpack_or_data_prep,1901.382,1903.134,1752.0,1,296.0,392.0
+2,data_spi_route,1905.208,1906.834,1626.0,0,518.0,802.0
+3,request_or_reqack,1912.760,1914.236,1476.0,0,494.0,526.0
+3,ack_unpack_or_data_prep,1917.610,1918.738,1128.0,0,296.0,462.0
+3,data_spi_route,1920.912,1922.438,1526.0,0,548.0,776.0
+3,data_done_to_parity,1923.488,1925.590,2102.0,1,274.0,

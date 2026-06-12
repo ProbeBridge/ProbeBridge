@@ -1,0 +1,10 @@
+sr=skill\captures\gpio48_32_toggle_bench_100m_20260612_20260612_184304.sr
+samples=101009 samplerate=100.000MHz
+channels transfer=CH0 stage=CH3 swclk=n/a
+windows transfer=1886 stage=1886 swclk_rising=0
+CH0_high: n=1886 min=240.0ns median=250.0ns max=310.0ns
+CH0_low: n=1885 min=240.0ns median=250.0ns max=4580.0ns
+CH0_period: n=1885 median=500.0ns freq=2.000MHz
+CH3_high: n=1886 min=240.0ns median=250.0ns max=310.0ns
+CH3_low: n=1885 min=240.0ns median=250.0ns max=4570.0ns
+CH3_period: n=1885 median=500.0ns freq=2.000MHz

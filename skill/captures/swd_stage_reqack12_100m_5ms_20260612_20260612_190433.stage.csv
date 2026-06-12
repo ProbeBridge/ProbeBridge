@@ -1,0 +1,4 @@
+transfer,stage,start_us,end_us,width_ns,swclk_edges_inside,prev_swclk_gap_ns,next_swclk_gap_ns
+0,request_or_reqack,37.270,45.690,8420.0,0,,1665870.0
+1,request_or_reqack,2069.310,2075.080,5770.0,12,343770.0,2780.0
+1,ack_unpack_or_data_prep,2075.330,2077.260,1930.0,0,930.0,600.0

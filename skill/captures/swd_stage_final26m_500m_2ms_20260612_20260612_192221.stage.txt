@@ -1,0 +1,64 @@
+sr=skill\captures\swd_stage_final26m_500m_2ms_20260612_20260612_192221.sr
+samples=1001180 samplerate=500.000MHz
+channels transfer=CH0 stage=CH3 swclk=CH9
+windows transfer=4 stage=12 swclk_rising=274
+CH0_high: n=4 min=15332.0ns median=17118.0ns max=18548.0ns
+CH0_low: n=3 min=772.0ns median=127028.0ns max=1713118.0ns
+CH0_period: n=3 median=144208.0ns freq=0.007MHz
+CH3_high: n=12 min=1128.0ns median=1576.0ns max=17098.0ns
+CH3_low: n=11 min=1024.0ns median=3174.0ns max=1727072.0ns
+CH3_period: n=11 median=4726.0ns freq=0.212MHz
+transfer[0] start=17.328us width=18.548us swclk_edges=0 stage_pulses=1
+  request_or_reqack: width=8248.0ns prev_gap=n/a next_gap=1510852.0ns
+transfer[1] start=1748.994us width=17.180us swclk_edges=46 stage_pulses=4
+  request_or_reqack: width=1502.0ns prev_gap=582.0ns next_gap=550.0ns
+  ack_unpack_or_data_prep: width=1202.0ns prev_gap=298.0ns next_gap=512.0ns
+  data_spi_route: width=1502.0ns prev_gap=572.0ns next_gap=752.0ns
+  data_done_to_parity: width=1928.0ns prev_gap=272.0ns next_gap=129584.0ns
+transfer[2] start=1893.202us width=15.332us swclk_edges=46 stage_pulses=3
+  request_or_reqack: width=2578.0ns prev_gap=504.0ns next_gap=552.0ns
+  ack_unpack_or_data_prep: width=1752.0ns prev_gap=296.0ns next_gap=392.0ns
+  data_spi_route: width=1626.0ns prev_gap=518.0ns next_gap=802.0ns
+transfer[3] start=1909.306us width=17.056us swclk_edges=46 stage_pulses=4
+  request_or_reqack: width=1476.0ns prev_gap=494.0ns next_gap=526.0ns
+  ack_unpack_or_data_prep: width=1128.0ns prev_gap=296.0ns next_gap=462.0ns
+  data_spi_route: width=1526.0ns prev_gap=548.0ns next_gap=776.0ns
+  data_done_to_parity: width=2102.0ns prev_gap=274.0ns next_gap=n/a
+transfer_width: n=4 min=15332.0ns median=17118.0ns max=18548.0ns
+transfer_gap: n=3 min=772.0ns median=127028.0ns max=1713118.0ns
+transfer_swclk_edges: min=0 median=46.0 max=46
+phase_request_period: n=21 min=36.0ns median=38.0ns max=40.0ns
+phase_request_high: n=24 min=12.0ns median=14.0ns max=3386.0ns
+phase_request_low: n=24 min=22.0ns median=24.0ns max=248.0ns
+phase_request_duty_pct: n=24 min=31.6 median=36.8 max=93.2
+phase_turnaround_ack_period: n=9 min=750.0ns median=776.0ns max=900.0ns
+phase_turnaround_ack_high: n=12 min=252.0ns median=252.0ns max=2002.0ns
+phase_turnaround_ack_low: n=12 min=10.0ns median=523.0ns max=598.0ns
+phase_turnaround_ack_duty_pct: n=12 min=30.6 median=33.5 max=99.5
+phase_data_period: n=93 min=36.0ns median=38.0ns max=1540.0ns
+phase_data_high: n=96 min=12.0ns median=24.0ns max=2328.0ns
+phase_data_low: n=96 min=10.0ns median=14.0ns max=522.0ns
+phase_data_duty_pct: n=96 min=31.6 median=63.2 max=98.6
+phase_parity_period: n=0
+phase_parity_high: n=3 min=578.0ns median=578.0ns max=2698.0ns
+phase_parity_low: n=3 min=248.0ns median=248.0ns max=298.0ns
+phase_parity_duty_pct: n=3 min=66.0 median=70.0 max=91.6
+phase_turnaround_out_period: n=0
+phase_turnaround_out_high: n=2 min=4344.0ns median=67640.0ns max=130936.0ns
+phase_turnaround_out_low: n=0
+phase_turnaround_out_duty_pct: n=0
+request_or_reqack_width: n=4 min=1476.0ns median=2040.0ns max=8248.0ns
+request_or_reqack_prev_swclk_gap: n=3 min=494.0ns median=504.0ns max=582.0ns
+request_or_reqack_next_swclk_gap: n=4 min=526.0ns median=551.0ns max=1510852.0ns
+ack_unpack_or_data_prep_width: n=3 min=1128.0ns median=1202.0ns max=1752.0ns
+ack_unpack_or_data_prep_prev_swclk_gap: n=3 min=296.0ns median=296.0ns max=298.0ns
+ack_unpack_or_data_prep_next_swclk_gap: n=3 min=392.0ns median=462.0ns max=512.0ns
+data_spi_route_width: n=3 min=1502.0ns median=1526.0ns max=1626.0ns
+data_spi_route_prev_swclk_gap: n=3 min=518.0ns median=548.0ns max=572.0ns
+data_spi_route_next_swclk_gap: n=3 min=752.0ns median=776.0ns max=802.0ns
+data_done_to_parity_width: n=2 min=1928.0ns median=2015.0ns max=2102.0ns
+data_done_to_parity_prev_swclk_gap: n=2 min=272.0ns median=273.0ns max=274.0ns
+data_done_to_parity_next_swclk_gap: n=1 min=129584.0ns median=129584.0ns max=129584.0ns
+parity_to_output_restore_width: n=0
+parity_to_output_restore_prev_swclk_gap: n=0
+parity_to_output_restore_next_swclk_gap: n=0

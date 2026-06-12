@@ -80,6 +80,19 @@ static uint8_t s_dap_req_shadow[DAP_PACKET_SIZE] __attribute__((aligned(4)));
 static volatile bool s_dap_response_idle = true;
 static esp_ldo_channel_handle_t s_ldo_vo4;
 
+static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
+{
+    if (loops == 0U) {
+        loops = 10000U;
+    }
+
+    const uint32_t mask = (1UL << (GPIO_NUM_32 - 32)) | (1UL << (GPIO_NUM_48 - 32));
+    for (uint32_t i = 0; i < loops; i++) {
+        GPIO.out1_w1ts.val = mask;
+        GPIO.out1_w1tc.val = mask;
+    }
+}
+
 static void board_power_init(void)
 {
     const esp_ldo_channel_config_t ldo4_config = {
@@ -394,6 +407,10 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         DAP_queue_get_status(&s_dap_cmd_queue, &status);
         return tud_control_xfer(rhport, request, &status, sizeof(status));
     }
+
+    case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
+        hbprobe_gpio_toggle_bench(((uint32_t)request->wValue << 16) | request->wIndex);
+        return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_SET_DAP_PROFILE:
         hbprobe_profile_set(request->wValue != 0, request->wIndex);

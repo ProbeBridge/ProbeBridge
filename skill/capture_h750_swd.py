@@ -151,7 +151,12 @@ def main() -> int:
     run_cmd(f'"{sys.executable}" .\\skill\\sr_to_dsview_fast.py "{sr}" --force')
     run_cmd(f'"{sys.executable}" G:\\agent_test_project\\rpi_pico\\skill\\pico-i2c-bridge\\scripts\\analyze_edges.py '
             f'"{sr}" --channels {args.channels} --limit 32')
-    run_cmd(f'"{sys.executable}" .\\skill\\analyze_swd_timing.py "{sr}"')
+    channel_set = {ch.strip() for ch in args.channels.split(",")}
+    if {"CH8", "CH9"}.issubset(channel_set):
+        run_cmd(f'"{sys.executable}" .\\skill\\analyze_swd_timing.py "{sr}"')
+    if {"CH0", "CH3", "CH9"}.issubset(channel_set):
+        run_cmd(f'"{sys.executable}" .\\skill\\analyze_swd_stages.py "{sr}" '
+                f'--txt "{sr.with_suffix(".stage.txt")}" --csv "{sr.with_suffix(".stage.csv")}"')
     print(f"SR={sr}")
     print(f"DSL={sr.with_suffix('.dsl')}")
     return 0

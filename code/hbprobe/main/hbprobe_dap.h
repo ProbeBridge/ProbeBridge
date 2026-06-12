@@ -88,3 +88,4 @@ bool hbprobe_swd_spi_prepare_data32_in(void);
 bool hbprobe_swd_spi_data32_in(uint32_t *data);
 bool hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit);
 bool hbprobe_swd_spi_data32_out(uint32_t data);
+bool hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out);
