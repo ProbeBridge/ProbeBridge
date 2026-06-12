@@ -18,6 +18,8 @@
 static const char *TAG = "hbprobe_dap";
 static const char *s_unique_id = "0001A0000000";
 static const char *s_version = "0.2.0";
+#define HBPROBE_DEFAULT_SWD_IO_MODE HBPROBE_SWD_IO_SPI_RX32
+#define HBPROBE_DEFAULT_SWD_SPI_CLOCK_KHZ (DAP_DEFAULT_SWJ_CLOCK / 1000U)
 static spi_device_handle_t s_swd_spi;
 static spi_device_handle_t s_swd_spi_in;
 static bool s_swd_spi_bus_initialized;
@@ -132,9 +134,6 @@ static void IRAM_ATTR hbprobe_dap_connect_swd_spi(void)
 static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 {
     uint32_t read_clock_hz = clock_hz;
-    if (read_clock_hz > 8000000U) {
-        read_clock_hz = 8000000U;
-    }
     if (s_swd_spi_in != NULL) {
         ESP_RETURN_ON_ERROR(spi_bus_remove_device(s_swd_spi_in), TAG, "SPI3 input device remove failed");
         s_swd_spi_in = NULL;
@@ -260,6 +259,10 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
     } else {
         s_swd_spi_enabled = false;
         s_swd_io_mode = HBPROBE_SWD_IO_GPIO_ONLY;
+        s_swd_spi_clock_hz = 0;
+        s_swd_spi_read_clock_hz = 0;
+        s_swd_spi_actual_khz = 0;
+        s_swd_spi_read_actual_khz = 0;
         hbprobe_dap_restore_swd_gpio(1);
     }
     ESP_LOGI(TAG, "SWD I/O mode=%u requested=%" PRIu32 " Hz actual=%" PRIu32 " kHz read_actual=%" PRIu32 " kHz init_err=%s",
@@ -272,6 +275,29 @@ void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz)
 {
     hbprobe_swd_io_mode_set(enabled ? HBPROBE_SWD_IO_SPI_SPLIT : HBPROBE_SWD_IO_GPIO_ONLY,
                             clock_khz);
+}
+
+void hbprobe_swd_io_clock_update(uint32_t clock_hz)
+{
+    hbprobe_swd_io_mode_t mode = s_swd_io_mode;
+    if (mode == HBPROBE_SWD_IO_GPIO_ONLY || clock_hz == 0) {
+        return;
+    }
+
+    uint32_t clock_khz = clock_hz / 1000U;
+    if ((clock_hz % 1000U) >= 500U) {
+        clock_khz++;
+    }
+    if (clock_khz == 0) {
+        clock_khz = 1;
+    }
+
+    uint32_t target_hz = clock_khz * 1000U;
+    if (target_hz == s_swd_spi_clock_hz && s_swd_spi_enabled) {
+        return;
+    }
+
+    hbprobe_swd_io_mode_set(mode, clock_khz);
 }
 
 hbprobe_swd_io_mode_t hbprobe_swd_io_mode_get(void)
@@ -491,6 +517,7 @@ void hbprobe_dap_init(void)
 {
     hbprobe_dap_port_setup();
     DAP_Setup();
+    hbprobe_swd_io_mode_set(HBPROBE_DEFAULT_SWD_IO_MODE, HBPROBE_DEFAULT_SWD_SPI_CLOCK_KHZ);
 }
 
 size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,

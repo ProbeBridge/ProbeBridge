@@ -74,6 +74,7 @@ typedef struct __attribute__((packed)) {
 
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
+void hbprobe_swd_io_clock_update(uint32_t clock_hz);
 hbprobe_swd_io_mode_t hbprobe_swd_io_mode_get(void);
 void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status);
 void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay);
