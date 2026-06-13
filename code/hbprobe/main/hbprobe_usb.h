@@ -37,6 +37,8 @@
 #define HBPROBE_REQ_GET_DAP_QUEUE_STATUS 0x0D
 #define HBPROBE_REQ_GPIO_TOGGLE_BENCH 0x0E
 #define HBPROBE_REQ_GPIO_PIN_TEST 0x0F
+#define HBPROBE_REQ_GPIO_PIN_READ 0x10
+#define HBPROBE_REQ_BOOT_ROM_EP0 0x11
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -129,3 +131,11 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_loopback_info_t;
 
 #define HBPROBE_LA_LOOPBACK_MAGIC 0x4C414C42u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t gpio;
+    uint16_t level;
+} hbprobe_gpio_pin_read_info_t;
+
+#define HBPROBE_GPIO_PIN_READ_MAGIC 0x4750494Fu

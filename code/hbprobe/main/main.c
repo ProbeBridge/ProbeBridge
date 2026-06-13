@@ -133,6 +133,32 @@ static esp_err_t hbprobe_gpio_pin_test(uint32_t gpio_num, uint32_t mode)
     return ESP_ERR_INVALID_ARG;
 }
 
+static esp_err_t hbprobe_gpio_pin_read(uint32_t gpio_num, hbprobe_gpio_pin_read_info_t *info)
+{
+    if (gpio_num >= GPIO_NUM_MAX || info == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    gpio_num_t pin = (gpio_num_t)gpio_num;
+    gpio_reset_pin(pin);
+    const gpio_config_t input_cfg = {
+        .pin_bit_mask = BIT64(pin),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t ret = gpio_config(&input_cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    info->magic = HBPROBE_GPIO_PIN_READ_MAGIC;
+    info->gpio = (uint16_t)gpio_num;
+    info->level = (uint16_t)(gpio_get_level(pin) ? 1U : 0U);
+    return ESP_OK;
+}
+
 static void board_power_init(void)
 {
     const esp_ldo_channel_config_t ldo4_config = {
@@ -486,6 +512,15 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         esp_err_t ret = hbprobe_gpio_pin_test(request->wValue, request->wIndex);
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }
+
+    case HBPROBE_REQ_GPIO_PIN_READ: {
+        static hbprobe_gpio_pin_read_info_t info;
+        esp_err_t ret = hbprobe_gpio_pin_read(request->wValue, &info);
+        return ret == ESP_OK ? tud_control_xfer(rhport, request, &info, sizeof(info)) : false;
+    }
+
+    case HBPROBE_REQ_BOOT_ROM_EP0:
+        return hbprobe_boot_rom_request() ? tud_control_status(rhport, request) : false;
 
     case HBPROBE_REQ_SET_DAP_PROFILE:
         hbprobe_profile_set(request->wValue != 0, request->wIndex);

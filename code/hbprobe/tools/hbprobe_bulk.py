@@ -42,6 +42,8 @@ REQ_SET_SWD_IO_MODE = 0x0A
 REQ_SET_SWD_DELAY = 0x0B
 REQ_GET_SWD_DELAY = 0x0C
 REQ_GPIO_PIN_TEST = 0x0F
+REQ_GPIO_PIN_READ = 0x10
+REQ_BOOT_ROM_EP0 = 0x11
 REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
@@ -101,6 +103,8 @@ LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
 LA_LOOPBACK_INFO_FMT = "<IHHIIIII"
 LA_LOOPBACK_MAGIC = 0x4C414C42
+GPIO_PIN_READ_FMT = "<IHH"
+GPIO_PIN_READ_MAGIC = 0x4750494F
 LA_FRAME_HEADER_FMT = "<IHHIIIIIIIIQ"
 LA_FRAME_MAGIC = 0x314C4248
 TRACE_INFO_FMT = "<" + "I" * 8
@@ -280,6 +284,23 @@ def ctrl_gpio_pin_test(dev, gpio, mode):
     dev.ctrl_transfer(CTRL_OUT, REQ_GPIO_PIN_TEST, gpio & 0xFFFF, mode & 0xFFFF, None)
 
 
+def ctrl_gpio_pin_read(dev, gpio):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_GPIO_PIN_READ, gpio & 0xFFFF, 0,
+                                  struct.calcsize(GPIO_PIN_READ_FMT)))
+    values = struct.unpack(GPIO_PIN_READ_FMT, raw)
+    if values[0] != GPIO_PIN_READ_MAGIC:
+        raise RuntimeError("bad GPIO pin read magic")
+    return {
+        "magic": values[0],
+        "gpio": values[1],
+        "level": values[2],
+    }
+
+
+def ctrl_boot_rom_ep0(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_BOOT_ROM_EP0, 0, 0, None)
+
+
 def gpio_pin_test(args):
     modes = {
         "input": 0,
@@ -289,6 +310,34 @@ def gpio_pin_test(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_gpio_pin_test(dev, args.gpio, modes[args.gpio_mode])
     print(f"GPIO{args.gpio} set to {args.gpio_mode}")
+
+
+def gpio_pin_read(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    print(ctrl_gpio_pin_read(dev, args.gpio))
+
+
+def gpio_loopback_read(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    low = high = None
+    try:
+        ctrl_gpio_pin_test(dev, args.dst_gpio, 0)
+        ctrl_gpio_pin_test(dev, args.src_gpio, 1)
+        time.sleep(args.settle_seconds)
+        low = ctrl_gpio_pin_read(dev, args.dst_gpio)
+        ctrl_gpio_pin_test(dev, args.src_gpio, 2)
+        time.sleep(args.settle_seconds)
+        high = ctrl_gpio_pin_read(dev, args.dst_gpio)
+        print(f"GPIO{args.src_gpio}->GPIO{args.dst_gpio} low_read={low['level']} high_read={high['level']}")
+        print({"low": low, "high": high})
+        if low["level"] != 0 or high["level"] != 1:
+            raise RuntimeError(
+                f"GPIO loopback read failed: expected low/high 0/1, got {low['level']}/{high['level']}"
+            )
+    finally:
+        ctrl_gpio_pin_test(dev, args.src_gpio, 0)
+        ctrl_gpio_pin_test(dev, args.dst_gpio, 0)
+        print(f"GPIO{args.src_gpio} and GPIO{args.dst_gpio} restored to input")
 
 
 def gpio_square_wave(args):
@@ -1029,7 +1078,7 @@ def main():
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
-        "gpio-pin", "gpio-square"
+        "gpio-pin", "gpio-read", "gpio-loopback-read", "gpio-square"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -1062,9 +1111,15 @@ def main():
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
                         help="4-bit GPIO26..29 static output mask for la-loopback-set")
     parser.add_argument("--gpio", type=int, default=48,
-                        help="GPIO number for gpio-pin/gpio-square")
+                        help="GPIO number for gpio-pin/gpio-read/gpio-square")
     parser.add_argument("--gpio-mode", choices=("input", "low", "high"), default="input",
                         help="GPIO mode for gpio-pin")
+    parser.add_argument("--src-gpio", type=int, default=27,
+                        help="source GPIO output for gpio-loopback-read")
+    parser.add_argument("--dst-gpio", type=int, default=48,
+                        help="destination GPIO input for gpio-loopback-read")
+    parser.add_argument("--settle-seconds", type=float, default=0.01,
+                        help="settle time between GPIO output change and input read")
     parser.add_argument("--frequency-hz", type=float, default=100.0,
                         help="square-wave frequency for gpio-square")
     parser.add_argument("--selector", type=int, default=0,
@@ -1097,6 +1152,12 @@ def main():
         return
     if args.direction == "gpio-pin":
         gpio_pin_test(args)
+        return
+    if args.direction == "gpio-read":
+        gpio_pin_read(args)
+        return
+    if args.direction == "gpio-loopback-read":
+        gpio_loopback_read(args)
         return
     if args.direction == "gpio-square":
         gpio_square_wave(args)
@@ -1160,6 +1221,12 @@ def main():
         test_out_ep(INTERFACE_LA, EP_LA_OUT, "PC -> P4 LA control bulk OUT",
                     args.seconds, args.chunk_size, args.timeout_ms)
         return
+    if args.direction == "boot-rom":
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        ctrl_boot_rom_ep0(dev)
+        print("EP0 boot-rom command accepted; device should re-enumerate as ESP32-P4 ROM loader")
+        return
+
     dev = find_device()
     if args.direction == "swd-status":
         print(ctrl_swd_status(dev))

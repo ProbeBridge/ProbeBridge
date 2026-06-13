@@ -72,6 +72,22 @@ static void hbprobe_boot_rom_task(void *arg)
     }
 }
 
+bool hbprobe_boot_rom_request(void)
+{
+    if (s_boot_rom_pending) {
+        return false;
+    }
+
+    s_boot_rom_pending = true;
+    BaseType_t task_ok = xTaskCreate(hbprobe_boot_rom_task, "boot_rom",
+                                     2048, NULL, configMAX_PRIORITIES - 1U, NULL);
+    if (task_ok != pdPASS) {
+        s_boot_rom_pending = false;
+        return false;
+    }
+    return true;
+}
+
 uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
 {
     response[0] = request[0];
@@ -116,14 +132,9 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
             response[2] = s_boot_rom_pending ? 1U : 0U;
             return (2U << 16) | 3U;
         }
-        s_boot_rom_pending = true;
-        BaseType_t task_ok = xTaskCreate(hbprobe_boot_rom_task, "boot_rom",
-                                         2048, NULL, configMAX_PRIORITIES - 1U, NULL);
-        response[1] = (task_ok == pdPASS) ? DAP_OK : DAP_ERROR;
-        response[2] = (task_ok == pdPASS) ? 1U : 0U;
-        if (task_ok != pdPASS) {
-            s_boot_rom_pending = false;
-        }
+        bool task_ok = hbprobe_boot_rom_request();
+        response[1] = task_ok ? DAP_OK : DAP_ERROR;
+        response[2] = task_ok ? 1U : 0U;
         return (2U << 16) | 3U;
     }
 
