@@ -41,6 +41,7 @@ static const char *TAG = "hbprobe";
 #define TRACE_GPIO_SUBMIT GPIO_NUM_45
 #define TRACE_GPIO_DONE GPIO_NUM_46
 #define TRACE_GPIO_ERROR GPIO_NUM_47
+#define BOARD_DEFAULT_LOW_GPIO GPIO_NUM_51
 #define TARGET_UART UART_NUM_1
 #define TARGET_UART_RX_GPIO GPIO_NUM_3
 #define TARGET_UART_TX_GPIO GPIO_NUM_4
@@ -103,6 +104,22 @@ static void board_power_init(void)
 
     ESP_ERROR_CHECK(esp_ldo_acquire_channel(&ldo4_config, &s_ldo_vo4));
     ESP_LOGI(TAG, "ESP_LDO_VO4 configured to 3.3 V for board pad domain");
+}
+
+static void board_default_gpio_init(void)
+{
+    gpio_reset_pin(BOARD_DEFAULT_LOW_GPIO);
+    gpio_set_level(BOARD_DEFAULT_LOW_GPIO, 0);
+    const gpio_config_t default_low_config = {
+        .pin_bit_mask = BIT64(BOARD_DEFAULT_LOW_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&default_low_config));
+    gpio_set_drive_capability(BOARD_DEFAULT_LOW_GPIO, GPIO_DRIVE_CAP_1);
+    gpio_set_level(BOARD_DEFAULT_LOW_GPIO, 0);
 }
 
 static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
@@ -820,6 +837,7 @@ static void cdc_uart_task(void *arg)
 void app_main(void)
 {
     board_power_init();
+    board_default_gpio_init();
     hbprobe_profile_uart_init();
 
 #if HBPROBE_PIN_TOGGLE_TEST
