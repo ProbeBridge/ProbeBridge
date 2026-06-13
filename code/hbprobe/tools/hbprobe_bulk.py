@@ -104,7 +104,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 50)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 57)
 LA_STATUS_MAGIC = 0x4C415348
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
@@ -273,6 +273,11 @@ def ctrl_la_status(dev):
         "comp_policy_current", "comp_raw_frame_count",
         "comp_rle_frame_count", "comp_auto_raw_forced_count",
         "comp_auto_rle_attempt_count", "comp_rle_rejected_count",
+        "estimated_raw_bytes_per_sec", "auto_raw_safe_limit_bytes_per_sec",
+        "comp_auto_raw_bandwidth_forced_count",
+        "comp_auto_raw_pressure_forced_count",
+        "comp_auto_raw_cooldown_count",
+        "comp_rle_attempt_count", "comp_rle_early_abort_count",
         "raw_path_avg_us", "raw_path_max_us",
         "rle_path_avg_us", "rle_path_max_us",
         "compression_ratio_x1000",
@@ -768,7 +773,14 @@ def la_capture(args):
               f"raw_frames={stop_status.get('comp_raw_frame_count')}",
               f"rle_frames={stop_status.get('comp_rle_frame_count')}",
               f"auto_raw_forced={stop_status.get('comp_auto_raw_forced_count')}",
+              f"bandwidth_forced={stop_status.get('comp_auto_raw_bandwidth_forced_count')}",
+              f"pressure_forced={stop_status.get('comp_auto_raw_pressure_forced_count')}",
+              f"cooldown={stop_status.get('comp_auto_raw_cooldown_count')}",
               f"rle_attempts={stop_status.get('comp_auto_rle_attempt_count')}",
+              f"rle_attempt_total={stop_status.get('comp_rle_attempt_count')}",
+              f"rle_early_abort={stop_status.get('comp_rle_early_abort_count')}",
+              f"raw_est={stop_status.get('estimated_raw_bytes_per_sec')}",
+              f"raw_safe_limit={stop_status.get('auto_raw_safe_limit_bytes_per_sec')}",
               f"ratio_x1000={stop_status.get('compression_ratio_x1000')}")
         if drain_reads:
             print(f"drained after stop: {drain_bytes} bytes in {drain_reads} reads")

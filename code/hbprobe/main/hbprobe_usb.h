@@ -160,6 +160,13 @@ typedef struct __attribute__((packed)) {
     uint32_t comp_auto_raw_forced_count;
     uint32_t comp_auto_rle_attempt_count;
     uint32_t comp_rle_rejected_count;
+    uint32_t estimated_raw_bytes_per_sec;
+    uint32_t auto_raw_safe_limit_bytes_per_sec;
+    uint32_t comp_auto_raw_bandwidth_forced_count;
+    uint32_t comp_auto_raw_pressure_forced_count;
+    uint32_t comp_auto_raw_cooldown_count;
+    uint32_t comp_rle_attempt_count;
+    uint32_t comp_rle_early_abort_count;
     uint32_t raw_path_avg_us;
     uint32_t raw_path_max_us;
     uint32_t rle_path_avg_us;
