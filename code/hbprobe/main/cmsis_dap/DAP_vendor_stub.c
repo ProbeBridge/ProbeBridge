@@ -5,10 +5,12 @@
 
 #include "DAP.h"
 #include "hbprobe_dap.h"
+#include "esp_cpu.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "riscv/rv_utils.h"
 #include "soc/lp_system_reg.h"
 #include "soc/soc.h"
 
@@ -47,9 +49,16 @@ static void hbprobe_boot_rom_task(void *arg)
 
     SET_PERI_REG_MASK(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT);
     uint32_t sys_ctrl = REG_READ(LP_SYSTEM_REG_SYS_CTRL_REG);
-    ESP_LOGW(TAG, "entering ESP32-P4 ROM download mode, lp_sys_ctrl=0x%08" PRIx32, sys_ctrl);
+    ESP_LOGW(TAG, "entering ESP32-P4 ROM download mode by CPU reset, lp_sys_ctrl=0x%08" PRIx32, sys_ctrl);
     esp_rom_delay_us(1000);
-    SET_PERI_REG_MASK(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_SYS_SW_RST);
+
+    /* ESP32-P4 TRM Chapter 11 requires FORCE_DOWNLOAD_BOOT followed by CPU reset. */
+    rv_utils_intr_global_disable();
+    const int core_id = esp_cpu_get_core_id();
+    const int other_core_id = (core_id == 0) ? 1 : 0;
+    esp_cpu_reset(other_core_id);
+    esp_cpu_stall(other_core_id);
+    esp_cpu_reset(core_id);
 
     while (true) {
         esp_rom_delay_us(1000);
