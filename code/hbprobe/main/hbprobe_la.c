@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "driver/bitscrambler.h"
 #include "driver/parlio_rx.h"
 #include "esp_attr.h"
 #include "esp_cache.h"
@@ -16,11 +17,14 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "hal/gpio_types.h"
+#include "hal/bitscrambler_peri_select.h"
 #include "soc/soc_caps.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
 
 static const char *TAG = "hbprobe_la";
+
+BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 
 #define HBPROBE_LA_VERSION 1U
 #define HBPROBE_LA_CHANNEL_COUNT 16U
@@ -91,6 +95,7 @@ static hbprobe_la_raw_block_t s_raw_blocks[HBPROBE_LA_RAW_BLOCK_COUNT];
 static hbprobe_la_comp_block_t s_comp_blocks[HBPROBE_LA_COMP_BLOCK_COUNT];
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
+static bitscrambler_handle_t s_rx_bitscrambler;
 static uint8_t *s_parlio_payload;
 static volatile bool s_initialized;
 static volatile bool s_active;
@@ -106,6 +111,8 @@ static inline size_t hbprobe_la_cache_sync_len(size_t len)
 {
     return (len + HBPROBE_LA_CACHE_LINE_SIZE - 1U) & ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
 }
+
+static void hbprobe_la_stop_bitscrambler(void);
 
 static void hbprobe_la_put_u16(uint8_t *dst, uint16_t value)
 {
@@ -143,10 +150,13 @@ static bool hbprobe_la_varint_put(uint8_t *dst, size_t capacity, size_t *offset,
     return true;
 }
 
-static uint16_t hbprobe_la_sample_at(const uint8_t *raw, uint32_t sample)
+static uint8_t hbprobe_la_channel_bit_at(const uint8_t *raw, uint32_t sample, uint32_t channel)
 {
-    const uint32_t off = sample * 2U;
-    return (uint16_t)raw[off] | ((uint16_t)raw[off + 1U] << 8);
+    const uint32_t group = sample >> 2;
+    const uint32_t bit_in_group = sample & 3U;
+    const uint32_t pair = channel >> 1;
+    const uint32_t shift = ((channel & 1U) << 2) + bit_in_group;
+    return (uint8_t)((raw[group * 8U + pair] >> shift) & 1U);
 }
 
 static bool hbprobe_la_encode_rle_channel(const uint8_t *raw, uint32_t sample_count,
@@ -162,13 +172,13 @@ static bool hbprobe_la_encode_rle_channel(const uint8_t *raw, uint32_t sample_co
     }
 
     size_t offset = 0;
-    uint8_t level = (uint8_t)((hbprobe_la_sample_at(raw, 0) >> channel) & 1U);
+    uint8_t level = hbprobe_la_channel_bit_at(raw, 0, channel);
     uint8_t current = level;
     uint32_t run = 1;
     uint32_t runs = 0;
 
     for (uint32_t i = 1; i < sample_count; i++) {
-        uint8_t bit = (uint8_t)((hbprobe_la_sample_at(raw, i) >> channel) & 1U);
+        uint8_t bit = hbprobe_la_channel_bit_at(raw, i, channel);
         if (bit == current && run < UINT32_MAX) {
             run++;
             continue;
@@ -202,12 +212,12 @@ static bool hbprobe_la_encode_raw_channel(const uint8_t *raw, uint32_t sample_co
     }
     memset(dst, 0, raw_len);
     for (uint32_t i = 0; i < sample_count; i++) {
-        if (((hbprobe_la_sample_at(raw, i) >> channel) & 1U) != 0U) {
+        if (hbprobe_la_channel_bit_at(raw, i, channel) != 0U) {
             dst[i >> 3] |= (uint8_t)(1U << (i & 7U));
         }
     }
     *encoded_len = raw_len;
-    *initial_level = sample_count ? (uint8_t)(hbprobe_la_sample_at(raw, 0) >> channel) & 1U : 0U;
+    *initial_level = sample_count ? hbprobe_la_channel_bit_at(raw, 0, channel) : 0U;
     return true;
 }
 
@@ -244,12 +254,13 @@ static void hbprobe_la_write_channel_header(uint8_t *dst, uint8_t channel,
 static bool hbprobe_la_encode_block(const uint8_t *raw, size_t raw_len,
                                     hbprobe_la_comp_block_t *block)
 {
-    const uint32_t sample_count = (uint32_t)(raw_len / 2U);
+    const uint32_t group_count = (uint32_t)(raw_len / 8U);
+    const uint32_t sample_count = group_count * 4U;
     uint8_t *dst = block->data;
     size_t off = HBPROBE_LA_FRAME_HEADER_SIZE;
     uint32_t flags = 0;
 
-    if (raw_len < 2U || (raw_len & 1U) != 0U) {
+    if (raw_len < 8U || (raw_len & 7U) != 0U) {
         return false;
     }
 
@@ -341,7 +352,7 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
         s_counters.rx_overflow++;
     }
     memcpy(s_raw_blocks[idx].data, edata->data, copy_len);
-    s_raw_blocks[idx].len = copy_len & ~(size_t)1U;
+    s_raw_blocks[idx].len = copy_len & ~(size_t)7U;
     if (s_raw_blocks[idx].len > 0U) {
         if (xQueueSendFromISR(s_raw_ready_q, &idx, &hp_task_woken) != pdTRUE) {
             s_counters.rx_overflow++;
@@ -586,6 +597,46 @@ static void hbprobe_la_destroy_parlio(void)
     }
 }
 
+static esp_err_t hbprobe_la_start_bitscrambler(void)
+{
+    if (s_rx_bitscrambler != NULL) {
+        return ESP_OK;
+    }
+
+    bitscrambler_config_t bs_cfg = {
+        .dir = BITSCRAMBLER_DIR_RX,
+        .attach_to = SOC_BITSCRAMBLER_ATTACH_PARL_IO,
+    };
+    esp_err_t ret = bitscrambler_new(&bs_cfg, &s_rx_bitscrambler);
+    ESP_GOTO_ON_ERROR(ret, err, TAG, "create RX BitScrambler failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_enable(s_rx_bitscrambler),
+                      err, TAG, "enable RX BitScrambler failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_load_program(s_rx_bitscrambler,
+                                                s_la_rx_chmajor_4s_16ch_program),
+                      err, TAG, "load RX BitScrambler program failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_reset(s_rx_bitscrambler),
+                      err, TAG, "reset RX BitScrambler failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_start(s_rx_bitscrambler),
+                      err, TAG, "start RX BitScrambler failed");
+    return ESP_OK;
+
+err:
+    hbprobe_la_stop_bitscrambler();
+    return ret;
+}
+
+static void hbprobe_la_stop_bitscrambler(void)
+{
+    if (s_rx_bitscrambler == NULL) {
+        return;
+    }
+
+    (void)bitscrambler_reset(s_rx_bitscrambler);
+    (void)bitscrambler_disable(s_rx_bitscrambler);
+    bitscrambler_free(s_rx_bitscrambler);
+    s_rx_bitscrambler = NULL;
+}
+
 static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
 {
     if (sample_rate_hz == 0U) {
@@ -604,9 +655,25 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
     s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
 
     ESP_RETURN_ON_ERROR(hbprobe_la_create_parlio(sample_rate_hz), TAG, "create PARLIO failed");
-    ESP_RETURN_ON_ERROR(parlio_rx_unit_enable(s_rx_unit, true), TAG, "enable PARLIO RX failed");
-    ESP_RETURN_ON_ERROR(parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true),
-                        TAG, "start PARLIO soft delimiter failed");
+    esp_err_t bs_ret = hbprobe_la_start_bitscrambler();
+    if (bs_ret != ESP_OK) {
+        hbprobe_la_stop_bitscrambler();
+        hbprobe_la_destroy_parlio();
+        return bs_ret;
+    }
+    esp_err_t ret = parlio_rx_unit_enable(s_rx_unit, true);
+    if (ret != ESP_OK) {
+        hbprobe_la_stop_bitscrambler();
+        hbprobe_la_destroy_parlio();
+        return ret;
+    }
+    ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
+    if (ret != ESP_OK) {
+        (void)parlio_rx_unit_disable(s_rx_unit);
+        hbprobe_la_stop_bitscrambler();
+        hbprobe_la_destroy_parlio();
+        return ret;
+    }
 
     parlio_receive_config_t recv_cfg = {
         .delimiter = s_rx_delimiter,
@@ -615,12 +682,13 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
     };
 
     s_active = true;
-    esp_err_t ret = parlio_rx_unit_receive(s_rx_unit, s_parlio_payload,
-                                           HBPROBE_LA_RAW_BLOCK_SIZE, &recv_cfg);
+    ret = parlio_rx_unit_receive(s_rx_unit, s_parlio_payload,
+                                 HBPROBE_LA_RAW_BLOCK_SIZE, &recv_cfg);
     if (ret != ESP_OK) {
         s_active = false;
         (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
         (void)parlio_rx_unit_disable(s_rx_unit);
+        hbprobe_la_stop_bitscrambler();
         hbprobe_la_destroy_parlio();
         return ret;
     }
@@ -643,6 +711,7 @@ static esp_err_t hbprobe_la_stop(void)
     if (s_rx_unit != NULL) {
         (void)parlio_rx_unit_disable(s_rx_unit);
     }
+    hbprobe_la_stop_bitscrambler();
     hbprobe_la_destroy_parlio();
     ESP_LOGI(TAG, "LA stream stopped");
     return ESP_OK;
