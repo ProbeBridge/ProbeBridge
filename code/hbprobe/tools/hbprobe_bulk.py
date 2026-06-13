@@ -41,6 +41,7 @@ REQ_GET_SWD_SPI_STATUS = 0x09
 REQ_SET_SWD_IO_MODE = 0x0A
 REQ_SET_SWD_DELAY = 0x0B
 REQ_GET_SWD_DELAY = 0x0C
+REQ_GPIO_PIN_TEST = 0x0F
 REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
@@ -273,6 +274,42 @@ def ctrl_la_loopback_info(dev):
         "gpio0", "gpio1", "gpio2", "gpio3",
     )
     return dict(zip(keys, values))
+
+
+def ctrl_gpio_pin_test(dev, gpio, mode):
+    dev.ctrl_transfer(CTRL_OUT, REQ_GPIO_PIN_TEST, gpio & 0xFFFF, mode & 0xFFFF, None)
+
+
+def gpio_pin_test(args):
+    modes = {
+        "input": 0,
+        "low": 1,
+        "high": 2,
+    }
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_gpio_pin_test(dev, args.gpio, modes[args.gpio_mode])
+    print(f"GPIO{args.gpio} set to {args.gpio_mode}")
+
+
+def gpio_square_wave(args):
+    if args.frequency_hz <= 0:
+        raise RuntimeError("--frequency-hz must be positive")
+    if args.seconds <= 0:
+        raise RuntimeError("--seconds must be positive")
+
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    half_period = 0.5 / args.frequency_hz
+    cycles = max(1, int(args.seconds * args.frequency_hz))
+    print(f"GPIO{args.gpio} square wave: {args.frequency_hz:g} Hz, {cycles} cycles")
+    try:
+        for _ in range(cycles):
+            ctrl_gpio_pin_test(dev, args.gpio, 2)
+            time.sleep(half_period)
+            ctrl_gpio_pin_test(dev, args.gpio, 1)
+            time.sleep(half_period)
+    finally:
+        ctrl_gpio_pin_test(dev, args.gpio, 0)
+        print(f"GPIO{args.gpio} restored to input")
 
 
 def read_la_debug_capture(dev, captured_len, chunk_size):
@@ -991,7 +1028,8 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder",
-        "la-loopback-set", "la-loopback-off", "la-loopback-info"
+        "la-loopback-set", "la-loopback-off", "la-loopback-info",
+        "gpio-pin", "gpio-square"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -1022,7 +1060,13 @@ def main():
     parser.add_argument("--compare-mask", type=lambda value: int(value, 0), default=0xFFFF,
                         help="bit mask selecting channels to compare for --expected-static-mask")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
-                        help="4-bit GPIO45..48 static output mask for la-loopback-set")
+                        help="4-bit GPIO26..29 static output mask for la-loopback-set")
+    parser.add_argument("--gpio", type=int, default=48,
+                        help="GPIO number for gpio-pin/gpio-square")
+    parser.add_argument("--gpio-mode", choices=("input", "low", "high"), default="input",
+                        help="GPIO mode for gpio-pin")
+    parser.add_argument("--frequency-hz", type=float, default=100.0,
+                        help="square-wave frequency for gpio-square")
     parser.add_argument("--selector", type=int, default=0,
                         help="SWD delay selector: 0 clear, 1 line, 2 write, 3 read, 4 cycle, 5 all")
     parser.add_argument("--delay", type=int, default=0,
@@ -1050,6 +1094,12 @@ def main():
         return
     if args.direction == "la-capture":
         la_capture(args)
+        return
+    if args.direction == "gpio-pin":
+        gpio_pin_test(args)
+        return
+    if args.direction == "gpio-square":
+        gpio_square_wave(args)
         return
     if args.direction in ("la-loopback-set", "la-loopback-off", "la-loopback-info"):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)

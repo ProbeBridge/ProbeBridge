@@ -95,6 +95,44 @@ static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
     }
 }
 
+static esp_err_t hbprobe_gpio_pin_test(uint32_t gpio_num, uint32_t mode)
+{
+    if (gpio_num >= GPIO_NUM_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    gpio_num_t pin = (gpio_num_t)gpio_num;
+    if (mode == 0U) {
+        gpio_reset_pin(pin);
+        const gpio_config_t input_cfg = {
+            .pin_bit_mask = BIT64(pin),
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        return gpio_config(&input_cfg);
+    }
+
+    if (mode == 1U || mode == 2U) {
+        const gpio_config_t output_cfg = {
+            .pin_bit_mask = BIT64(pin),
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        esp_err_t ret = gpio_config(&output_cfg);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+        (void)gpio_set_drive_capability(pin, GPIO_DRIVE_CAP_1);
+        return gpio_set_level(pin, mode == 2U ? 1 : 0);
+    }
+
+    return ESP_ERR_INVALID_ARG;
+}
+
 static void board_power_init(void)
 {
     const esp_ldo_channel_config_t ldo4_config = {
@@ -443,6 +481,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
         hbprobe_gpio_toggle_bench(((uint32_t)request->wValue << 16) | request->wIndex);
         return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_GPIO_PIN_TEST: {
+        esp_err_t ret = hbprobe_gpio_pin_test(request->wValue, request->wIndex);
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
 
     case HBPROBE_REQ_SET_DAP_PROFILE:
         hbprobe_profile_set(request->wValue != 0, request->wIndex);
