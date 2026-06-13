@@ -265,6 +265,13 @@ GPIO26->GPIO51 low_read=0 high_read=0
 GPIO26 and GPIO51 restored to input
 ```
 
+Manual contact retry produced the same GPIO input readback result:
+
+```text
+GPIO26->GPIO51 low_read=0 high_read=0
+GPIO26 and GPIO51 restored to input
+```
+
 The user noted that GPIO51 was being contacted by hand with a DuPont wire. Since GPIO51 fails both normal GPIO input readback and LA/PARLIO capture while GPIO52..54 pass, the current evidence points to an ineffective GPIO26->GPIO51 physical contact, wrong GPIO51 test point, or GPIO51 being externally held low. It does not yet prove a PARLIO CH12 mapping defect.
 
 ## Next Step
