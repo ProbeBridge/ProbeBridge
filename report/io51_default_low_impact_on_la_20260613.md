@@ -86,3 +86,27 @@ For HBProbe LA pin planning, avoid assigning GPIO51 to an LA channel if it remai
 - keep GPIO51 as an optional/debug-only LA channel with a clear hardware note
 
 For the current board, verify GPIO51 at the pad with GPIO26 held high. If GPIO51 pad is still low while GPIO26 is high and the jumper is confirmed, inspect the RGB LED circuit or board route before continuing LA CH12 validation.
+
+## Final Update
+
+The RGB LED was removed and the GPIO51 test connection was corrected. After that, GPIO51 passed both normal GPIO input readback and LA capture:
+
+```text
+GPIO26->GPIO51 low_read=0 high_read=1
+GPIO26 and GPIO51 restored to input
+
+CH12 single-wire:
+expected static mask 0x1000 under compare mask 0xf000: OK over 1024 samples
+
+CH12..CH15 0x5 pattern:
+expected static mask 0x5000 under compare mask 0xf000: OK over 1024 samples
+
+CH12..CH15 0xa pattern:
+expected static mask 0xa000 under compare mask 0xf000: OK over 1024 samples
+```
+
+Final conclusion:
+
+- The old firmware default-low setting would have been incompatible with using GPIO51 as LA CH12, but it is disabled in the current firmware.
+- The remaining failure was hardware-side: RGB LED conflict and/or incorrect GPIO51 contact.
+- With the LED removed and the connection corrected, GPIO51 works as LA CH12.

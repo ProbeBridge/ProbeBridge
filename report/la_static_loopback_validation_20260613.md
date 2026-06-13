@@ -274,6 +274,29 @@ GPIO26 and GPIO51 restored to input
 
 The user noted that GPIO51 was being contacted by hand with a DuPont wire. Since GPIO51 fails both normal GPIO input readback and LA/PARLIO capture while GPIO52..54 pass, the current evidence points to an ineffective GPIO26->GPIO51 physical contact, wrong GPIO51 test point, or GPIO51 being externally held low. It does not yet prove a PARLIO CH12 mapping defect.
 
+Final retry after the RGB LED was removed and the GPIO51 test connection was corrected:
+
+```text
+GPIO26->GPIO51 low_read=0 high_read=1
+GPIO26 and GPIO51 restored to input
+
+CH12 single-wire:
+expected static mask 0x1000 under compare mask 0xf000: OK over 1024 samples
+preview: 0x1000 repeated
+
+CH12..CH15 0x5 pattern:
+expected static mask 0x5000 under compare mask 0xf000: OK over 1024 samples
+preview: 0x5000 repeated
+
+CH12..CH15 0xa pattern:
+expected static mask 0xa000 under compare mask 0xf000: OK over 1024 samples
+preview: 0xa000 repeated
+
+loopback disabled after test
+```
+
+Updated conclusion: CH12/GPIO51 is functional after removing the RGB LED conflict and correcting the GPIO51 connection. All 16 LA channels now pass the static loopback pinmap validation.
+
 ## Next Step
 
-The static 0x5 and 0xa loopback tests through LA channels 0..3, 4..7, and 8..11 passed after the CH9 re-test. CH13..CH15 passed. CH12/GPIO51 still needs a secured physical connection or alternate probe point, then GPIO26->GPIO51 input readback and LA CH12 should be retried.
+The static 0x5 and 0xa loopback tests through LA channels 0..3, 4..7, 8..11, and 12..15 now pass. The next validation should replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
