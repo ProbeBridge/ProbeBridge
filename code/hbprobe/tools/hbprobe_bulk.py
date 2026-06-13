@@ -104,7 +104,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 39)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 50)
 LA_STATUS_MAGIC = 0x4C415348
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
@@ -270,6 +270,12 @@ def ctrl_la_status(dev):
         "raw_bytes_per_sec", "isr_memcpy_bytes_per_sec",
         "raw_ring_high_watermark", "comp_ring_high_watermark",
         "encode_max_us", "encode_avg_us",
+        "comp_policy_current", "comp_raw_frame_count",
+        "comp_rle_frame_count", "comp_auto_raw_forced_count",
+        "comp_auto_rle_attempt_count", "comp_rle_rejected_count",
+        "raw_path_avg_us", "raw_path_max_us",
+        "rle_path_avg_us", "rle_path_max_us",
+        "compression_ratio_x1000",
         "rle_useful_count", "rle_raw_fallback_count",
         "usb_aggregate_min_frames", "usb_aggregate_avg_frames",
         "usb_aggregate_min_bytes", "usb_aggregate_avg_bytes",
@@ -755,7 +761,15 @@ def la_capture(args):
     finally:
         ctrl_la_stop(dev)
         drain_reads, drain_bytes = drain_la_in(dev, args.chunk_size)
-        print("la-stop:", ctrl_la_status(dev))
+        stop_status = ctrl_la_status(dev)
+        print("la-stop:", stop_status)
+        print("compression:",
+              f"policy={stop_status.get('comp_policy_current')}",
+              f"raw_frames={stop_status.get('comp_raw_frame_count')}",
+              f"rle_frames={stop_status.get('comp_rle_frame_count')}",
+              f"auto_raw_forced={stop_status.get('comp_auto_raw_forced_count')}",
+              f"rle_attempts={stop_status.get('comp_auto_rle_attempt_count')}",
+              f"ratio_x1000={stop_status.get('compression_ratio_x1000')}")
         if drain_reads:
             print(f"drained after stop: {drain_bytes} bytes in {drain_reads} reads")
         usb.util.release_interface(dev, INTERFACE_LA)

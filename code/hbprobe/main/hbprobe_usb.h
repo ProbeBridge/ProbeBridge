@@ -154,6 +154,17 @@ typedef struct __attribute__((packed)) {
     uint32_t comp_ring_high_watermark;
     uint32_t encode_max_us;
     uint32_t encode_avg_us;
+    uint32_t comp_policy_current;
+    uint32_t comp_raw_frame_count;
+    uint32_t comp_rle_frame_count;
+    uint32_t comp_auto_raw_forced_count;
+    uint32_t comp_auto_rle_attempt_count;
+    uint32_t comp_rle_rejected_count;
+    uint32_t raw_path_avg_us;
+    uint32_t raw_path_max_us;
+    uint32_t rle_path_avg_us;
+    uint32_t rle_path_max_us;
+    uint32_t compression_ratio_x1000;
     uint32_t rle_useful_count;
     uint32_t rle_raw_fallback_count;
     uint32_t usb_aggregate_min_frames;
