@@ -63,6 +63,10 @@ REQ_LA_PACK_BENCH = 0x3D
 REQ_LA_BENCH_RX_COUNT_START = 0x3E
 REQ_LA_BENCH_RX_MEMCPY_START = 0x3F
 REQ_LA_BENCH_RX_STOP = 0x40
+REQ_LA_RAW_MEM_SET_BUFFER = 0x41
+REQ_LA_RAW_MEM_COUNT_START = 0x42
+REQ_LA_RAW_MEM_COPY_START = 0x43
+REQ_LA_RAW_MEM_STOP = 0x44
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -116,7 +120,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 5)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2)
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -305,6 +309,11 @@ def ctrl_la_status(dev):
         "partial_bytes_total", "isr_memcpy_bytes_total",
         "bench_mode", "partial_bytes_per_sec", "benchmark_raw_overflow",
         "callback_avg_us", "callback_max_us",
+        "raw_mem_bench_mode", "raw_mem_target_sample_rate_hz",
+        "raw_mem_bytes_expected", "raw_mem_bytes_captured",
+        "raw_mem_bytes_per_sec", "raw_mem_buffer_bytes",
+        "raw_mem_buffer_overflow", "raw_mem_copy_bytes_total",
+        "raw_mem_copy_bytes_per_sec", "raw_mem_checksum",
     )
     return dict(zip(keys, values))
 
@@ -321,6 +330,26 @@ def ctrl_la_bench_rx_start(dev, mode, sample_rate_hz):
 
 def ctrl_la_bench_rx_stop(dev):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_BENCH_RX_STOP, 0, 0, None)
+
+
+def ctrl_la_raw_mem_set_buffer(dev, buffer_bytes):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_BUFFER,
+                      (buffer_bytes >> 16) & 0xFFFF,
+                      buffer_bytes & 0xFFFF, None)
+
+
+def ctrl_la_raw_mem_start(dev, mode, sample_rate_hz):
+    request = {
+        "count": REQ_LA_RAW_MEM_COUNT_START,
+        "copy-psram": REQ_LA_RAW_MEM_COPY_START,
+    }[mode]
+    dev.ctrl_transfer(CTRL_OUT, request,
+                      (sample_rate_hz >> 16) & 0xFFFF,
+                      sample_rate_hz & 0xFFFF, None)
+
+
+def ctrl_la_raw_mem_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_STOP, 0, 0, None)
 
 
 def ctrl_la_pack_bench(dev, pattern, iterations):
@@ -912,6 +941,41 @@ def la_bench_rx(args):
     )
 
 
+def la_bench_raw_mem(args):
+    if args.mode == "direct-psram-dma":
+        raise SystemExit("direct-psram-dma is not implemented; this patch keeps no-gap indirect_mount mode")
+    if args.mode not in ("count", "copy-psram"):
+        raise SystemExit("la-bench-raw-mem requires --mode count or --mode copy-psram")
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    if args.mode == "copy-psram":
+        ctrl_la_raw_mem_set_buffer(dev, args.buffer_bytes)
+    ctrl_la_raw_mem_start(dev, args.mode, args.sample_rate_hz)
+    if not args.quiet:
+        print("la-bench-raw-mem-start:", ctrl_la_status(dev))
+    time.sleep(args.seconds)
+    ctrl_la_raw_mem_stop(dev)
+    status = ctrl_la_status(dev)
+    print("la-bench-raw-mem-stop:", status)
+    print(
+        f"mode={args.mode} sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
+        f"expected={status.get('raw_mem_bytes_expected')} "
+        f"captured={status.get('raw_mem_bytes_captured')} "
+        f"raw_mem_Bps={status.get('raw_mem_bytes_per_sec')} "
+        f"partial_Bps={status.get('partial_bytes_per_sec')} "
+        f"copy_bytes={status.get('raw_mem_copy_bytes_total')} "
+        f"copy_Bps={status.get('raw_mem_copy_bytes_per_sec')} "
+        f"buffer={status.get('raw_mem_buffer_bytes')} "
+        f"buffer_overflow={status.get('raw_mem_buffer_overflow')} "
+        f"rx_overflow={status.get('rx_overflow')} "
+        f"callbacks={status.get('partial_callback_count')} "
+        f"block_min/avg/max={status.get('partial_min_bytes')}/"
+        f"{status.get('partial_avg_bytes')}/{status.get('partial_max_bytes')} "
+        f"callback_avg/max_us={status.get('callback_avg_us')}/"
+        f"{status.get('callback_max_us')} "
+        f"checksum=0x{status.get('raw_mem_checksum', 0):08x}"
+    )
+
+
 def ctrl_set_swd_delay(dev, selector, delay):
     dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_DELAY, selector, delay, None)
 
@@ -1431,7 +1495,7 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-capture-pattern", "la-pack-bench",
-        "la-bench-rx",
+        "la-bench-rx", "la-bench-raw-mem",
         "la-debug-reorder",
         "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
@@ -1453,6 +1517,8 @@ def main():
                         help="LA PARLIO sample rate in Hz")
     parser.add_argument("--sample-rate", dest="sample_rate_hz", type=int,
                         help="alias for --sample-rate-hz")
+    parser.add_argument("--buffer-bytes", type=int, default=4 * 1024 * 1024,
+                        help="PSRAM capture buffer size for la-bench-raw-mem copy-psram")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
                         help="control transfer chunk size for LA debug capture readback")
     parser.add_argument("--raw-output",
@@ -1537,6 +1603,9 @@ def main():
         return
     if args.direction == "la-bench-rx":
         la_bench_rx(args)
+        return
+    if args.direction == "la-bench-raw-mem":
+        la_bench_raw_mem(args)
         return
     if args.direction == "usb-debug-status":
         dev = find_device(claim=False, configure=False)

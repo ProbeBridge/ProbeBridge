@@ -57,6 +57,10 @@
 #define HBPROBE_REQ_LA_BENCH_RX_COUNT_START  0x3E
 #define HBPROBE_REQ_LA_BENCH_RX_MEMCPY_START 0x3F
 #define HBPROBE_REQ_LA_BENCH_RX_STOP         0x40
+#define HBPROBE_REQ_LA_RAW_MEM_SET_BUFFER    0x41
+#define HBPROBE_REQ_LA_RAW_MEM_COUNT_START   0x42
+#define HBPROBE_REQ_LA_RAW_MEM_COPY_START    0x43
+#define HBPROBE_REQ_LA_RAW_MEM_STOP          0x44
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -198,6 +202,16 @@ typedef struct __attribute__((packed)) {
     uint32_t benchmark_raw_overflow;
     uint32_t callback_avg_us;
     uint32_t callback_max_us;
+    uint32_t raw_mem_bench_mode;
+    uint32_t raw_mem_target_sample_rate_hz;
+    uint64_t raw_mem_bytes_expected;
+    uint64_t raw_mem_bytes_captured;
+    uint32_t raw_mem_bytes_per_sec;
+    uint32_t raw_mem_buffer_bytes;
+    uint32_t raw_mem_buffer_overflow;
+    uint64_t raw_mem_copy_bytes_total;
+    uint32_t raw_mem_copy_bytes_per_sec;
+    uint32_t raw_mem_checksum;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u

@@ -68,6 +68,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_RAW_PACK_SELFTEST_RAW_LEN 256U
 #define HBPROBE_LA_PACK_BENCH_DEFAULT_ITERATIONS 200U
 #define HBPROBE_LA_PACK_BENCH_MAX_ITERATIONS 5000U
+#define HBPROBE_LA_RAW_MEM_DEFAULT_BUFFER_BYTES (4U * 1024U * 1024U)
 
 #ifndef HBPROBE_LA_USE_REFERENCE_RAW_PACK
 #define HBPROBE_LA_USE_REFERENCE_RAW_PACK 0
@@ -97,6 +98,8 @@ typedef enum {
     HBPROBE_LA_BENCH_OFF = 0,
     HBPROBE_LA_BENCH_RX_COUNT_ONLY = 1,
     HBPROBE_LA_BENCH_RX_MEMCPY_ONLY = 2,
+    HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY = 3,
+    HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM = 4,
 } hbprobe_la_bench_mode_t;
 
 typedef struct {
@@ -191,6 +194,14 @@ typedef struct {
     uint32_t benchmark_raw_overflow;
     uint64_t callback_total_cycles;
     uint32_t callback_max_cycles;
+    uint32_t raw_mem_bench_mode;
+    uint32_t raw_mem_target_sample_rate_hz;
+    uint64_t raw_mem_bytes_captured;
+    uint32_t raw_mem_buffer_bytes;
+    uint32_t raw_mem_buffer_overflow;
+    uint64_t raw_mem_copy_bytes_total;
+    uint32_t raw_mem_checksum;
+    uint32_t raw_mem_elapsed_us;
 } hbprobe_la_counters_t;
 
 static const gpio_num_t s_la_data_gpios[HBPROBE_LA_CHANNEL_COUNT] = {
@@ -270,6 +281,10 @@ static bool s_raw_pack_validated;
 static volatile hbprobe_la_bench_mode_t s_bench_mode;
 static uint32_t s_bench_raw_write_idx;
 static uint32_t s_bench_raw_blocks_seen;
+static uint8_t *s_raw_mem_buffer;
+static uint32_t s_raw_mem_buffer_bytes;
+static uint32_t s_raw_mem_write_offset;
+static uint32_t s_raw_mem_requested_buffer_bytes;
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
 {
@@ -444,6 +459,16 @@ static void hbprobe_la_note_rle_path_time(uint32_t encode_us)
         s_counters.rle_path_max_us = encode_us;
     }
     portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static uint32_t hbprobe_la_checksum32(const uint8_t *data, uint32_t len)
+{
+    uint32_t hash = 2166136261UL;
+    for (uint32_t i = 0; i < len; i++) {
+        hash ^= data[i];
+        hash *= 16777619UL;
+    }
+    return hash;
 }
 
 static uint32_t hbprobe_la_active_channel_count(void)
@@ -1442,6 +1467,29 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
                     }
                 }
             }
+        } else if (bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) {
+            size_t copy_len = 0;
+            uint32_t write_offset = s_raw_mem_write_offset;
+            if (s_raw_mem_buffer == NULL || s_raw_mem_buffer_bytes == 0U ||
+                write_offset >= s_raw_mem_buffer_bytes) {
+                s_counters.raw_mem_buffer_overflow++;
+                s_counters.rx_overflow++;
+            } else {
+                uint32_t remaining = s_raw_mem_buffer_bytes - write_offset;
+                copy_len = edata->recv_bytes;
+                if (copy_len > remaining) {
+                    copy_len = remaining;
+                    s_counters.raw_mem_buffer_overflow++;
+                    s_counters.rx_overflow++;
+                }
+                if (copy_len > 0U) {
+                    memcpy(s_raw_mem_buffer + write_offset, edata->data, copy_len);
+                    s_raw_mem_write_offset = write_offset + (uint32_t)copy_len;
+                    copied_bytes = (uint32_t)copy_len;
+                    s_counters.raw_mem_bytes_captured += copy_len;
+                    s_counters.raw_mem_copy_bytes_total += copy_len;
+                }
+            }
         }
 
         const uint32_t callback_cycles = esp_cpu_get_cycle_count() - callback_start;
@@ -1829,6 +1877,44 @@ static esp_err_t hbprobe_la_reset_queues(void)
     return ESP_OK;
 }
 
+static esp_err_t hbprobe_la_raw_mem_set_buffer(uint32_t buffer_bytes)
+{
+    if (s_active || s_debug_capture_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (buffer_bytes == 0U) {
+        heap_caps_free(s_raw_mem_buffer);
+        s_raw_mem_buffer = NULL;
+        s_raw_mem_buffer_bytes = 0;
+        s_raw_mem_write_offset = 0;
+        s_raw_mem_requested_buffer_bytes = 0;
+        return ESP_OK;
+    }
+    buffer_bytes = (buffer_bytes + HBPROBE_LA_CACHE_LINE_SIZE - 1U) &
+                   ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+    if (s_raw_mem_buffer != NULL && s_raw_mem_buffer_bytes == buffer_bytes) {
+        s_raw_mem_requested_buffer_bytes = buffer_bytes;
+        return ESP_OK;
+    }
+
+    heap_caps_free(s_raw_mem_buffer);
+    s_raw_mem_buffer = NULL;
+    s_raw_mem_buffer_bytes = 0;
+    s_raw_mem_write_offset = 0;
+
+    s_raw_mem_buffer = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                               buffer_bytes,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_RETURN_ON_FALSE(s_raw_mem_buffer != NULL, ESP_ERR_NO_MEM, TAG,
+                        "no raw memory benchmark PSRAM buffer");
+    s_raw_mem_buffer_bytes = buffer_bytes;
+    s_raw_mem_requested_buffer_bytes = buffer_bytes;
+    ESP_LOGI(TAG, "raw memory benchmark buffer: addr=%p bytes=%" PRIu32
+             " caps=SPIRAM|8BIT align=%u",
+             s_raw_mem_buffer, s_raw_mem_buffer_bytes, HBPROBE_LA_CACHE_LINE_SIZE);
+    return ESP_OK;
+}
+
 static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz)
 {
     esp_err_t ret = ESP_OK;
@@ -2016,16 +2102,33 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
     }
     if (mode != HBPROBE_LA_BENCH_RX_COUNT_ONLY &&
-        mode != HBPROBE_LA_BENCH_RX_MEMCPY_ONLY) {
+        mode != HBPROBE_LA_BENCH_RX_MEMCPY_ONLY &&
+        mode != HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY &&
+        mode != HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) {
         return ESP_ERR_INVALID_ARG;
     }
     if (s_active || s_debug_capture_active) {
         return ESP_ERR_INVALID_STATE;
     }
+    const bool raw_mem_mode = mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY ||
+                              mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM;
+    if (mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) {
+        uint32_t buffer_bytes = s_raw_mem_requested_buffer_bytes;
+        if (buffer_bytes == 0U) {
+            buffer_bytes = HBPROBE_LA_RAW_MEM_DEFAULT_BUFFER_BYTES;
+        }
+        ESP_RETURN_ON_ERROR(hbprobe_la_raw_mem_set_buffer(buffer_bytes), TAG,
+                            "alloc raw memory benchmark buffer failed");
+    }
 
     ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)), TAG,
                         "wait USB idle failed");
-    ESP_RETURN_ON_ERROR(hbprobe_la_alloc_buffers(), TAG, "alloc LA buffers failed");
+    if (raw_mem_mode) {
+        ESP_RETURN_ON_ERROR(hbprobe_la_alloc_debug_buffers(), TAG,
+                            "alloc LA raw memory benchmark buffers failed");
+    } else {
+        ESP_RETURN_ON_ERROR(hbprobe_la_alloc_buffers(), TAG, "alloc LA buffers failed");
+    }
     ESP_RETURN_ON_ERROR(hbprobe_la_reset_queues(), TAG, "reset LA queues failed");
     memset(&s_counters, 0, sizeof(s_counters));
     hbprobe_la_init_counter_mins();
@@ -2034,8 +2137,15 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
     s_bench_raw_write_idx = 0;
     s_bench_raw_blocks_seen = 0;
+    s_raw_mem_write_offset = 0;
     s_bench_mode = mode;
     s_counters.bench_mode = mode;
+    if (raw_mem_mode) {
+        s_counters.raw_mem_bench_mode = mode;
+        s_counters.raw_mem_target_sample_rate_hz = sample_rate_hz;
+        s_counters.raw_mem_buffer_bytes =
+            mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM ? s_raw_mem_buffer_bytes : 0U;
+    }
     s_capture_start_us = esp_timer_get_time();
 
     ESP_RETURN_ON_ERROR(hbprobe_la_create_parlio(sample_rate_hz), TAG,
@@ -2093,6 +2203,7 @@ static esp_err_t hbprobe_la_stop(void)
         return ESP_OK;
     }
 
+    hbprobe_la_bench_mode_t stopping_bench_mode = s_bench_mode;
     s_active = false;
     s_bench_mode = HBPROBE_LA_BENCH_OFF;
     if (s_rx_unit != NULL && s_rx_delimiter != NULL) {
@@ -2103,6 +2214,27 @@ static esp_err_t hbprobe_la_stop(void)
     }
     hbprobe_la_stop_bitscrambler();
     hbprobe_la_destroy_parlio();
+    if ((stopping_bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY ||
+         stopping_bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) &&
+        s_capture_start_us != 0) {
+        int64_t elapsed = esp_timer_get_time() - s_capture_start_us;
+        if (elapsed > 0) {
+            s_counters.raw_mem_elapsed_us =
+                elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+        }
+        if (stopping_bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM &&
+            s_raw_mem_buffer != NULL && s_counters.raw_mem_bytes_captured > 0U) {
+            uint32_t checksum_len = s_counters.raw_mem_bytes_captured > UINT32_MAX ?
+                UINT32_MAX : (uint32_t)s_counters.raw_mem_bytes_captured;
+            s_counters.raw_mem_checksum = hbprobe_la_checksum32(s_raw_mem_buffer, checksum_len);
+        }
+        if (stopping_bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) {
+            heap_caps_free(s_raw_mem_buffer);
+            s_raw_mem_buffer = NULL;
+            s_raw_mem_buffer_bytes = 0;
+            s_raw_mem_write_offset = 0;
+        }
+    }
     ESP_LOGI(TAG, "LA stream stopped");
     return ESP_OK;
 }
@@ -2671,6 +2803,26 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
             (uint32_t)(((uint64_t)s_counters.callback_max_cycles * 1000000ULL) /
                        cpu_freq_hz);
     }
+    status->raw_mem_bench_mode = s_counters.raw_mem_bench_mode;
+    status->raw_mem_target_sample_rate_hz = s_counters.raw_mem_target_sample_rate_hz;
+    uint32_t raw_mem_elapsed_us = s_counters.raw_mem_elapsed_us != 0U ?
+        s_counters.raw_mem_elapsed_us : elapsed_us;
+    status->raw_mem_bytes_expected = raw_mem_elapsed_us && s_counters.raw_mem_target_sample_rate_hz ?
+        ((uint64_t)s_counters.raw_mem_target_sample_rate_hz * 2ULL * raw_mem_elapsed_us) /
+        1000000ULL : 0ULL;
+    if (s_counters.raw_mem_bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY) {
+        status->raw_mem_bytes_captured = s_counters.partial_total_bytes;
+    } else {
+        status->raw_mem_bytes_captured = s_counters.raw_mem_bytes_captured;
+    }
+    status->raw_mem_bytes_per_sec = raw_mem_elapsed_us ?
+        (uint32_t)((status->raw_mem_bytes_captured * 1000000ULL) / raw_mem_elapsed_us) : 0U;
+    status->raw_mem_buffer_bytes = s_counters.raw_mem_buffer_bytes;
+    status->raw_mem_buffer_overflow = s_counters.raw_mem_buffer_overflow;
+    status->raw_mem_copy_bytes_total = s_counters.raw_mem_copy_bytes_total;
+    status->raw_mem_copy_bytes_per_sec = raw_mem_elapsed_us ?
+        (uint32_t)((s_counters.raw_mem_copy_bytes_total * 1000000ULL) / raw_mem_elapsed_us) : 0U;
+    status->raw_mem_checksum = s_counters.raw_mem_checksum;
 }
 
 esp_err_t hbprobe_la_init(void)
@@ -2832,6 +2984,33 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     }
 
     case HBPROBE_REQ_LA_BENCH_RX_STOP:
+        (void)hbprobe_la_stop();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_LA_RAW_MEM_SET_BUFFER: {
+        uint32_t buffer_bytes = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_raw_mem_set_buffer(buffer_bytes);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_RAW_MEM_COUNT_START: {
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_bench_rx_start(sample_rate_hz,
+                                                  HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_RAW_MEM_COPY_START: {
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_bench_rx_start(sample_rate_hz,
+                                                  HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_RAW_MEM_STOP:
         (void)hbprobe_la_stop();
         return tud_control_status(rhport, request);
 
