@@ -41,6 +41,10 @@ REQ_GET_SWD_SPI_STATUS = 0x09
 REQ_SET_SWD_IO_MODE = 0x0A
 REQ_SET_SWD_DELAY = 0x0B
 REQ_GET_SWD_DELAY = 0x0C
+REQ_LA_START = 0x30
+REQ_LA_STOP = 0x31
+REQ_LA_STATUS = 0x32
+REQ_LA_RESET = 0x33
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -84,6 +88,10 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
+LA_STATUS_FMT = "<IHHIIIIIQQQIIIIIIII"
+LA_STATUS_MAGIC = 0x4C415348
+LA_FRAME_HEADER_FMT = "<IHHIIIIIIIIQ"
+LA_FRAME_MAGIC = 0x314C4248
 TRACE_INFO_FMT = "<" + "I" * 8
 TRACE_RECORD_FMT = "<HHI"
 TRACE_RECORD_SIZE = struct.calcsize(TRACE_RECORD_FMT)
@@ -178,6 +186,82 @@ def ctrl_swd_status(dev):
         "dedicated_init_err",
     )
     return dict(zip(keys, values))
+
+
+def ctrl_la_start(dev, sample_rate_hz):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_START,
+                      (sample_rate_hz >> 16) & 0xFFFF,
+                      sample_rate_hz & 0xFFFF, None)
+
+
+def ctrl_la_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_STOP, 0, 0, None)
+
+
+def ctrl_la_reset(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RESET, 0, 0, None)
+
+
+def ctrl_la_status(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_STATUS, 0, 0, struct.calcsize(LA_STATUS_FMT)))
+    values = struct.unpack(LA_STATUS_FMT, raw)
+    if values[0] != LA_STATUS_MAGIC:
+        raise RuntimeError("bad LA status magic")
+    keys = (
+        "magic", "version", "state", "sample_rate_hz", "channel_mask",
+        "raw_block_size", "comp_block_size", "comp_block_count",
+        "raw_bytes", "compressed_bytes", "usb_bytes", "frames",
+        "rx_overflow", "comp_overflow", "usb_overflow", "active",
+        "usb_open", "usb_inflight", "last_error",
+    )
+    return dict(zip(keys, values))
+
+
+def parse_la_frame(data):
+    header_size = struct.calcsize(LA_FRAME_HEADER_FMT)
+    if len(data) < header_size:
+        raise RuntimeError(f"short LA frame: {len(data)} bytes")
+    values = struct.unpack_from(LA_FRAME_HEADER_FMT, data, 0)
+    if values[0] != LA_FRAME_MAGIC:
+        raise RuntimeError(f"bad LA frame magic: 0x{values[0]:08x}")
+    keys = (
+        "magic", "version", "header_len", "sequence", "sample_rate_hz",
+        "channel_mask", "sample_count", "payload_len", "flags",
+        "raw_len", "rx_overflow", "raw_total",
+    )
+    return dict(zip(keys, values))
+
+
+def la_capture(args):
+    dev = find_device(INTERFACE_LA)
+    ctrl_la_reset(dev)
+    ctrl_la_start(dev, args.sample_rate_hz)
+    print("la-start:", ctrl_la_status(dev))
+    deadline = time.perf_counter() + args.seconds
+    frames = 0
+    total_raw = 0
+    total_wire = 0
+    try:
+        while time.perf_counter() < deadline:
+            data = bytes(dev.read(EP_LA_IN0, args.chunk_size, timeout=args.timeout_ms))
+            frame = parse_la_frame(data)
+            frames += 1
+            total_raw += frame["raw_len"]
+            total_wire += len(data)
+            ratio = frame["raw_len"] / len(data) if data else 0.0
+            print(
+                f"frame={frame['sequence']} samples={frame['sample_count']} "
+                f"raw={frame['raw_len']} wire={len(data)} ratio={ratio:.2f} "
+                f"flags=0x{frame['flags']:08x} rx_overflow={frame['rx_overflow']}"
+            )
+    finally:
+        ctrl_la_stop(dev)
+        print("la-stop:", ctrl_la_status(dev))
+        usb.util.release_interface(dev, INTERFACE_LA)
+    elapsed = args.seconds
+    print(rate_line("P4 -> PC LA compressed", total_wire, elapsed))
+    if total_wire:
+        print(f"aggregate compression ratio: {total_raw / total_wire:.2f}x over {frames} frames")
 
 
 def ctrl_set_swd_delay(dev, selector, delay):
@@ -696,7 +780,8 @@ def main():
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
-        "swd-trace-idcode", "swd-bench-transfer"
+        "swd-trace-idcode", "swd-bench-transfer",
+        "la-start", "la-stop", "la-status", "la-reset", "la-capture"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -707,6 +792,8 @@ def main():
                         help="SWD I/O mode for swd-mode")
     parser.add_argument("--clock-khz", type=int, default=10000,
                         help="SWD SPI assist clock in kHz where applicable")
+    parser.add_argument("--sample-rate-hz", type=int, default=10_000_000,
+                        help="LA PARLIO sample rate in Hz")
     parser.add_argument("--selector", type=int, default=0,
                         help="SWD delay selector: 0 clear, 1 line, 2 write, 3 read, 4 cycle, 5 all")
     parser.add_argument("--delay", type=int, default=0,
@@ -728,6 +815,21 @@ def main():
     parser.add_argument("--skip-mode", action="store_true",
                         help="do not force HBProbe SWD I/O mode to dedicated")
     args = parser.parse_args()
+
+    if args.direction == "la-capture":
+        la_capture(args)
+        return
+    if args.direction in ("la-start", "la-stop", "la-status", "la-reset"):
+        dev = find_device(INTERFACE_LA)
+        if args.direction == "la-start":
+            ctrl_la_start(dev, args.sample_rate_hz)
+        elif args.direction == "la-stop":
+            ctrl_la_stop(dev)
+        elif args.direction == "la-reset":
+            ctrl_la_reset(dev)
+        print(ctrl_la_status(dev))
+        usb.util.release_interface(dev, INTERFACE_LA)
+        return
 
     if args.direction in ("in", "dapin") and args.async_depth > 0:
         test_in_async(args.seconds, args.chunk_size, args.timeout_ms, args.async_depth)

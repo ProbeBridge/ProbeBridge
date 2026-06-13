@@ -17,6 +17,7 @@
 #include "hal/gpio_ll.h"
 #include "DAP_queue.h"
 #include "hbprobe_dap.h"
+#include "hbprobe_la.h"
 #include "hbprobe_profile.h"
 #include "hbprobe_usb.h"
 #include "soc/gpio_struct.h"
@@ -425,6 +426,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_xfer(rhport, request, &status, sizeof(status));
     }
 
+    case HBPROBE_REQ_LA_START:
+    case HBPROBE_REQ_LA_STOP:
+    case HBPROBE_REQ_LA_STATUS:
+    case HBPROBE_REQ_LA_RESET:
+        return hbprobe_la_control_xfer_cb(rhport, stage, request);
+
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
         hbprobe_gpio_toggle_bench(((uint32_t)request->wValue << 16) | request->wIndex);
         return tud_control_status(rhport, request);
@@ -497,6 +504,7 @@ static void la_reset(uint8_t rhport)
     s_vendor_open_mask = 0;
     DAP_queue_init(&s_dap_cmd_queue);
     s_dap_response_idle = true;
+    hbprobe_la_set_usb_open(false);
 }
 
 static bool vendor_itf_supported(uint8_t itf)
@@ -559,6 +567,9 @@ static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, 
     }
 
     s_vendor_open_mask |= vendor_itf_bit(desc_intf->bInterfaceNumber);
+    if (desc_intf->bInterfaceNumber == LA_ITF) {
+        hbprobe_la_set_usb_open(true);
+    }
     sink_submit_all_out();
     return (uint16_t)(p_desc - (uint8_t const *)desc_intf);
 }
@@ -581,7 +592,10 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
         ep_addr == HBPROBE_LA_EP_IN0 ||
         ep_addr == HBPROBE_LA_EP_IN1) {
         trace_pulse(TRACE_GPIO_DONE);
-        if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
+        if ((ep_addr == HBPROBE_LA_EP_IN0 || ep_addr == HBPROBE_LA_EP_IN1) &&
+            s_mode != HBPROBE_MODE_SOURCE && hbprobe_la_usb_in_complete(ep_addr, xferred_bytes)) {
+            return true;
+        } else if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
             DAP_queue_release_sent_buf(&s_dap_cmd_queue);
             if (!dap_send_next_response()) {
                 sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
@@ -595,6 +609,11 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                ep_addr == HBPROBE_BRIDGE_EP_OUT ||
                ep_addr == HBPROBE_BRIDGE_EP_OUT1 ||
                ep_addr == HBPROBE_LA_EP_OUT) {
+        if (ep_addr == HBPROBE_LA_EP_OUT && s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
+            (void)hbprobe_la_usb_out_complete(ep_addr, xferred_bytes);
+            sink_submit_out_ep(ep_addr);
+            return true;
+        }
         if (ep_addr == HBPROBE_BULK_EP_OUT &&
             s_mode != HBPROBE_MODE_SINK && s_mode != HBPROBE_MODE_ECHO) {
             uint8_t *response_buf = NULL;
@@ -865,6 +884,7 @@ void app_main(void)
     target_uart_init();
     hbprobe_swo_uart_init();
     hbprobe_dap_init();
+    ESP_ERROR_CHECK(hbprobe_la_init());
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
     tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 10, 1);

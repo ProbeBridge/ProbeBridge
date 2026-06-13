@@ -1,0 +1,765 @@
+#include "hbprobe_la.h"
+
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "driver/parlio_rx.h"
+#include "esp_attr.h"
+#include "esp_cache.h"
+#include "esp_check.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "hal/gpio_types.h"
+#include "soc/soc_caps.h"
+#include "tusb.h"
+#include "device/usbd_pvt.h"
+
+static const char *TAG = "hbprobe_la";
+
+#define HBPROBE_LA_VERSION 1U
+#define HBPROBE_LA_CHANNEL_COUNT 16U
+#define HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ (10U * 1000U * 1000U)
+#define HBPROBE_LA_DEFAULT_CHANNEL_MASK 0x0000FFFFU
+#define HBPROBE_LA_RAW_BLOCK_SIZE 4096U
+#define HBPROBE_LA_RAW_BLOCK_COUNT 8U
+#define HBPROBE_LA_COMP_BLOCK_SIZE 65536U
+#define HBPROBE_LA_COMP_BLOCK_COUNT 8U
+#define HBPROBE_LA_CACHE_LINE_SIZE 64U
+#define HBPROBE_LA_FRAME_MAGIC 0x314C4248U
+#define HBPROBE_LA_FRAME_HEADER_SIZE 48U
+#define HBPROBE_LA_CHANNEL_HEADER_SIZE 12U
+
+typedef enum {
+    HBPROBE_LA_BLOCK_FREE = 0,
+    HBPROBE_LA_BLOCK_FILLING,
+    HBPROBE_LA_BLOCK_READY_UNSYNCED,
+    HBPROBE_LA_BLOCK_SYNCING,
+    HBPROBE_LA_BLOCK_READY_SYNCED,
+    HBPROBE_LA_BLOCK_USB_IN_FLIGHT,
+} hbprobe_la_block_state_t;
+
+typedef enum {
+    HBPROBE_LA_ENCODING_RAW = 0,
+    HBPROBE_LA_ENCODING_RLE = 1,
+} hbprobe_la_encoding_t;
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+} hbprobe_la_raw_block_t;
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    uint32_t sequence;
+    volatile hbprobe_la_block_state_t state;
+} hbprobe_la_comp_block_t;
+
+typedef struct {
+    uint64_t raw_bytes;
+    uint64_t compressed_bytes;
+    uint64_t usb_bytes;
+    uint32_t frames;
+    uint32_t rx_overflow;
+    uint32_t comp_overflow;
+    uint32_t usb_overflow;
+    uint32_t last_error;
+} hbprobe_la_counters_t;
+
+static const gpio_num_t s_la_data_gpios[HBPROBE_LA_CHANNEL_COUNT] = {
+    GPIO_NUM_24, GPIO_NUM_25, GPIO_NUM_26, GPIO_NUM_27,
+    GPIO_NUM_28, GPIO_NUM_29, GPIO_NUM_30, GPIO_NUM_31,
+    GPIO_NUM_35, GPIO_NUM_36, GPIO_NUM_39, GPIO_NUM_40,
+    GPIO_NUM_41, GPIO_NUM_42, GPIO_NUM_43, GPIO_NUM_44,
+};
+
+static QueueHandle_t s_raw_free_q;
+static QueueHandle_t s_raw_ready_q;
+static QueueHandle_t s_comp_free_q;
+static QueueHandle_t s_comp_unsynced_q;
+static QueueHandle_t s_comp_synced_q;
+static TaskHandle_t s_encode_task;
+static TaskHandle_t s_sync_task;
+static TaskHandle_t s_usb_task;
+static hbprobe_la_raw_block_t s_raw_blocks[HBPROBE_LA_RAW_BLOCK_COUNT];
+static hbprobe_la_comp_block_t s_comp_blocks[HBPROBE_LA_COMP_BLOCK_COUNT];
+static parlio_rx_unit_handle_t s_rx_unit;
+static parlio_rx_delimiter_handle_t s_rx_delimiter;
+static uint8_t *s_parlio_payload;
+static volatile bool s_initialized;
+static volatile bool s_active;
+static volatile bool s_usb_open;
+static volatile bool s_usb_inflight;
+static volatile int s_usb_inflight_idx = -1;
+static uint32_t s_sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
+static uint32_t s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
+static uint32_t s_sequence;
+static hbprobe_la_counters_t s_counters;
+
+static inline size_t hbprobe_la_cache_sync_len(size_t len)
+{
+    return (len + HBPROBE_LA_CACHE_LINE_SIZE - 1U) & ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+}
+
+static void hbprobe_la_put_u16(uint8_t *dst, uint16_t value)
+{
+    dst[0] = (uint8_t)value;
+    dst[1] = (uint8_t)(value >> 8);
+}
+
+static void hbprobe_la_put_u32(uint8_t *dst, uint32_t value)
+{
+    dst[0] = (uint8_t)value;
+    dst[1] = (uint8_t)(value >> 8);
+    dst[2] = (uint8_t)(value >> 16);
+    dst[3] = (uint8_t)(value >> 24);
+}
+
+static void hbprobe_la_put_u64(uint8_t *dst, uint64_t value)
+{
+    hbprobe_la_put_u32(dst, (uint32_t)value);
+    hbprobe_la_put_u32(dst + 4, (uint32_t)(value >> 32));
+}
+
+static bool hbprobe_la_varint_put(uint8_t *dst, size_t capacity, size_t *offset, uint32_t value)
+{
+    do {
+        if (*offset >= capacity) {
+            return false;
+        }
+        uint8_t byte = (uint8_t)(value & 0x7FU);
+        value >>= 7;
+        if (value != 0U) {
+            byte |= 0x80U;
+        }
+        dst[(*offset)++] = byte;
+    } while (value != 0U);
+    return true;
+}
+
+static uint16_t hbprobe_la_sample_at(const uint8_t *raw, uint32_t sample)
+{
+    const uint32_t off = sample * 2U;
+    return (uint16_t)raw[off] | ((uint16_t)raw[off + 1U] << 8);
+}
+
+static bool hbprobe_la_encode_rle_channel(const uint8_t *raw, uint32_t sample_count,
+                                          uint32_t channel, uint8_t *dst, size_t capacity,
+                                          size_t *encoded_len, uint8_t *initial_level,
+                                          uint32_t *run_count)
+{
+    if (sample_count == 0U) {
+        *encoded_len = 0;
+        *initial_level = 0;
+        *run_count = 0;
+        return true;
+    }
+
+    size_t offset = 0;
+    uint8_t level = (uint8_t)((hbprobe_la_sample_at(raw, 0) >> channel) & 1U);
+    uint8_t current = level;
+    uint32_t run = 1;
+    uint32_t runs = 0;
+
+    for (uint32_t i = 1; i < sample_count; i++) {
+        uint8_t bit = (uint8_t)((hbprobe_la_sample_at(raw, i) >> channel) & 1U);
+        if (bit == current && run < UINT32_MAX) {
+            run++;
+            continue;
+        }
+        if (!hbprobe_la_varint_put(dst, capacity, &offset, run)) {
+            return false;
+        }
+        runs++;
+        current = bit;
+        run = 1;
+    }
+
+    if (!hbprobe_la_varint_put(dst, capacity, &offset, run)) {
+        return false;
+    }
+    runs++;
+
+    *encoded_len = offset;
+    *initial_level = level;
+    *run_count = runs;
+    return true;
+}
+
+static bool hbprobe_la_encode_raw_channel(const uint8_t *raw, uint32_t sample_count,
+                                          uint32_t channel, uint8_t *dst, size_t capacity,
+                                          size_t *encoded_len, uint8_t *initial_level)
+{
+    const size_t raw_len = (sample_count + 7U) / 8U;
+    if (raw_len > capacity) {
+        return false;
+    }
+    memset(dst, 0, raw_len);
+    for (uint32_t i = 0; i < sample_count; i++) {
+        if (((hbprobe_la_sample_at(raw, i) >> channel) & 1U) != 0U) {
+            dst[i >> 3] |= (uint8_t)(1U << (i & 7U));
+        }
+    }
+    *encoded_len = raw_len;
+    *initial_level = sample_count ? (uint8_t)(hbprobe_la_sample_at(raw, 0) >> channel) & 1U : 0U;
+    return true;
+}
+
+static void hbprobe_la_write_frame_header(uint8_t *dst, uint32_t sequence,
+                                          uint32_t sample_count, uint32_t payload_len,
+                                          uint32_t raw_len, uint32_t flags)
+{
+    hbprobe_la_put_u32(dst + 0, HBPROBE_LA_FRAME_MAGIC);
+    hbprobe_la_put_u16(dst + 4, HBPROBE_LA_VERSION);
+    hbprobe_la_put_u16(dst + 6, HBPROBE_LA_FRAME_HEADER_SIZE);
+    hbprobe_la_put_u32(dst + 8, sequence);
+    hbprobe_la_put_u32(dst + 12, s_sample_rate_hz);
+    hbprobe_la_put_u32(dst + 16, s_channel_mask);
+    hbprobe_la_put_u32(dst + 20, sample_count);
+    hbprobe_la_put_u32(dst + 24, payload_len);
+    hbprobe_la_put_u32(dst + 28, flags);
+    hbprobe_la_put_u32(dst + 32, raw_len);
+    hbprobe_la_put_u32(dst + 36, s_counters.rx_overflow);
+    hbprobe_la_put_u64(dst + 40, s_counters.raw_bytes);
+}
+
+static void hbprobe_la_write_channel_header(uint8_t *dst, uint8_t channel,
+                                            uint8_t encoding, uint8_t initial_level,
+                                            uint32_t encoded_len, uint32_t run_count)
+{
+    dst[0] = channel;
+    dst[1] = encoding;
+    dst[2] = initial_level;
+    dst[3] = 0;
+    hbprobe_la_put_u32(dst + 4, encoded_len);
+    hbprobe_la_put_u32(dst + 8, run_count);
+}
+
+static bool hbprobe_la_encode_block(const uint8_t *raw, size_t raw_len,
+                                    hbprobe_la_comp_block_t *block)
+{
+    const uint32_t sample_count = (uint32_t)(raw_len / 2U);
+    uint8_t *dst = block->data;
+    size_t off = HBPROBE_LA_FRAME_HEADER_SIZE;
+    uint32_t flags = 0;
+
+    if (raw_len < 2U || (raw_len & 1U) != 0U) {
+        return false;
+    }
+
+    for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+        if ((s_channel_mask & (1UL << ch)) == 0U) {
+            continue;
+        }
+        if (off + HBPROBE_LA_CHANNEL_HEADER_SIZE >= HBPROBE_LA_COMP_BLOCK_SIZE) {
+            return false;
+        }
+
+        const size_t channel_header_off = off;
+        off += HBPROBE_LA_CHANNEL_HEADER_SIZE;
+
+        size_t rle_len = 0;
+        uint8_t initial_level = 0;
+        uint32_t run_count = 0;
+        bool use_rle = hbprobe_la_encode_rle_channel(raw, sample_count, ch, dst + off,
+                                                     HBPROBE_LA_COMP_BLOCK_SIZE - off,
+                                                     &rle_len, &initial_level, &run_count);
+        const size_t raw_channel_len = (sample_count + 7U) / 8U;
+        if (use_rle && rle_len < raw_channel_len) {
+            hbprobe_la_write_channel_header(dst + channel_header_off, (uint8_t)ch,
+                                            HBPROBE_LA_ENCODING_RLE, initial_level,
+                                            (uint32_t)rle_len, run_count);
+            off += rle_len;
+        } else {
+            size_t encoded_len = 0;
+            if (!hbprobe_la_encode_raw_channel(raw, sample_count, ch, dst + off,
+                                               HBPROBE_LA_COMP_BLOCK_SIZE - off,
+                                               &encoded_len, &initial_level)) {
+                return false;
+            }
+            hbprobe_la_write_channel_header(dst + channel_header_off, (uint8_t)ch,
+                                            HBPROBE_LA_ENCODING_RAW, initial_level,
+                                            (uint32_t)encoded_len, 0);
+            off += encoded_len;
+            flags |= 1U;
+        }
+    }
+
+    hbprobe_la_write_frame_header(dst, block->sequence, sample_count,
+                                  (uint32_t)(off - HBPROBE_LA_FRAME_HEADER_SIZE),
+                                  (uint32_t)raw_len, flags);
+    block->len = off;
+    return true;
+}
+
+static void hbprobe_la_free_comp_block(uint32_t idx)
+{
+    if (idx >= HBPROBE_LA_COMP_BLOCK_COUNT) {
+        return;
+    }
+    s_comp_blocks[idx].len = 0;
+    s_comp_blocks[idx].state = HBPROBE_LA_BLOCK_FREE;
+    (void)xQueueSend(s_comp_free_q, &idx, 0);
+}
+
+static void hbprobe_la_free_raw_block(uint32_t idx)
+{
+    if (idx >= HBPROBE_LA_RAW_BLOCK_COUNT) {
+        return;
+    }
+    s_raw_blocks[idx].len = 0;
+    (void)xQueueSend(s_raw_free_q, &idx, 0);
+}
+
+static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_unit,
+                                                   const parlio_rx_event_data_t *edata,
+                                                   void *user_data)
+{
+    (void)rx_unit;
+    (void)user_data;
+    BaseType_t hp_task_woken = pdFALSE;
+
+    if (!s_active || edata == NULL || edata->data == NULL || edata->recv_bytes == 0U) {
+        return false;
+    }
+
+    uint32_t idx = 0;
+    if (xQueueReceiveFromISR(s_raw_free_q, &idx, &hp_task_woken) != pdTRUE) {
+        s_counters.rx_overflow++;
+        return hp_task_woken == pdTRUE;
+    }
+
+    size_t copy_len = edata->recv_bytes;
+    if (copy_len > HBPROBE_LA_RAW_BLOCK_SIZE) {
+        copy_len = HBPROBE_LA_RAW_BLOCK_SIZE;
+        s_counters.rx_overflow++;
+    }
+    memcpy(s_raw_blocks[idx].data, edata->data, copy_len);
+    s_raw_blocks[idx].len = copy_len & ~(size_t)1U;
+    if (s_raw_blocks[idx].len > 0U) {
+        if (xQueueSendFromISR(s_raw_ready_q, &idx, &hp_task_woken) != pdTRUE) {
+            s_counters.rx_overflow++;
+            s_raw_blocks[idx].len = 0;
+            (void)xQueueSendFromISR(s_raw_free_q, &idx, &hp_task_woken);
+        }
+    } else {
+        (void)xQueueSendFromISR(s_raw_free_q, &idx, &hp_task_woken);
+    }
+
+    return hp_task_woken == pdTRUE;
+}
+
+static void hbprobe_la_encode_task(void *arg)
+{
+    (void)arg;
+    uint32_t raw_idx = 0;
+
+    while (true) {
+        if (xQueueReceive(s_raw_ready_q, &raw_idx, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        uint32_t comp_idx = 0;
+        if (xQueueReceive(s_comp_free_q, &comp_idx, 0) != pdTRUE) {
+            s_counters.comp_overflow++;
+            hbprobe_la_free_raw_block(raw_idx);
+            continue;
+        }
+
+        hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
+        comp->state = HBPROBE_LA_BLOCK_FILLING;
+        comp->sequence = s_sequence++;
+
+        s_counters.raw_bytes += s_raw_blocks[raw_idx].len;
+        bool ok = hbprobe_la_encode_block(s_raw_blocks[raw_idx].data,
+                                          s_raw_blocks[raw_idx].len,
+                                          comp);
+        hbprobe_la_free_raw_block(raw_idx);
+
+        if (!ok || comp->len == 0U) {
+            s_counters.comp_overflow++;
+            hbprobe_la_free_comp_block(comp_idx);
+            continue;
+        }
+
+        comp->state = HBPROBE_LA_BLOCK_READY_UNSYNCED;
+        s_counters.frames++;
+        s_counters.compressed_bytes += comp->len;
+        if (xQueueSend(s_comp_unsynced_q, &comp_idx, 0) != pdTRUE) {
+            s_counters.comp_overflow++;
+            hbprobe_la_free_comp_block(comp_idx);
+        }
+    }
+}
+
+static void hbprobe_la_sync_task(void *arg)
+{
+    (void)arg;
+    uint32_t comp_idx = 0;
+
+    while (true) {
+        if (xQueueReceive(s_comp_unsynced_q, &comp_idx, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
+        comp->state = HBPROBE_LA_BLOCK_SYNCING;
+        esp_err_t ret = esp_cache_msync(comp->data, hbprobe_la_cache_sync_len(comp->len),
+                                        ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+        if (ret != ESP_OK) {
+            s_counters.last_error = (uint32_t)ret;
+            hbprobe_la_free_comp_block(comp_idx);
+            continue;
+        }
+
+        comp->state = HBPROBE_LA_BLOCK_READY_SYNCED;
+        if (xQueueSend(s_comp_synced_q, &comp_idx, 0) != pdTRUE) {
+            s_counters.usb_overflow++;
+            hbprobe_la_free_comp_block(comp_idx);
+        }
+    }
+}
+
+static void hbprobe_la_usb_task(void *arg)
+{
+    (void)arg;
+    uint32_t comp_idx = 0;
+
+    while (true) {
+        if (xQueueReceive(s_comp_synced_q, &comp_idx, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
+        if (!s_active || !s_usb_open) {
+            hbprobe_la_free_comp_block(comp_idx);
+            continue;
+        }
+
+        while (s_active && s_usb_open) {
+            if (usbd_edpt_claim(0, HBPROBE_LA_EP_IN0)) {
+                comp->state = HBPROBE_LA_BLOCK_USB_IN_FLIGHT;
+                s_usb_inflight = true;
+                s_usb_inflight_idx = (int)comp_idx;
+                if (usbd_edpt_xfer(0, HBPROBE_LA_EP_IN0, comp->data, comp->len)) {
+                    break;
+                }
+                usbd_edpt_release(0, HBPROBE_LA_EP_IN0);
+                s_usb_inflight = false;
+                s_usb_inflight_idx = -1;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+
+        if (!s_usb_inflight || s_usb_inflight_idx != (int)comp_idx) {
+            s_counters.usb_overflow++;
+            hbprobe_la_free_comp_block(comp_idx);
+            continue;
+        }
+
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+}
+
+static esp_err_t hbprobe_la_alloc_buffers(void)
+{
+    for (uint32_t i = 0; i < HBPROBE_LA_RAW_BLOCK_COUNT; i++) {
+        if (s_raw_blocks[i].data == NULL) {
+            s_raw_blocks[i].data = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                            HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            ESP_RETURN_ON_FALSE(s_raw_blocks[i].data, ESP_ERR_NO_MEM, TAG, "no raw block memory");
+        }
+    }
+
+    for (uint32_t i = 0; i < HBPROBE_LA_COMP_BLOCK_COUNT; i++) {
+        if (s_comp_blocks[i].data == NULL) {
+            s_comp_blocks[i].data = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                             HBPROBE_LA_COMP_BLOCK_SIZE,
+                                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            ESP_RETURN_ON_FALSE(s_comp_blocks[i].data, ESP_ERR_NO_MEM, TAG, "no compressed block memory");
+        }
+    }
+
+    if (s_parlio_payload == NULL) {
+        s_parlio_payload = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                    HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+        ESP_RETURN_ON_FALSE(s_parlio_payload, ESP_ERR_NO_MEM, TAG, "no PARLIO payload memory");
+    }
+
+    return ESP_OK;
+}
+
+static void hbprobe_la_reset_queues(void)
+{
+    xQueueReset(s_raw_free_q);
+    xQueueReset(s_raw_ready_q);
+    xQueueReset(s_comp_free_q);
+    xQueueReset(s_comp_unsynced_q);
+    xQueueReset(s_comp_synced_q);
+
+    for (uint32_t i = 0; i < HBPROBE_LA_RAW_BLOCK_COUNT; i++) {
+        s_raw_blocks[i].len = 0;
+        (void)xQueueSend(s_raw_free_q, &i, 0);
+    }
+
+    for (uint32_t i = 0; i < HBPROBE_LA_COMP_BLOCK_COUNT; i++) {
+        s_comp_blocks[i].len = 0;
+        s_comp_blocks[i].state = HBPROBE_LA_BLOCK_FREE;
+        (void)xQueueSend(s_comp_free_q, &i, 0);
+    }
+}
+
+static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz)
+{
+    esp_err_t ret = ESP_OK;
+    parlio_rx_unit_config_t rx_cfg = {
+        .trans_queue_depth = 4,
+        .max_recv_size = HBPROBE_LA_RAW_BLOCK_SIZE,
+        .dma_burst_size = 64,
+        .data_width = HBPROBE_LA_CHANNEL_COUNT,
+        .clk_src = PARLIO_CLK_SRC_DEFAULT,
+        .ext_clk_freq_hz = 0,
+        .exp_clk_freq_hz = sample_rate_hz,
+        .clk_in_gpio_num = GPIO_NUM_NC,
+        .clk_out_gpio_num = GPIO_NUM_NC,
+        .valid_gpio_num = GPIO_NUM_NC,
+        .flags = {
+            .free_clk = 1,
+            .clk_gate_en = false,
+        },
+    };
+    for (uint32_t i = 0; i < PARLIO_RX_UNIT_MAX_DATA_WIDTH; i++) {
+        rx_cfg.data_gpio_nums[i] = GPIO_NUM_NC;
+    }
+    for (uint32_t i = 0; i < HBPROBE_LA_CHANNEL_COUNT; i++) {
+        rx_cfg.data_gpio_nums[i] = s_la_data_gpios[i];
+    }
+
+    ESP_GOTO_ON_ERROR(parlio_new_rx_unit(&rx_cfg, &s_rx_unit), err, TAG, "new PARLIO RX unit failed");
+
+    parlio_rx_soft_delimiter_config_t delimiter_cfg = {
+        .sample_edge = PARLIO_SAMPLE_EDGE_POS,
+        .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
+        .eof_data_len = HBPROBE_LA_RAW_BLOCK_SIZE,
+        .timeout_ticks = 0,
+    };
+    ESP_GOTO_ON_ERROR(parlio_new_rx_soft_delimiter(&delimiter_cfg, &s_rx_delimiter),
+                      err, TAG, "new PARLIO soft delimiter failed");
+
+    parlio_rx_event_callbacks_t callbacks = {
+        .on_partial_receive = hbprobe_la_parlio_partial_cb,
+    };
+    ESP_GOTO_ON_ERROR(parlio_rx_unit_register_event_callbacks(s_rx_unit, &callbacks, NULL),
+                      err, TAG, "register PARLIO callback failed");
+    return ESP_OK;
+
+err:
+    if (s_rx_delimiter != NULL) {
+        (void)parlio_del_rx_delimiter(s_rx_delimiter);
+        s_rx_delimiter = NULL;
+    }
+    if (s_rx_unit != NULL) {
+        (void)parlio_del_rx_unit(s_rx_unit);
+        s_rx_unit = NULL;
+    }
+    return ret;
+}
+
+static void hbprobe_la_destroy_parlio(void)
+{
+    if (s_rx_delimiter != NULL) {
+        (void)parlio_del_rx_delimiter(s_rx_delimiter);
+        s_rx_delimiter = NULL;
+    }
+    if (s_rx_unit != NULL) {
+        (void)parlio_del_rx_unit(s_rx_unit);
+        s_rx_unit = NULL;
+    }
+}
+
+static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
+{
+    if (sample_rate_hz == 0U) {
+        sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
+    }
+
+    if (s_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ESP_RETURN_ON_ERROR(hbprobe_la_alloc_buffers(), TAG, "alloc LA buffers failed");
+    hbprobe_la_reset_queues();
+    memset(&s_counters, 0, sizeof(s_counters));
+    s_sequence = 0;
+    s_sample_rate_hz = sample_rate_hz;
+    s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
+
+    ESP_RETURN_ON_ERROR(hbprobe_la_create_parlio(sample_rate_hz), TAG, "create PARLIO failed");
+    ESP_RETURN_ON_ERROR(parlio_rx_unit_enable(s_rx_unit, true), TAG, "enable PARLIO RX failed");
+    ESP_RETURN_ON_ERROR(parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true),
+                        TAG, "start PARLIO soft delimiter failed");
+
+    parlio_receive_config_t recv_cfg = {
+        .delimiter = s_rx_delimiter,
+        .flags.partial_rx_en = true,
+        .flags.indirect_mount = true,
+    };
+
+    s_active = true;
+    esp_err_t ret = parlio_rx_unit_receive(s_rx_unit, s_parlio_payload,
+                                           HBPROBE_LA_RAW_BLOCK_SIZE, &recv_cfg);
+    if (ret != ESP_OK) {
+        s_active = false;
+        (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
+        (void)parlio_rx_unit_disable(s_rx_unit);
+        hbprobe_la_destroy_parlio();
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "LA stream started: %" PRIu32 " Hz, mask=0x%08" PRIx32,
+             s_sample_rate_hz, s_channel_mask);
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_stop(void)
+{
+    if (!s_active && s_rx_unit == NULL) {
+        return ESP_OK;
+    }
+
+    s_active = false;
+    if (s_rx_unit != NULL && s_rx_delimiter != NULL) {
+        (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
+    }
+    if (s_rx_unit != NULL) {
+        (void)parlio_rx_unit_disable(s_rx_unit);
+    }
+    hbprobe_la_destroy_parlio();
+    ESP_LOGI(TAG, "LA stream stopped");
+    return ESP_OK;
+}
+
+static void hbprobe_la_get_status(hbprobe_la_status_t *status)
+{
+    memset(status, 0, sizeof(*status));
+    status->magic = HBPROBE_LA_STATUS_MAGIC;
+    status->version = HBPROBE_LA_VERSION;
+    status->state = s_active ? 1U : 0U;
+    status->sample_rate_hz = s_sample_rate_hz;
+    status->channel_mask = s_channel_mask;
+    status->raw_block_size = HBPROBE_LA_RAW_BLOCK_SIZE;
+    status->comp_block_size = HBPROBE_LA_COMP_BLOCK_SIZE;
+    status->comp_block_count = HBPROBE_LA_COMP_BLOCK_COUNT;
+    status->raw_bytes = s_counters.raw_bytes;
+    status->compressed_bytes = s_counters.compressed_bytes;
+    status->usb_bytes = s_counters.usb_bytes;
+    status->frames = s_counters.frames;
+    status->rx_overflow = s_counters.rx_overflow;
+    status->comp_overflow = s_counters.comp_overflow;
+    status->usb_overflow = s_counters.usb_overflow;
+    status->active = s_active ? 1U : 0U;
+    status->usb_open = s_usb_open ? 1U : 0U;
+    status->usb_inflight = s_usb_inflight ? 1U : 0U;
+    status->last_error = s_counters.last_error;
+}
+
+esp_err_t hbprobe_la_init(void)
+{
+    if (s_initialized) {
+        return ESP_OK;
+    }
+
+    s_raw_free_q = xQueueCreate(HBPROBE_LA_RAW_BLOCK_COUNT, sizeof(uint32_t));
+    s_raw_ready_q = xQueueCreate(HBPROBE_LA_RAW_BLOCK_COUNT, sizeof(uint32_t));
+    s_comp_free_q = xQueueCreate(HBPROBE_LA_COMP_BLOCK_COUNT, sizeof(uint32_t));
+    s_comp_unsynced_q = xQueueCreate(HBPROBE_LA_COMP_BLOCK_COUNT, sizeof(uint32_t));
+    s_comp_synced_q = xQueueCreate(HBPROBE_LA_COMP_BLOCK_COUNT, sizeof(uint32_t));
+    ESP_RETURN_ON_FALSE(s_raw_free_q && s_raw_ready_q && s_comp_free_q &&
+                        s_comp_unsynced_q && s_comp_synced_q,
+                        ESP_ERR_NO_MEM, TAG, "no LA queue memory");
+
+    xTaskCreatePinnedToCore(hbprobe_la_encode_task, "la_encode", 8192, NULL, 8,
+                            &s_encode_task, 1);
+    xTaskCreatePinnedToCore(hbprobe_la_sync_task, "la_sync", 4096, NULL, 7,
+                            &s_sync_task, 1);
+    xTaskCreatePinnedToCore(hbprobe_la_usb_task, "la_usb", 4096, NULL, 6,
+                            &s_usb_task, 0);
+    ESP_RETURN_ON_FALSE(s_encode_task && s_sync_task && s_usb_task,
+                        ESP_ERR_NO_MEM, TAG, "no LA task memory");
+
+    s_initialized = true;
+    return ESP_OK;
+}
+
+bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
+                                tusb_control_request_t const *request)
+{
+    if (stage != CONTROL_STAGE_SETUP ||
+        request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) {
+        return false;
+    }
+
+    switch (request->bRequest) {
+    case HBPROBE_REQ_LA_START: {
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_start(sample_rate_hz);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_STOP:
+        (void)hbprobe_la_stop();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_LA_RESET:
+        memset(&s_counters, 0, sizeof(s_counters));
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_LA_STATUS: {
+        static hbprobe_la_status_t status;
+        hbprobe_la_get_status(&status);
+        return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
+    default:
+        return false;
+    }
+}
+
+void hbprobe_la_set_usb_open(bool open)
+{
+    s_usb_open = open;
+}
+
+bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
+{
+    if (ep_addr != HBPROBE_LA_EP_IN0) {
+        return false;
+    }
+
+    int idx = s_usb_inflight_idx;
+    if (idx >= 0 && idx < (int)HBPROBE_LA_COMP_BLOCK_COUNT) {
+        s_counters.usb_bytes += xferred_bytes;
+        hbprobe_la_free_comp_block((uint32_t)idx);
+    }
+    s_usb_inflight = false;
+    s_usb_inflight_idx = -1;
+    if (s_usb_task != NULL) {
+        xTaskNotifyGive(s_usb_task);
+    }
+    return true;
+}
+
+bool hbprobe_la_usb_out_complete(uint8_t ep_addr, uint32_t xferred_bytes)
+{
+    (void)xferred_bytes;
+    return ep_addr == HBPROBE_LA_EP_OUT;
+}

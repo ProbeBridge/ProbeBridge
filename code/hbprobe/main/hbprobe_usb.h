@@ -36,6 +36,10 @@
 #define HBPROBE_REQ_GET_SWD_DELAY 0x0C
 #define HBPROBE_REQ_GET_DAP_QUEUE_STATUS 0x0D
 #define HBPROBE_REQ_GPIO_TOGGLE_BENCH 0x0E
+#define HBPROBE_REQ_LA_START   0x30
+#define HBPROBE_REQ_LA_STOP    0x31
+#define HBPROBE_REQ_LA_STATUS  0x32
+#define HBPROBE_REQ_LA_RESET   0x33
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -67,3 +71,27 @@ typedef struct __attribute__((packed)) {
 } hbprobe_stats_t;
 
 #define HBPROBE_STATS_MAGIC 0x48535034u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t sample_rate_hz;
+    uint32_t channel_mask;
+    uint32_t raw_block_size;
+    uint32_t comp_block_size;
+    uint32_t comp_block_count;
+    uint64_t raw_bytes;
+    uint64_t compressed_bytes;
+    uint64_t usb_bytes;
+    uint32_t frames;
+    uint32_t rx_overflow;
+    uint32_t comp_overflow;
+    uint32_t usb_overflow;
+    uint32_t active;
+    uint32_t usb_open;
+    uint32_t usb_inflight;
+    uint32_t last_error;
+} hbprobe_la_status_t;
+
+#define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
