@@ -59,6 +59,7 @@ REQ_LA_LOOPBACK_INFO = 0x39
 REQ_LA_PATTERN_START = 0x3A
 REQ_LA_PATTERN_STOP = 0x3B
 REQ_LA_PATTERN_INFO = 0x3C
+REQ_LA_PACK_BENCH = 0x3D
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -93,6 +94,14 @@ SWD_IO_MODES = {
     "dedicated": 5,
 }
 
+LA_PACK_PATTERNS = {
+    "all-zero": 0,
+    "all-one": 1,
+    "alt-5a": 2,
+    "random": 3,
+    "walking": 4,
+}
+
 CTRL_OUT = 0x40
 CTRL_IN = 0xC0
 
@@ -104,8 +113,10 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 57)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65)
 LA_STATUS_MAGIC = 0x4C415348
+LA_PACK_BENCH_FMT = "<" + ("I" * 22)
+LA_PACK_BENCH_MAGIC = 0x4C41504B
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
 LA_LOOPBACK_INFO_FMT = "<IHHIIIII"
@@ -285,6 +296,29 @@ def ctrl_la_status(dev):
         "usb_aggregate_min_frames", "usb_aggregate_avg_frames",
         "usb_aggregate_min_bytes", "usb_aggregate_avg_bytes",
         "capture_elapsed_us",
+        "raw_pack_impl", "raw_pack_validated",
+        "raw_direct_pack_count", "raw_direct_pack_avg_us", "raw_direct_pack_max_us",
+        "raw_lut_pack_count", "raw_lut_pack_avg_us", "raw_lut_pack_max_us",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_la_pack_bench(dev, pattern, iterations):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_PACK_BENCH,
+                                  pattern & 0xFFFF, iterations & 0xFFFF,
+                                  struct.calcsize(LA_PACK_BENCH_FMT)))
+    values = struct.unpack(LA_PACK_BENCH_FMT, raw)
+    if values[0] != LA_PACK_BENCH_MAGIC:
+        raise RuntimeError("bad LA pack benchmark magic")
+    keys = (
+        "magic", "version", "pattern", "iterations", "raw_len",
+        "ref_len", "direct_len", "lut_len",
+        "direct_match", "lut_match", "lut_ready", "selected_impl",
+        "lut_memory_bytes",
+        "ref_avg_us", "ref_max_us",
+        "direct_avg_us", "direct_max_us",
+        "lut_avg_us", "lut_max_us",
+        "direct_speedup_x1000", "lut_speedup_x1000", "last_error",
     )
     return dict(zip(keys, values))
 
@@ -781,6 +815,10 @@ def la_capture(args):
               f"rle_early_abort={stop_status.get('comp_rle_early_abort_count')}",
               f"raw_est={stop_status.get('estimated_raw_bytes_per_sec')}",
               f"raw_safe_limit={stop_status.get('auto_raw_safe_limit_bytes_per_sec')}",
+              f"raw_pack_impl={stop_status.get('raw_pack_impl')}",
+              f"raw_pack_validated={stop_status.get('raw_pack_validated')}",
+              f"direct_pack={stop_status.get('raw_direct_pack_avg_us')}/{stop_status.get('raw_direct_pack_max_us')}us",
+              f"lut_pack={stop_status.get('raw_lut_pack_avg_us')}/{stop_status.get('raw_lut_pack_max_us')}us",
               f"ratio_x1000={stop_status.get('compression_ratio_x1000')}")
         if drain_reads:
             print(f"drained after stop: {drain_bytes} bytes in {drain_reads} reads")
@@ -805,6 +843,24 @@ def la_capture_pattern(args):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         ctrl_la_pattern_stop(dev)
         print("pattern-stop:", ctrl_la_pattern_info(dev))
+
+
+def la_pack_bench(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    pattern = LA_PACK_PATTERNS[args.pack_pattern]
+    info = ctrl_la_pack_bench(dev, pattern, args.iterations)
+    print("la-pack-bench:", info)
+    if info["last_error"] == 0:
+        print(
+            f"pattern={args.pack_pattern} iterations={info['iterations']} raw_len={info['raw_len']} "
+            f"match direct={info['direct_match']} lut={info['lut_match']} "
+            f"selected_impl={info['selected_impl']} "
+            f"ref={info['ref_avg_us']}/{info['ref_max_us']}us "
+            f"direct={info['direct_avg_us']}/{info['direct_max_us']}us "
+            f"lut={info['lut_avg_us']}/{info['lut_max_us']}us "
+            f"speedup direct={info['direct_speedup_x1000'] / 1000:.2f}x "
+            f"lut={info['lut_speedup_x1000'] / 1000:.2f}x"
+        )
 
 
 def ctrl_set_swd_delay(dev, selector, delay):
@@ -1325,7 +1381,8 @@ def main():
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
-        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-capture-pattern", "la-debug-reorder",
+        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-capture-pattern", "la-pack-bench",
+        "la-debug-reorder",
         "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
         "la-pattern-start", "la-pattern-stop", "la-pattern-info",
@@ -1371,6 +1428,8 @@ def main():
                         help="pattern generator mode for la-pattern-start/la-debug-pattern")
     parser.add_argument("--pattern-frequency-hz", type=int, default=10000,
                         help="GPIO26..29 pattern update frequency for la-pattern-start/la-debug-pattern")
+    parser.add_argument("--pack-pattern", choices=sorted(LA_PACK_PATTERNS), default="random",
+                        help="synthetic raw block pattern for la-pack-bench")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
                         help="delay after starting pattern before LA debug capture")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
@@ -1420,6 +1479,9 @@ def main():
         return
     if args.direction == "la-capture":
         la_capture(args)
+        return
+    if args.direction == "la-pack-bench":
+        la_pack_bench(args)
         return
     if args.direction == "usb-debug-status":
         dev = find_device(claim=False, configure=False)

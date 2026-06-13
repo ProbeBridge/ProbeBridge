@@ -53,6 +53,7 @@
 #define HBPROBE_REQ_LA_PATTERN_START       0x3A
 #define HBPROBE_REQ_LA_PATTERN_STOP        0x3B
 #define HBPROBE_REQ_LA_PATTERN_INFO        0x3C
+#define HBPROBE_REQ_LA_PACK_BENCH          0x3D
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -179,6 +180,14 @@ typedef struct __attribute__((packed)) {
     uint32_t usb_aggregate_min_bytes;
     uint32_t usb_aggregate_avg_bytes;
     uint32_t capture_elapsed_us;
+    uint32_t raw_pack_impl;
+    uint32_t raw_pack_validated;
+    uint32_t raw_direct_pack_count;
+    uint32_t raw_direct_pack_avg_us;
+    uint32_t raw_direct_pack_max_us;
+    uint32_t raw_lut_pack_count;
+    uint32_t raw_lut_pack_avg_us;
+    uint32_t raw_lut_pack_max_us;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
@@ -236,6 +245,33 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_pattern_info_t;
 
 #define HBPROBE_LA_PATTERN_MAGIC 0x4C415054u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t pattern;
+    uint32_t iterations;
+    uint32_t raw_len;
+    uint32_t ref_len;
+    uint32_t direct_len;
+    uint32_t lut_len;
+    uint32_t direct_match;
+    uint32_t lut_match;
+    uint32_t lut_ready;
+    uint32_t selected_impl;
+    uint32_t lut_memory_bytes;
+    uint32_t ref_avg_us;
+    uint32_t ref_max_us;
+    uint32_t direct_avg_us;
+    uint32_t direct_max_us;
+    uint32_t lut_avg_us;
+    uint32_t lut_max_us;
+    uint32_t direct_speedup_x1000;
+    uint32_t speedup_x1000;
+    uint32_t last_error;
+} hbprobe_la_pack_bench_info_t;
+
+#define HBPROBE_LA_PACK_BENCH_MAGIC 0x4C41504Bu
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

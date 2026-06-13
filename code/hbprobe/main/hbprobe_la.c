@@ -58,6 +58,18 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_FRAME_HEADER_SIZE 48U
 #define HBPROBE_LA_CHANNEL_HEADER_SIZE 12U
 #define HBPROBE_LA_PATTERN_GPIO_MASK ((1UL << 26) | (1UL << 27) | (1UL << 28) | (1UL << 29))
+#define HBPROBE_LA_RAW_PACK_IMPL_REFERENCE 0U
+#define HBPROBE_LA_RAW_PACK_IMPL_DIRECT 1U
+#define HBPROBE_LA_RAW_PACK_IMPL_LUT 2U
+#define HBPROBE_LA_RAW_PAIR_LUT_ENTRIES 65536U
+#define HBPROBE_LA_RAW_PAIR_LUT_BYTES (HBPROBE_LA_RAW_PAIR_LUT_ENTRIES * sizeof(uint16_t))
+#define HBPROBE_LA_RAW_PACK_SELFTEST_RAW_LEN 256U
+#define HBPROBE_LA_PACK_BENCH_DEFAULT_ITERATIONS 200U
+#define HBPROBE_LA_PACK_BENCH_MAX_ITERATIONS 5000U
+
+#ifndef HBPROBE_LA_USE_REFERENCE_RAW_PACK
+#define HBPROBE_LA_USE_REFERENCE_RAW_PACK 0
+#endif
 
 typedef enum {
     HBPROBE_LA_BLOCK_FREE = 0,
@@ -152,6 +164,16 @@ typedef struct {
     uint64_t compressed_payload_bytes;
     uint32_t rle_useful_count;
     uint32_t rle_raw_fallback_count;
+    uint32_t raw_pack_impl;
+    uint32_t raw_pack_validated;
+    uint32_t raw_direct_pack_count;
+    uint64_t raw_direct_pack_total_us;
+    uint32_t raw_direct_pack_avg_us;
+    uint32_t raw_direct_pack_max_us;
+    uint32_t raw_lut_pack_count;
+    uint64_t raw_lut_pack_total_us;
+    uint32_t raw_lut_pack_avg_us;
+    uint32_t raw_lut_pack_max_us;
     uint32_t usb_aggregate_min_frames;
     uint64_t usb_aggregate_total_frames;
     uint32_t usb_aggregate_min_bytes;
@@ -228,6 +250,11 @@ static TaskHandle_t s_pattern_task;
 static volatile bool s_pattern_task_stop;
 static int64_t s_capture_start_us;
 static hbprobe_la_counters_t s_counters;
+static uint16_t *s_raw_pair_lut;
+static bool s_raw_pair_lut_ready;
+static esp_err_t s_raw_pack_selftest_result = ESP_ERR_INVALID_STATE;
+static uint32_t s_raw_pack_selected_impl = HBPROBE_LA_RAW_PACK_IMPL_REFERENCE;
+static bool s_raw_pack_validated;
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
 {
@@ -239,6 +266,8 @@ static void hbprobe_la_init_counter_mins(void)
     s_counters.partial_min_bytes = UINT32_MAX;
     s_counters.usb_aggregate_min_frames = UINT32_MAX;
     s_counters.usb_aggregate_min_bytes = UINT32_MAX;
+    s_counters.raw_pack_impl = s_raw_pack_selected_impl;
+    s_counters.raw_pack_validated = s_raw_pack_validated ? 1U : 0U;
 }
 
 static void IRAM_ATTR hbprobe_la_note_partial_from_isr(uint32_t recv_bytes, uint32_t copied_bytes)
@@ -339,6 +368,32 @@ static void hbprobe_la_note_raw_path_time(uint32_t encode_us)
     s_counters.raw_path_avg_us = (uint32_t)(s_counters.raw_path_total_us / s_counters.raw_path_count);
     if (encode_us > s_counters.raw_path_max_us) {
         s_counters.raw_path_max_us = encode_us;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_raw_lut_pack_time(uint32_t pack_us)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    s_counters.raw_lut_pack_count++;
+    s_counters.raw_lut_pack_total_us += pack_us;
+    s_counters.raw_lut_pack_avg_us =
+        (uint32_t)(s_counters.raw_lut_pack_total_us / s_counters.raw_lut_pack_count);
+    if (pack_us > s_counters.raw_lut_pack_max_us) {
+        s_counters.raw_lut_pack_max_us = pack_us;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_raw_direct_pack_time(uint32_t pack_us)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    s_counters.raw_direct_pack_count++;
+    s_counters.raw_direct_pack_total_us += pack_us;
+    s_counters.raw_direct_pack_avg_us =
+        (uint32_t)(s_counters.raw_direct_pack_total_us / s_counters.raw_direct_pack_count);
+    if (pack_us > s_counters.raw_direct_pack_max_us) {
+        s_counters.raw_direct_pack_max_us = pack_us;
     }
     portEXIT_CRITICAL(&s_la_state_lock);
 }
@@ -534,6 +589,110 @@ static bool hbprobe_la_pack_raw_channel_fast(const uint8_t *raw, uint32_t group_
     return true;
 }
 
+static inline uint16_t hbprobe_la_raw_pair_lut_value(uint8_t group0_pair, uint8_t group1_pair)
+{
+    const uint8_t even = (uint8_t)((group0_pair & 0x0FU) | ((group1_pair & 0x0FU) << 4));
+    const uint8_t odd = (uint8_t)(((group0_pair >> 4) & 0x0FU) | (group1_pair & 0xF0U));
+    return (uint16_t)even | ((uint16_t)odd << 8);
+}
+
+static inline uint16_t hbprobe_la_raw_pair_lookup(uint8_t group0_pair, uint8_t group1_pair)
+{
+    if (s_raw_pair_lut_ready && s_raw_pair_lut != NULL) {
+        return s_raw_pair_lut[(uint16_t)group0_pair | ((uint16_t)group1_pair << 8)];
+    }
+    return hbprobe_la_raw_pair_lut_value(group0_pair, group1_pair);
+}
+
+static bool hbprobe_la_pack_raw_channels_direct(const uint8_t *raw, uint32_t group_count,
+                                                uint8_t **payload_by_channel,
+                                                size_t channel_len)
+{
+    if (channel_len != (group_count + 1U) / 2U) {
+        return false;
+    }
+
+    uint32_t group = 0;
+    size_t out = 0;
+    for (; group + 1U < group_count; group += 2U, out++) {
+        const uint8_t *group0 = raw + group * 8U;
+        const uint8_t *group1 = group0 + 8U;
+        for (uint32_t pair = 0; pair < HBPROBE_LA_CHANNEL_COUNT / 2U; pair++) {
+            const uint8_t g0 = group0[pair];
+            const uint8_t g1 = group1[pair];
+            const uint8_t even = (uint8_t)((g0 & 0x0FU) | ((g1 & 0x0FU) << 4));
+            const uint8_t odd = (uint8_t)((g0 >> 4) | (g1 & 0xF0U));
+            const uint32_t even_ch = pair * 2U;
+            const uint32_t odd_ch = even_ch + 1U;
+            if (payload_by_channel[even_ch] != NULL) {
+                payload_by_channel[even_ch][out] = even;
+            }
+            if (payload_by_channel[odd_ch] != NULL) {
+                payload_by_channel[odd_ch][out] = odd;
+            }
+        }
+    }
+
+    if (group < group_count) {
+        const uint8_t *group0 = raw + group * 8U;
+        for (uint32_t pair = 0; pair < HBPROBE_LA_CHANNEL_COUNT / 2U; pair++) {
+            const uint32_t even_ch = pair * 2U;
+            const uint32_t odd_ch = even_ch + 1U;
+            if (payload_by_channel[even_ch] != NULL) {
+                payload_by_channel[even_ch][out] = (uint8_t)(group0[pair] & 0x0FU);
+            }
+            if (payload_by_channel[odd_ch] != NULL) {
+                payload_by_channel[odd_ch][out] = (uint8_t)((group0[pair] >> 4) & 0x0FU);
+            }
+        }
+    }
+
+    return true;
+}
+
+static bool hbprobe_la_pack_raw_channels_lut(const uint8_t *raw, uint32_t group_count,
+                                             uint8_t **payload_by_channel,
+                                             size_t channel_len)
+{
+    if (channel_len != (group_count + 1U) / 2U) {
+        return false;
+    }
+
+    uint32_t group = 0;
+    size_t out = 0;
+    for (; group + 1U < group_count; group += 2U, out++) {
+        const uint8_t *group0 = raw + group * 8U;
+        const uint8_t *group1 = group0 + 8U;
+        for (uint32_t pair = 0; pair < HBPROBE_LA_CHANNEL_COUNT / 2U; pair++) {
+            const uint16_t packed = hbprobe_la_raw_pair_lookup(group0[pair], group1[pair]);
+            const uint32_t even_ch = pair * 2U;
+            const uint32_t odd_ch = even_ch + 1U;
+            if (payload_by_channel[even_ch] != NULL) {
+                payload_by_channel[even_ch][out] = (uint8_t)packed;
+            }
+            if (payload_by_channel[odd_ch] != NULL) {
+                payload_by_channel[odd_ch][out] = (uint8_t)(packed >> 8);
+            }
+        }
+    }
+
+    if (group < group_count) {
+        const uint8_t *group0 = raw + group * 8U;
+        for (uint32_t pair = 0; pair < HBPROBE_LA_CHANNEL_COUNT / 2U; pair++) {
+            const uint32_t even_ch = pair * 2U;
+            const uint32_t odd_ch = even_ch + 1U;
+            if (payload_by_channel[even_ch] != NULL) {
+                payload_by_channel[even_ch][out] = (uint8_t)(group0[pair] & 0x0FU);
+            }
+            if (payload_by_channel[odd_ch] != NULL) {
+                payload_by_channel[odd_ch][out] = (uint8_t)((group0[pair] >> 4) & 0x0FU);
+            }
+        }
+    }
+
+    return true;
+}
+
 static void hbprobe_la_write_frame_header(uint8_t *dst, uint32_t sequence,
                                           uint32_t sample_count, uint32_t payload_len,
                                           uint32_t raw_len, uint32_t flags)
@@ -564,8 +723,8 @@ static void hbprobe_la_write_channel_header(uint8_t *dst, uint8_t channel,
     hbprobe_la_put_u32(dst + 8, run_count);
 }
 
-static bool hbprobe_la_encode_raw_block_fast(const uint8_t *raw, size_t raw_len,
-                                             hbprobe_la_comp_block_t *block)
+static bool hbprobe_la_encode_raw_block_reference(const uint8_t *raw, size_t raw_len,
+                                                  hbprobe_la_comp_block_t *block)
 {
     const uint32_t group_count = (uint32_t)(raw_len / 8U);
     const uint32_t sample_count = group_count * 4U;
@@ -605,6 +764,97 @@ static bool hbprobe_la_encode_raw_block_fast(const uint8_t *raw, size_t raw_len,
                                   (uint32_t)raw_len, 1U);
     block->len = off;
     return true;
+}
+
+static bool hbprobe_la_encode_raw_block_pair_kernel(const uint8_t *raw, size_t raw_len,
+                                                    hbprobe_la_comp_block_t *block,
+                                                    uint32_t impl)
+{
+    const uint32_t group_count = (uint32_t)(raw_len / 8U);
+    const uint32_t sample_count = group_count * 4U;
+    const size_t channel_len = (group_count + 1U) / 2U;
+    uint8_t *dst = block->data;
+    uint8_t *payload_by_channel[HBPROBE_LA_CHANNEL_COUNT] = { 0 };
+    size_t off = HBPROBE_LA_FRAME_HEADER_SIZE;
+
+    if (raw_len < 8U || (raw_len & 7U) != 0U) {
+        return false;
+    }
+
+    for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+        if ((s_channel_mask & (1UL << ch)) == 0U) {
+            continue;
+        }
+        if (off + HBPROBE_LA_CHANNEL_HEADER_SIZE + channel_len > HBPROBE_LA_COMP_BLOCK_SIZE) {
+            return false;
+        }
+
+        const uint32_t pair = ch >> 1;
+        const uint32_t shift = (ch & 1U) << 2;
+        const uint8_t initial_level = group_count ?
+            (uint8_t)((raw[pair] >> shift) & 1U) : 0U;
+        hbprobe_la_write_channel_header(dst + off, (uint8_t)ch,
+                                        HBPROBE_LA_ENCODING_RAW, initial_level,
+                                        (uint32_t)channel_len, 0);
+        off += HBPROBE_LA_CHANNEL_HEADER_SIZE;
+        payload_by_channel[ch] = dst + off;
+        off += channel_len;
+    }
+
+    const int64_t pack_start_us = esp_timer_get_time();
+    bool ok = false;
+    if (impl == HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+        ok = hbprobe_la_pack_raw_channels_lut(raw, group_count, payload_by_channel, channel_len);
+    } else {
+        ok = hbprobe_la_pack_raw_channels_direct(raw, group_count, payload_by_channel, channel_len);
+    }
+    const uint32_t pack_us = (uint32_t)(esp_timer_get_time() - pack_start_us);
+    if (impl == HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+        hbprobe_la_note_raw_lut_pack_time(pack_us);
+    } else {
+        hbprobe_la_note_raw_direct_pack_time(pack_us);
+    }
+    if (!ok) {
+        return false;
+    }
+
+    hbprobe_la_write_frame_header(dst, block->sequence, sample_count,
+                                  (uint32_t)(off - HBPROBE_LA_FRAME_HEADER_SIZE),
+                                  (uint32_t)raw_len, 1U);
+    block->len = off;
+    return true;
+}
+
+static bool hbprobe_la_encode_raw_block_direct(const uint8_t *raw, size_t raw_len,
+                                               hbprobe_la_comp_block_t *block)
+{
+    return hbprobe_la_encode_raw_block_pair_kernel(raw, raw_len, block,
+                                                  HBPROBE_LA_RAW_PACK_IMPL_DIRECT);
+}
+
+static bool hbprobe_la_encode_raw_block_lut(const uint8_t *raw, size_t raw_len,
+                                            hbprobe_la_comp_block_t *block)
+{
+    return hbprobe_la_encode_raw_block_pair_kernel(raw, raw_len, block,
+                                                  HBPROBE_LA_RAW_PACK_IMPL_LUT);
+}
+
+static bool hbprobe_la_encode_raw_block_fast(const uint8_t *raw, size_t raw_len,
+                                             hbprobe_la_comp_block_t *block)
+{
+#if HBPROBE_LA_USE_REFERENCE_RAW_PACK
+    s_counters.raw_pack_impl = HBPROBE_LA_RAW_PACK_IMPL_REFERENCE;
+    return hbprobe_la_encode_raw_block_reference(raw, raw_len, block);
+#else
+    s_counters.raw_pack_impl = s_raw_pack_selected_impl;
+    if (s_raw_pack_selected_impl == HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+        return hbprobe_la_encode_raw_block_lut(raw, raw_len, block);
+    }
+    if (s_raw_pack_selected_impl == HBPROBE_LA_RAW_PACK_IMPL_DIRECT) {
+        return hbprobe_la_encode_raw_block_direct(raw, raw_len, block);
+    }
+    return hbprobe_la_encode_raw_block_reference(raw, raw_len, block);
+#endif
 }
 
 static bool hbprobe_la_encode_rle_block(const uint8_t *raw, size_t raw_len,
@@ -689,6 +939,367 @@ static bool hbprobe_la_encode_rle_block(const uint8_t *raw, size_t raw_len,
         *early_abort = false;
     }
     return true;
+}
+
+static void hbprobe_la_raw_set_sample(uint8_t *raw, uint32_t sample, uint16_t value)
+{
+    const uint32_t group = sample >> 2;
+    const uint32_t bit_in_group = sample & 3U;
+    for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+        if ((value & (1U << ch)) == 0U) {
+            continue;
+        }
+        const uint32_t pair = ch >> 1;
+        const uint32_t shift = ((ch & 1U) << 2) + bit_in_group;
+        raw[group * 8U + pair] |= (uint8_t)(1U << shift);
+    }
+}
+
+static void hbprobe_la_fill_raw_pattern(uint8_t *raw, size_t raw_len, uint32_t pattern)
+{
+    memset(raw, 0, raw_len);
+    const uint32_t sample_count = (uint32_t)(raw_len / 8U) * 4U;
+
+    switch (pattern) {
+    case 1:
+        memset(raw, 0xFF, raw_len);
+        break;
+    case 2:
+        for (uint32_t sample = 0; sample < sample_count; sample++) {
+            const uint16_t value = (sample & 1U) ? 0x000AU : 0x0005U;
+            hbprobe_la_raw_set_sample(raw, sample, value);
+        }
+        break;
+    case 3: {
+        uint32_t state = 0x13579BDFU;
+        for (uint32_t sample = 0; sample < sample_count; sample++) {
+            state = state * 1664525U + 1013904223U;
+            hbprobe_la_raw_set_sample(raw, sample, (uint16_t)(state >> 16));
+        }
+        break;
+    }
+    case 4:
+        for (uint32_t sample = 0; sample < sample_count; sample++) {
+            hbprobe_la_raw_set_sample(raw, sample,
+                                      (uint16_t)(1U << (sample % HBPROBE_LA_CHANNEL_COUNT)));
+        }
+        break;
+    case 0:
+    default:
+        break;
+    }
+}
+
+static esp_err_t hbprobe_la_raw_pack_selftest(void)
+{
+    enum {
+        selftest_raw_len = HBPROBE_LA_RAW_PACK_SELFTEST_RAW_LEN,
+        selftest_group_count = HBPROBE_LA_RAW_PACK_SELFTEST_RAW_LEN / 8U,
+        selftest_channel_len = (selftest_group_count + 1U) / 2U,
+    };
+    uint8_t raw[selftest_raw_len];
+    uint8_t ref[selftest_channel_len];
+    uint8_t direct_payloads[HBPROBE_LA_CHANNEL_COUNT][selftest_channel_len];
+    uint8_t lut_payloads[HBPROBE_LA_CHANNEL_COUNT][selftest_channel_len];
+    uint8_t *payload_by_channel[HBPROBE_LA_CHANNEL_COUNT];
+
+    for (uint32_t pattern = 0; pattern <= 4U; pattern++) {
+        hbprobe_la_fill_raw_pattern(raw, sizeof(raw), pattern);
+        memset(direct_payloads, 0, sizeof(direct_payloads));
+        memset(lut_payloads, 0, sizeof(lut_payloads));
+        for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+            payload_by_channel[ch] = direct_payloads[ch];
+        }
+        if (!hbprobe_la_pack_raw_channels_direct(raw, selftest_group_count,
+                                                 payload_by_channel, selftest_channel_len)) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+            payload_by_channel[ch] = lut_payloads[ch];
+        }
+        if (!hbprobe_la_pack_raw_channels_lut(raw, selftest_group_count,
+                                              payload_by_channel, selftest_channel_len)) {
+            return ESP_ERR_INVALID_RESPONSE;
+        }
+        for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+            size_t ref_len = 0;
+            uint8_t initial_level = 0;
+            if (!hbprobe_la_pack_raw_channel_fast(raw, selftest_group_count, ch, ref,
+                                                  sizeof(ref), &ref_len, &initial_level) ||
+                ref_len != selftest_channel_len ||
+                memcmp(ref, direct_payloads[ch], selftest_channel_len) != 0 ||
+                memcmp(ref, lut_payloads[ch], selftest_channel_len) != 0) {
+                return ESP_ERR_INVALID_RESPONSE;
+            }
+        }
+    }
+
+    return ESP_OK;
+}
+
+static void hbprobe_la_free_raw_pair_lut(void)
+{
+    if (s_raw_pair_lut != NULL) {
+        heap_caps_free(s_raw_pair_lut);
+        s_raw_pair_lut = NULL;
+    }
+    s_raw_pair_lut_ready = false;
+}
+
+static esp_err_t hbprobe_la_init_raw_pair_lut(void)
+{
+    if (s_raw_pair_lut_ready) {
+        return s_raw_pack_selftest_result;
+    }
+
+    if (s_raw_pair_lut == NULL) {
+        s_raw_pair_lut = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                                 HBPROBE_LA_RAW_PAIR_LUT_BYTES,
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (s_raw_pair_lut == NULL) {
+            s_raw_pair_lut = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                                     HBPROBE_LA_RAW_PAIR_LUT_BYTES,
+                                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        }
+        ESP_RETURN_ON_FALSE(s_raw_pair_lut != NULL, ESP_ERR_NO_MEM, TAG,
+                            "no raw pair LUT memory");
+    }
+
+    for (uint32_t key = 0; key < HBPROBE_LA_RAW_PAIR_LUT_ENTRIES; key++) {
+        s_raw_pair_lut[key] = hbprobe_la_raw_pair_lut_value((uint8_t)key,
+                                                            (uint8_t)(key >> 8));
+    }
+    s_raw_pair_lut_ready = true;
+    s_raw_pack_selftest_result = hbprobe_la_raw_pack_selftest();
+    if (s_raw_pack_selftest_result != ESP_OK) {
+        s_raw_pair_lut_ready = false;
+        ESP_LOGE(TAG, "raw LUT pack self-test failed: %s",
+                 esp_err_to_name(s_raw_pack_selftest_result));
+        return s_raw_pack_selftest_result;
+    }
+
+    ESP_LOGI(TAG, "raw pair LUT ready: addr=%p bytes=%u selftest=OK",
+             s_raw_pair_lut, HBPROBE_LA_RAW_PAIR_LUT_BYTES);
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_run_pack_bench(uint32_t pattern, uint32_t iterations,
+                                           hbprobe_la_pack_bench_info_t *info)
+{
+    if (iterations == 0U) {
+        iterations = HBPROBE_LA_PACK_BENCH_DEFAULT_ITERATIONS;
+    }
+    if (iterations > HBPROBE_LA_PACK_BENCH_MAX_ITERATIONS) {
+        iterations = HBPROBE_LA_PACK_BENCH_MAX_ITERATIONS;
+    }
+
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_LA_PACK_BENCH_MAGIC;
+    info->version = 1;
+    info->pattern = pattern;
+    info->iterations = iterations;
+    info->raw_len = HBPROBE_LA_RAW_BLOCK_SIZE;
+    info->lut_memory_bytes = HBPROBE_LA_RAW_PAIR_LUT_BYTES;
+
+    esp_err_t ret = hbprobe_la_init_raw_pair_lut();
+    info->lut_ready = s_raw_pair_lut_ready ? 1U : 0U;
+    if (ret != ESP_OK) {
+        info->last_error = (uint32_t)ret;
+        return ret;
+    }
+    if (s_active) {
+        info->last_error = (uint32_t)ESP_ERR_INVALID_STATE;
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    uint8_t *raw = heap_caps_malloc(HBPROBE_LA_RAW_BLOCK_SIZE,
+                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *ref_data = heap_caps_malloc(HBPROBE_LA_COMP_BLOCK_SIZE,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *direct_data = heap_caps_malloc(HBPROBE_LA_COMP_BLOCK_SIZE,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *lut_data = heap_caps_malloc(HBPROBE_LA_COMP_BLOCK_SIZE,
+                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (ref_data == NULL) {
+        ref_data = heap_caps_malloc(HBPROBE_LA_COMP_BLOCK_SIZE,
+                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (lut_data == NULL) {
+        lut_data = heap_caps_malloc(HBPROBE_LA_COMP_BLOCK_SIZE,
+                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (direct_data == NULL) {
+        direct_data = heap_caps_malloc(HBPROBE_LA_COMP_BLOCK_SIZE,
+                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    if (raw == NULL || ref_data == NULL || direct_data == NULL || lut_data == NULL) {
+        heap_caps_free(raw);
+        heap_caps_free(ref_data);
+        heap_caps_free(direct_data);
+        heap_caps_free(lut_data);
+        if (s_raw_pack_selected_impl != HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+            hbprobe_la_free_raw_pair_lut();
+        }
+        info->last_error = (uint32_t)ESP_ERR_NO_MEM;
+        return ESP_ERR_NO_MEM;
+    }
+
+    hbprobe_la_fill_raw_pattern(raw, HBPROBE_LA_RAW_BLOCK_SIZE, pattern);
+    hbprobe_la_comp_block_t ref_block = { .data = ref_data, .sequence = 1 };
+    hbprobe_la_comp_block_t direct_block = { .data = direct_data, .sequence = 1 };
+    hbprobe_la_comp_block_t lut_block = { .data = lut_data, .sequence = 1 };
+
+    bool ok_ref = hbprobe_la_encode_raw_block_reference(raw, HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                        &ref_block);
+    bool ok_direct = hbprobe_la_encode_raw_block_direct(raw, HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                        &direct_block);
+    bool ok_lut = hbprobe_la_encode_raw_block_lut(raw, HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                  &lut_block);
+    info->ref_len = (uint32_t)ref_block.len;
+    info->direct_len = (uint32_t)direct_block.len;
+    info->lut_len = (uint32_t)lut_block.len;
+    info->direct_match = (ok_ref && ok_direct && ref_block.len == direct_block.len &&
+                          memcmp(ref_block.data, direct_block.data, ref_block.len) == 0) ? 1U : 0U;
+    info->lut_match = (ok_ref && ok_lut && ref_block.len == lut_block.len &&
+                       memcmp(ref_block.data, lut_block.data, ref_block.len) == 0) ? 1U : 0U;
+    if (info->direct_match == 0U || info->lut_match == 0U) {
+        heap_caps_free(raw);
+        heap_caps_free(ref_data);
+        heap_caps_free(direct_data);
+        heap_caps_free(lut_data);
+        if (s_raw_pack_selected_impl != HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+            hbprobe_la_free_raw_pair_lut();
+        }
+        info->last_error = (uint32_t)ESP_ERR_INVALID_RESPONSE;
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    uint64_t ref_total_us = 0;
+    uint64_t direct_total_us = 0;
+    uint64_t lut_total_us = 0;
+    uint32_t ref_max_us = 0;
+    uint32_t direct_max_us = 0;
+    uint32_t lut_max_us = 0;
+    for (uint32_t i = 0; i < iterations; i++) {
+        ref_block.sequence = i;
+        int64_t start = esp_timer_get_time();
+        ok_ref = hbprobe_la_encode_raw_block_reference(raw, HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                       &ref_block);
+        uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
+        if (!ok_ref) {
+            info->last_error = (uint32_t)ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        ref_total_us += elapsed;
+        if (elapsed > ref_max_us) {
+            ref_max_us = elapsed;
+        }
+    }
+    for (uint32_t i = 0; i < iterations && info->last_error == 0U; i++) {
+        direct_block.sequence = i;
+        int64_t start = esp_timer_get_time();
+        ok_direct = hbprobe_la_encode_raw_block_direct(raw, HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                       &direct_block);
+        uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
+        if (!ok_direct) {
+            info->last_error = (uint32_t)ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        direct_total_us += elapsed;
+        if (elapsed > direct_max_us) {
+            direct_max_us = elapsed;
+        }
+    }
+    for (uint32_t i = 0; i < iterations && info->last_error == 0U; i++) {
+        lut_block.sequence = i;
+        int64_t start = esp_timer_get_time();
+        ok_lut = hbprobe_la_encode_raw_block_lut(raw, HBPROBE_LA_RAW_BLOCK_SIZE,
+                                                 &lut_block);
+        uint32_t elapsed = (uint32_t)(esp_timer_get_time() - start);
+        if (!ok_lut) {
+            info->last_error = (uint32_t)ESP_ERR_INVALID_RESPONSE;
+            break;
+        }
+        lut_total_us += elapsed;
+        if (elapsed > lut_max_us) {
+            lut_max_us = elapsed;
+        }
+    }
+
+    info->ref_avg_us = (uint32_t)(ref_total_us / iterations);
+    info->ref_max_us = ref_max_us;
+    info->direct_avg_us = (uint32_t)(direct_total_us / iterations);
+    info->direct_max_us = direct_max_us;
+    info->lut_avg_us = (uint32_t)(lut_total_us / iterations);
+    info->lut_max_us = lut_max_us;
+    info->direct_speedup_x1000 = info->direct_avg_us ?
+        (uint32_t)((uint64_t)info->ref_avg_us * 1000ULL / info->direct_avg_us) : 0U;
+    info->speedup_x1000 = info->lut_avg_us ?
+        (uint32_t)((uint64_t)info->ref_avg_us * 1000ULL / info->lut_avg_us) : 0U;
+    info->selected_impl = s_raw_pack_selected_impl;
+
+    heap_caps_free(raw);
+    heap_caps_free(ref_data);
+    heap_caps_free(direct_data);
+    heap_caps_free(lut_data);
+    if (s_raw_pack_selected_impl != HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+        hbprobe_la_free_raw_pair_lut();
+    }
+    return info->last_error == 0U ? ESP_OK : ESP_ERR_INVALID_RESPONSE;
+}
+
+static esp_err_t hbprobe_la_select_raw_pack_impl(void)
+{
+#if HBPROBE_LA_USE_REFERENCE_RAW_PACK
+    s_raw_pack_selected_impl = HBPROBE_LA_RAW_PACK_IMPL_REFERENCE;
+    s_raw_pack_validated = true;
+    return ESP_OK;
+#else
+    if (s_raw_pack_validated) {
+        return ESP_OK;
+    }
+
+    ESP_RETURN_ON_ERROR(hbprobe_la_init_raw_pair_lut(), TAG, "init raw pack LUT failed");
+
+    const uint32_t patterns[] = { 0U, 2U, 3U };
+    uint64_t ref_total = 0;
+    uint64_t direct_total = 0;
+    uint64_t lut_total = 0;
+    for (uint32_t i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
+        hbprobe_la_pack_bench_info_t info;
+        esp_err_t ret = hbprobe_la_run_pack_bench(patterns[i], 80U, &info);
+        ESP_RETURN_ON_ERROR(ret, TAG, "raw pack benchmark failed");
+        ESP_RETURN_ON_FALSE(info.direct_match == 1U && info.lut_match == 1U,
+                            ESP_ERR_INVALID_RESPONSE, TAG,
+                            "raw pack benchmark mismatch");
+        ref_total += info.ref_avg_us;
+        direct_total += info.direct_avg_us;
+        lut_total += info.lut_avg_us;
+    }
+
+    uint32_t selected = HBPROBE_LA_RAW_PACK_IMPL_REFERENCE;
+    uint64_t best = ref_total;
+    if (direct_total < best) {
+        selected = HBPROBE_LA_RAW_PACK_IMPL_DIRECT;
+        best = direct_total;
+    }
+    if (lut_total < best) {
+        selected = HBPROBE_LA_RAW_PACK_IMPL_LUT;
+        best = lut_total;
+    }
+
+    s_raw_pack_selected_impl = selected;
+    s_raw_pack_validated = true;
+    s_counters.raw_pack_impl = selected;
+    s_counters.raw_pack_validated = 1U;
+    if (selected != HBPROBE_LA_RAW_PACK_IMPL_LUT) {
+        hbprobe_la_free_raw_pair_lut();
+    }
+    ESP_LOGI(TAG, "raw pack selected impl=%" PRIu32
+             " totals_us ref=%" PRIu64 " direct=%" PRIu64 " lut=%" PRIu64,
+             selected, ref_total, direct_total, lut_total);
+    return ESP_OK;
+#endif
 }
 
 static void hbprobe_la_free_comp_block(uint32_t idx)
@@ -1873,6 +2484,14 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
         s_counters.usb_aggregate_min_bytes == UINT32_MAX ? 0U : s_counters.usb_aggregate_min_bytes;
     status->usb_aggregate_avg_bytes = s_counters.usb_complete_count ?
         (uint32_t)(s_counters.usb_aggregate_total_bytes / s_counters.usb_complete_count) : 0U;
+    status->raw_pack_impl = s_counters.raw_pack_impl;
+    status->raw_pack_validated = s_counters.raw_pack_validated;
+    status->raw_direct_pack_count = s_counters.raw_direct_pack_count;
+    status->raw_direct_pack_avg_us = s_counters.raw_direct_pack_avg_us;
+    status->raw_direct_pack_max_us = s_counters.raw_direct_pack_max_us;
+    status->raw_lut_pack_count = s_counters.raw_lut_pack_count;
+    status->raw_lut_pack_avg_us = s_counters.raw_lut_pack_avg_us;
+    status->raw_lut_pack_max_us = s_counters.raw_lut_pack_max_us;
 }
 
 esp_err_t hbprobe_la_init(void)
@@ -1890,6 +2509,8 @@ esp_err_t hbprobe_la_init(void)
     ESP_RETURN_ON_FALSE(s_raw_free_q && s_raw_ready_q && s_comp_free_q &&
                         s_comp_unsynced_q && s_comp_synced_q && s_usb_free_q,
                         ESP_ERR_NO_MEM, TAG, "no LA queue memory");
+    ESP_RETURN_ON_ERROR(hbprobe_la_select_raw_pack_impl(), TAG,
+                        "select raw pack implementation failed");
 
     xTaskCreatePinnedToCore(hbprobe_la_encode_task, "la_encode", 8192, NULL, 8,
                             &s_encode_task, 1);
@@ -2001,6 +2622,17 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_PATTERN_INFO: {
         static hbprobe_la_pattern_info_t info;
         hbprobe_la_pattern_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+
+    case HBPROBE_REQ_LA_PACK_BENCH: {
+        static hbprobe_la_pack_bench_info_t info;
+        uint32_t pattern = request->wValue;
+        uint32_t iterations = request->wIndex;
+        esp_err_t ret = hbprobe_la_run_pack_bench(pattern, iterations, &info);
+        if (ret != ESP_OK) {
+            info.last_error = (uint32_t)ret;
+        }
         return tud_control_xfer(rhport, request, &info, sizeof(info));
     }
 
