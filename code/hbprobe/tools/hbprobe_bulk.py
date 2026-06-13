@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import array
 import os
 import struct
 import sys
@@ -44,6 +45,7 @@ REQ_GET_SWD_DELAY = 0x0C
 REQ_GPIO_PIN_TEST = 0x0F
 REQ_GPIO_PIN_READ = 0x10
 REQ_BOOT_ROM_EP0 = 0x11
+REQ_USB_DEBUG_STATUS = 0x12
 REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
@@ -96,11 +98,13 @@ CTRL_IN = 0xC0
 
 STATS_FMT = "<IHHQQQQQII"
 STATS_MAGIC = 0x48535034
+USB_DEBUG_STATUS_FMT = "<IHH" + ("I" * 17)
+USB_DEBUG_STATUS_MAGIC = 0x48425547
 SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHHIIIIIQQQIIIIIIII"
+LA_STATUS_FMT = "<IHHIIIIIQQQIIIIIIIIIIII"
 LA_STATUS_MAGIC = 0x4C415348
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
@@ -112,6 +116,7 @@ GPIO_PIN_READ_FMT = "<IHH"
 GPIO_PIN_READ_MAGIC = 0x4750494F
 LA_FRAME_HEADER_FMT = "<IHHIIIIIIIIQ"
 LA_FRAME_MAGIC = 0x314C4248
+LA_FRAME_HEADER_SIZE = struct.calcsize(LA_FRAME_HEADER_FMT)
 TRACE_INFO_FMT = "<" + "I" * 8
 TRACE_RECORD_FMT = "<HHI"
 TRACE_RECORD_SIZE = struct.calcsize(TRACE_RECORD_FMT)
@@ -182,6 +187,23 @@ def ctrl_stats(dev):
     return dict(zip(keys, stats))
 
 
+def ctrl_usb_debug_status(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_USB_DEBUG_STATUS, 0, 0,
+                                  struct.calcsize(USB_DEBUG_STATUS_FMT)))
+    values = struct.unpack(USB_DEBUG_STATUS_FMT, raw)
+    if values[0] != USB_DEBUG_STATUS_MAGIC:
+        raise RuntimeError("bad USB debug status magic")
+    keys = (
+        "magic", "version", "reserved", "mounted", "suspended", "ready",
+        "speed", "vendor_open_mask", "reset_count", "open_calls",
+        "open_failures", "dap_open_calls", "bridge_open_calls",
+        "la_open_calls", "last_open_itf", "last_open_num_eps",
+        "last_open_return_len", "last_open_failed_ep", "opened_out_ep_mask",
+        "opened_in_ep_mask",
+    )
+    return dict(zip(keys, values))
+
+
 def ctrl_set_swd_io_mode(dev, mode, clock_khz):
     dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_IO_MODE, mode, clock_khz, None)
 
@@ -235,6 +257,8 @@ def ctrl_la_status(dev):
         "raw_bytes", "compressed_bytes", "usb_bytes", "frames",
         "rx_overflow", "comp_overflow", "usb_overflow", "active",
         "usb_open", "usb_inflight", "last_error",
+        "psram_free_bytes", "psram_largest_free_block",
+        "internal_free_bytes", "internal_largest_free_block",
     )
     return dict(zip(keys, values))
 
@@ -621,8 +645,7 @@ def la_debug_pattern_capture(args):
 
 
 def parse_la_frame(data):
-    header_size = struct.calcsize(LA_FRAME_HEADER_FMT)
-    if len(data) < header_size:
+    if len(data) < LA_FRAME_HEADER_SIZE:
         raise RuntimeError(f"short LA frame: {len(data)} bytes")
     values = struct.unpack_from(LA_FRAME_HEADER_FMT, data, 0)
     if values[0] != LA_FRAME_MAGIC:
@@ -635,8 +658,38 @@ def parse_la_frame(data):
     return dict(zip(keys, values))
 
 
+def read_la_frame(dev, chunk_size, timeout_ms):
+    data = bytearray()
+    while len(data) < LA_FRAME_HEADER_SIZE:
+        data.extend(usb_bulk_read_direct(dev, EP_LA_IN0, INTERFACE_LA, chunk_size, timeout_ms))
+
+    header = parse_la_frame(data)
+    expected_len = header["header_len"] + header["payload_len"]
+    if expected_len < LA_FRAME_HEADER_SIZE:
+        raise RuntimeError(f"invalid LA frame length: {expected_len}")
+
+    while len(data) < expected_len:
+        need = expected_len - len(data)
+        data.extend(usb_bulk_read_direct(dev, EP_LA_IN0, INTERFACE_LA, min(chunk_size, need), timeout_ms))
+
+    if len(data) > expected_len:
+        raise RuntimeError(
+            f"LA frame read overrun: got {len(data)} bytes, expected {expected_len}; "
+            "reduce --chunk-size or use exact transfer reads"
+        )
+    return bytes(data), header
+
+
+def usb_bulk_read_direct(dev, ep, interface, length, timeout_ms):
+    """Bypass PyUSB endpoint lookup, which fails on macOS when SET_CONFIGURATION stalls."""
+    buff = array.array("B", [0]) * length
+    handle = dev._ctx.managed_open()
+    transferred = dev._ctx.backend.bulk_read(handle, ep, interface, buff, timeout_ms)
+    return buff[:transferred].tobytes()
+
+
 def la_capture(args):
-    dev = find_device(INTERFACE_LA)
+    dev = find_device(INTERFACE_LA, claim=True, configure=False)
     ctrl_la_reset(dev)
     ctrl_la_start(dev, args.sample_rate_hz)
     print("la-start:", ctrl_la_status(dev))
@@ -646,17 +699,17 @@ def la_capture(args):
     total_wire = 0
     try:
         while time.perf_counter() < deadline:
-            data = bytes(dev.read(EP_LA_IN0, args.chunk_size, timeout=args.timeout_ms))
-            frame = parse_la_frame(data)
+            data, frame = read_la_frame(dev, args.chunk_size, args.timeout_ms)
             frames += 1
             total_raw += frame["raw_len"]
             total_wire += len(data)
-            ratio = frame["raw_len"] / len(data) if data else 0.0
-            print(
-                f"frame={frame['sequence']} samples={frame['sample_count']} "
-                f"raw={frame['raw_len']} wire={len(data)} ratio={ratio:.2f} "
-                f"flags=0x{frame['flags']:08x} rx_overflow={frame['rx_overflow']}"
-            )
+            if not args.quiet:
+                ratio = frame["raw_len"] / len(data) if data else 0.0
+                print(
+                    f"frame={frame['sequence']} samples={frame['sample_count']} "
+                    f"raw={frame['raw_len']} wire={len(data)} ratio={ratio:.2f} "
+                    f"flags=0x{frame['flags']:08x} rx_overflow={frame['rx_overflow']}"
+                )
     finally:
         ctrl_la_stop(dev)
         print("la-stop:", ctrl_la_status(dev))
@@ -665,6 +718,19 @@ def la_capture(args):
     print(rate_line("P4 -> PC LA compressed", total_wire, elapsed))
     if total_wire:
         print(f"aggregate compression ratio: {total_raw / total_wire:.2f}x over {frames} frames")
+
+
+def la_capture_pattern(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    try:
+        ctrl_la_pattern_start(dev, args.pattern_mode, args.pattern_frequency_hz)
+        print("pattern-start:", ctrl_la_pattern_info(dev))
+        time.sleep(args.pattern_settle_seconds)
+        la_capture(args)
+    finally:
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        ctrl_la_pattern_stop(dev)
+        print("pattern-stop:", ctrl_la_pattern_info(dev))
 
 
 def ctrl_set_swd_delay(dev, selector, delay):
@@ -1181,10 +1247,11 @@ def main():
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
+        "usb-debug-status",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
-        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder",
+        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-capture-pattern", "la-debug-reorder",
         "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
         "la-pattern-start", "la-pattern-stop", "la-pattern-info",
@@ -1193,6 +1260,8 @@ def main():
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
     parser.add_argument("--timeout-ms", type=int, default=2000)
+    parser.add_argument("--quiet", action="store_true",
+                        help="suppress per-frame LA capture logs")
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for async endpoints")
     parser.add_argument("--mode", choices=sorted(SWD_IO_MODES), default="dedicated",
@@ -1272,8 +1341,15 @@ def main():
     if args.direction == "la-debug-pattern":
         la_debug_pattern_capture(args)
         return
+    if args.direction == "la-capture-pattern":
+        la_capture_pattern(args)
+        return
     if args.direction == "la-capture":
         la_capture(args)
+        return
+    if args.direction == "usb-debug-status":
+        dev = find_device(claim=False, configure=False)
+        print(ctrl_usb_debug_status(dev))
         return
     if args.direction == "gpio-pin":
         gpio_pin_test(args)

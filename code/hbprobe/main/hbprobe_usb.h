@@ -39,6 +39,7 @@
 #define HBPROBE_REQ_GPIO_PIN_TEST 0x0F
 #define HBPROBE_REQ_GPIO_PIN_READ 0x10
 #define HBPROBE_REQ_BOOT_ROM_EP0 0x11
+#define HBPROBE_REQ_USB_DEBUG_STATUS 0x12
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -87,6 +88,31 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint16_t version;
+    uint16_t reserved;
+    uint32_t mounted;
+    uint32_t suspended;
+    uint32_t ready;
+    uint32_t speed;
+    uint32_t vendor_open_mask;
+    uint32_t reset_count;
+    uint32_t open_calls;
+    uint32_t open_failures;
+    uint32_t dap_open_calls;
+    uint32_t bridge_open_calls;
+    uint32_t la_open_calls;
+    uint32_t last_open_itf;
+    uint32_t last_open_num_eps;
+    uint32_t last_open_return_len;
+    uint32_t last_open_failed_ep;
+    uint32_t opened_out_ep_mask;
+    uint32_t opened_in_ep_mask;
+} hbprobe_usb_debug_status_t;
+
+#define HBPROBE_USB_DEBUG_STATUS_MAGIC 0x48425547u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
     uint16_t state;
     uint32_t sample_rate_hz;
     uint32_t channel_mask;
@@ -104,6 +130,10 @@ typedef struct __attribute__((packed)) {
     uint32_t usb_open;
     uint32_t usb_inflight;
     uint32_t last_error;
+    uint32_t psram_free_bytes;
+    uint32_t psram_largest_free_block;
+    uint32_t internal_free_bytes;
+    uint32_t internal_largest_free_block;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u

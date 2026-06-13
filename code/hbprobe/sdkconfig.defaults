@@ -2,8 +2,19 @@ CONFIG_IDF_TARGET="esp32p4"
 CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
 CONFIG_ESP32P4_REV_MIN_0=y
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_FREERTOS_HZ=1000
+
+# Enable external PSRAM on ESP32-P4. LA compressed frame blocks are allocated
+# explicitly with MALLOC_CAP_SPIRAM, so keep normal malloc() internal by default.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y
+CONFIG_SPIRAM_BOOT_INIT=y
+CONFIG_SPIRAM_MEMTEST=y
 
 # Keep runtime logs off the board UART pins. Flashing still uses the ROM
 # bootloader UART path, while firmware status prints move to USB Serial/JTAG.

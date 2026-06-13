@@ -553,6 +553,11 @@ static esp_err_t hbprobe_la_alloc_buffers(void)
             s_comp_blocks[i].data = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
                                                              HBPROBE_LA_COMP_BLOCK_SIZE,
                                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_comp_blocks[i].data == NULL) {
+                s_comp_blocks[i].data = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                                 HBPROBE_LA_COMP_BLOCK_SIZE,
+                                                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            }
             ESP_RETURN_ON_FALSE(s_comp_blocks[i].data, ESP_ERR_NO_MEM, TAG, "no compressed block memory");
         }
     }
@@ -1261,6 +1266,11 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
     status->usb_open = s_usb_open ? 1U : 0U;
     status->usb_inflight = s_usb_inflight ? 1U : 0U;
     status->last_error = s_counters.last_error;
+    status->psram_free_bytes = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    status->psram_largest_free_block = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    status->internal_free_bytes = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    status->internal_largest_free_block =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 
 esp_err_t hbprobe_la_init(void)

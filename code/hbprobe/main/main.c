@@ -69,6 +69,18 @@ uint16_t hbprobe_usb_ms_os_20_descriptor_len(void);
 static volatile hbprobe_mode_t s_mode = HBPROBE_MODE_IDLE;
 static volatile hbprobe_cdc_mode_t s_cdc_mode = HBPROBE_CDC_MODE_UART;
 static volatile uint32_t s_vendor_open_mask = 0;
+static volatile uint32_t s_usb_debug_reset_count = 0;
+static volatile uint32_t s_usb_debug_open_calls = 0;
+static volatile uint32_t s_usb_debug_open_failures = 0;
+static volatile uint32_t s_usb_debug_dap_open_calls = 0;
+static volatile uint32_t s_usb_debug_bridge_open_calls = 0;
+static volatile uint32_t s_usb_debug_la_open_calls = 0;
+static volatile uint32_t s_usb_debug_last_open_itf = 0xFFFFFFFFU;
+static volatile uint32_t s_usb_debug_last_open_num_eps = 0;
+static volatile uint32_t s_usb_debug_last_open_return_len = 0;
+static volatile uint32_t s_usb_debug_last_open_failed_ep = 0;
+static volatile uint32_t s_usb_debug_opened_out_ep_mask = 0;
+static volatile uint32_t s_usb_debug_opened_in_ep_mask = 0;
 static hbprobe_stats_t s_stats;
 static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
 static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
@@ -440,6 +452,31 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         s_stats.usb_speed = tud_speed_get();
         return tud_control_xfer(rhport, request, &s_stats, sizeof(s_stats));
 
+    case HBPROBE_REQ_USB_DEBUG_STATUS: {
+        static hbprobe_usb_debug_status_t status;
+        status.magic = HBPROBE_USB_DEBUG_STATUS_MAGIC;
+        status.version = 1;
+        status.reserved = 0;
+        status.mounted = tud_mounted() ? 1U : 0U;
+        status.suspended = tud_suspended() ? 1U : 0U;
+        status.ready = tud_ready() ? 1U : 0U;
+        status.speed = tud_speed_get();
+        status.vendor_open_mask = s_vendor_open_mask;
+        status.reset_count = s_usb_debug_reset_count;
+        status.open_calls = s_usb_debug_open_calls;
+        status.open_failures = s_usb_debug_open_failures;
+        status.dap_open_calls = s_usb_debug_dap_open_calls;
+        status.bridge_open_calls = s_usb_debug_bridge_open_calls;
+        status.la_open_calls = s_usb_debug_la_open_calls;
+        status.last_open_itf = s_usb_debug_last_open_itf;
+        status.last_open_num_eps = s_usb_debug_last_open_num_eps;
+        status.last_open_return_len = s_usb_debug_last_open_return_len;
+        status.last_open_failed_ep = s_usb_debug_last_open_failed_ep;
+        status.opened_out_ep_mask = s_usb_debug_opened_out_ep_mask;
+        status.opened_in_ep_mask = s_usb_debug_opened_in_ep_mask;
+        return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
     case HBPROBE_REQ_SET_CDC_MODE:
         if (request->wValue <= HBPROBE_CDC_MODE_BIDIR) {
             s_cdc_mode = (hbprobe_cdc_mode_t)request->wValue;
@@ -591,6 +628,7 @@ static void la_reset(uint8_t rhport)
 {
     (void)rhport;
     s_vendor_open_mask = 0;
+    s_usb_debug_reset_count++;
     DAP_queue_init(&s_dap_cmd_queue);
     s_dap_response_idle = true;
     hbprobe_la_set_usb_open(false);
@@ -634,6 +672,19 @@ static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, 
         return 0;
     }
 
+    s_usb_debug_open_calls++;
+    s_usb_debug_last_open_itf = desc_intf->bInterfaceNumber;
+    s_usb_debug_last_open_num_eps = desc_intf->bNumEndpoints;
+    s_usb_debug_last_open_return_len = 0;
+    s_usb_debug_last_open_failed_ep = 0;
+    if (desc_intf->bInterfaceNumber == DAP_ITF) {
+        s_usb_debug_dap_open_calls++;
+    } else if (desc_intf->bInterfaceNumber == BRIDGE_ITF) {
+        s_usb_debug_bridge_open_calls++;
+    } else if (desc_intf->bInterfaceNumber == LA_ITF) {
+        s_usb_debug_la_open_calls++;
+    }
+
     uint8_t const *p_desc = (uint8_t const *)desc_intf + desc_intf->bLength;
     uint8_t const *desc_end = (uint8_t const *)desc_intf + max_len;
 
@@ -641,6 +692,7 @@ static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, 
         uint8_t const len = p_desc[0];
         uint8_t const type = p_desc[1];
         if (len == 0 || p_desc + len > desc_end) {
+            s_usb_debug_open_failures++;
             return 0;
         }
         if (type == TUSB_DESC_INTERFACE) {
@@ -649,7 +701,16 @@ static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, 
         if (type == TUSB_DESC_ENDPOINT) {
             tusb_desc_endpoint_t const *desc_ep = (tusb_desc_endpoint_t const *)p_desc;
             if (vendor_ep_supported(desc_ep->bEndpointAddress)) {
-                TU_ASSERT(usbd_edpt_open(rhport, desc_ep), 0);
+                if (!usbd_edpt_open(rhport, desc_ep)) {
+                    s_usb_debug_last_open_failed_ep = desc_ep->bEndpointAddress;
+                    s_usb_debug_open_failures++;
+                    return 0;
+                }
+                if (tu_edpt_dir(desc_ep->bEndpointAddress) == TUSB_DIR_IN) {
+                    s_usb_debug_opened_in_ep_mask |= BIT(desc_ep->bEndpointAddress & 0x0FU);
+                } else {
+                    s_usb_debug_opened_out_ep_mask |= BIT(desc_ep->bEndpointAddress & 0x0FU);
+                }
             }
         }
         p_desc += len;
@@ -660,7 +721,8 @@ static uint16_t la_open(uint8_t rhport, tusb_desc_interface_t const *desc_intf, 
         hbprobe_la_set_usb_open(true);
     }
     sink_submit_all_out();
-    return (uint16_t)(p_desc - (uint8_t const *)desc_intf);
+    s_usb_debug_last_open_return_len = (uint16_t)(p_desc - (uint8_t const *)desc_intf);
+    return (uint16_t)s_usb_debug_last_open_return_len;
 }
 
 static bool la_control_xfer_cb(uint8_t rhport, uint8_t stage,
