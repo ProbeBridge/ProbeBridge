@@ -37,6 +37,11 @@
 static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 
 #define HBPROBE_SWD_TRACE_BUFFER_SIZE 128U
+#define HBPROBE_SWD_BENCH_MAGIC 0x5344424dU
+#define HBPROBE_SWD_BENCH_VERSION 1U
+#define HBPROBE_SWD_BENCH_MAX_ITERATIONS 1000000U
+#define HBPROBE_SWD_BENCH_STATUS_NOT_DEDICATED (1U << 0)
+#define HBPROBE_SWD_BENCH_STATUS_CAPPED (1U << 1)
 
 enum {
   HBPROBE_SWD_TRACE_TRANSFER_START = 1U,
@@ -58,6 +63,10 @@ static volatile uint32_t s_swd_trace_armed_once;
 static volatile uint32_t s_swd_trace_active;
 static volatile uint32_t s_swd_trace_captured;
 static uint32_t s_swd_trace_timer_freq_hz;
+static volatile uint32_t s_swd_bench_phase_active;
+static uint32_t s_swd_bench_request_cycles;
+static uint32_t s_swd_bench_ack_cycles;
+static uint32_t s_swd_bench_data_cycles;
 
 static inline uint32_t IRAM_ATTR hbprobe_swd_trace_tick(void)
 {
@@ -809,6 +818,8 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   uint32_t n;
   uint32_t swdio_level = 1U;
   bool trace_active = hbprobe_swd_trace_begin_if_armed(request);
+  bool bench_active = s_swd_bench_phase_active != 0U;
+  uint32_t bench_phase_start = bench_active ? hbprobe_swd_trace_tick() : 0U;
 
   /* Packet Request */
   PIN_SWDIO_FAST_SET();
@@ -831,6 +842,10 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   SW_WRITE_BIT_FAST_TRACK(1U, swdio_level);             /* Park Bit */
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_REQUEST_END, (uint16_t)(parity & 1U));
+  }
+  if (bench_active) {
+    s_swd_bench_request_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
+    bench_phase_start = hbprobe_swd_trace_tick();
   }
 
   /* Turnaround */
@@ -860,6 +875,10 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   ack |= bit << 2;
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_VALUE, (uint16_t)ack);
+  }
+  if (bench_active) {
+    s_swd_bench_ack_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
+    bench_phase_start = hbprobe_swd_trace_tick();
   }
 
   if (ack == DAP_TRANSFER_OK) {
@@ -961,6 +980,10 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
       SW_WRITE_BIT_FAST_TRACK(parity, swdio_level);
     }
 
+    if (bench_active) {
+      s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
+    }
+
     if (request & DAP_TRANSFER_TIMESTAMP) {
       DAP_Data.timestamp = TIMESTAMP_GET();
     }
@@ -1000,6 +1023,9 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
     }
     PIN_SWDIO_FAST_SET();
     swdio_level = 1U;
+    if (bench_active) {
+      s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
+    }
     if (trace_active) {
       hbprobe_swd_trace_finish((uint8_t)ack);
     }
@@ -1011,10 +1037,159 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   }
   PIN_SWDIO_OUT_ENABLE();
   PIN_SWDIO_FAST_SET();
+  if (bench_active) {
+    s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
+  }
   if (trace_active) {
     hbprobe_swd_trace_finish((uint8_t)ack);
   }
   return (uint8_t)ack;
+}
+
+static inline void hbprobe_swd_bench_count_ack(hbprobe_swd_bench_result_t *result, uint8_t ack)
+{
+  switch (ack) {
+    case DAP_TRANSFER_OK:
+      result->ok_count++;
+      break;
+    case DAP_TRANSFER_WAIT:
+      result->wait_count++;
+      break;
+    case DAP_TRANSFER_FAULT:
+      result->fault_count++;
+      break;
+    case DAP_TRANSFER_ERROR:
+      result->error_count++;
+      break;
+    default:
+      result->protocol_count++;
+      break;
+  }
+}
+
+static uint32_t hbprobe_swd_trace_timer_freq(void)
+{
+  hbprobe_swd_trace_info_t info;
+  hbprobe_swd_trace_get_info(&info);
+  return info.timer_freq_hz;
+}
+
+void hbprobe_swd_bench_single_transfer(uint32_t request, uint32_t write_data,
+                                       uint32_t iterations,
+                                       hbprobe_swd_bench_result_t *result)
+{
+  if (result == NULL) {
+    return;
+  }
+
+  uint32_t status = 0U;
+  if (iterations == 0U) {
+    iterations = 1U;
+  }
+  if (iterations > HBPROBE_SWD_BENCH_MAX_ITERATIONS) {
+    iterations = HBPROBE_SWD_BENCH_MAX_ITERATIONS;
+    status |= HBPROBE_SWD_BENCH_STATUS_CAPPED;
+  }
+
+  request &= (DAP_TRANSFER_APnDP | DAP_TRANSFER_RnW | DAP_TRANSFER_A2 | DAP_TRANSFER_A3);
+
+  *result = (hbprobe_swd_bench_result_t) {
+    .magic = HBPROBE_SWD_BENCH_MAGIC,
+    .version = HBPROBE_SWD_BENCH_VERSION,
+    .status = status,
+    .request = request,
+    .write_data = write_data,
+    .iterations = iterations,
+    .timer_freq_hz = hbprobe_swd_trace_timer_freq(),
+    .io_mode = (uint32_t)hbprobe_swd_io_mode_get(),
+    .dedicated_enabled = hbprobe_dedicated_io_enabled() ? 1U : 0U,
+    .fast_clock = DAP_Data.fast_clock,
+    .turnaround = DAP_Data.swd_conf.turnaround,
+    .idle_cycles = DAP_Data.transfer.idle_cycles,
+    .min_cycles = UINT32_MAX,
+    .request_min_cycles = UINT32_MAX,
+    .ack_min_cycles = UINT32_MAX,
+    .data_min_cycles = UINT32_MAX,
+    .overhead_min_cycles = UINT32_MAX,
+  };
+
+  if (hbprobe_swd_io_mode_get() != HBPROBE_SWD_IO_DEDICATED || !hbprobe_dedicated_io_enabled()) {
+    result->status |= HBPROBE_SWD_BENCH_STATUS_NOT_DEDICATED;
+    result->min_cycles = 0U;
+    result->request_min_cycles = 0U;
+    result->ack_min_cycles = 0U;
+    result->data_min_cycles = 0U;
+    result->overhead_min_cycles = 0U;
+    return;
+  }
+
+  hbprobe_swd_trace_disable();
+
+  volatile uint32_t overhead_sink = 0U;
+  for (uint32_t i = 0U; i < iterations; i++) {
+    uint32_t start = hbprobe_swd_trace_tick();
+    overhead_sink ^= i;
+    uint32_t cycles = hbprobe_swd_trace_tick() - start;
+    result->overhead_total_cycles += cycles;
+    if (cycles < result->overhead_min_cycles) {
+      result->overhead_min_cycles = cycles;
+    }
+    if (cycles > result->overhead_max_cycles) {
+      result->overhead_max_cycles = cycles;
+    }
+  }
+
+  for (uint32_t i = 0U; i < iterations; i++) {
+    uint32_t data = write_data;
+    s_swd_bench_request_cycles = 0U;
+    s_swd_bench_ack_cycles = 0U;
+    s_swd_bench_data_cycles = 0U;
+    s_swd_bench_phase_active = 1U;
+    uint32_t start = hbprobe_swd_trace_tick();
+    uint8_t ack = SWD_TransferFast(request, &data);
+    uint32_t cycles = hbprobe_swd_trace_tick() - start;
+    s_swd_bench_phase_active = 0U;
+    uint32_t request_cycles = s_swd_bench_request_cycles;
+    uint32_t ack_cycles = s_swd_bench_ack_cycles;
+    uint32_t data_cycles = s_swd_bench_data_cycles;
+
+    result->total_cycles += cycles;
+    if (cycles < result->min_cycles) {
+      result->min_cycles = cycles;
+    }
+    if (cycles > result->max_cycles) {
+      result->max_cycles = cycles;
+    }
+
+    result->request_total_cycles += request_cycles;
+    if (request_cycles < result->request_min_cycles) {
+      result->request_min_cycles = request_cycles;
+    }
+    if (request_cycles > result->request_max_cycles) {
+      result->request_max_cycles = request_cycles;
+    }
+
+    result->ack_total_cycles += ack_cycles;
+    if (ack_cycles < result->ack_min_cycles) {
+      result->ack_min_cycles = ack_cycles;
+    }
+    if (ack_cycles > result->ack_max_cycles) {
+      result->ack_max_cycles = ack_cycles;
+    }
+
+    result->data_total_cycles += data_cycles;
+    if (data_cycles < result->data_min_cycles) {
+      result->data_min_cycles = data_cycles;
+    }
+    if (data_cycles > result->data_max_cycles) {
+      result->data_max_cycles = data_cycles;
+    }
+    result->last_ack = ack;
+    result->last_data = data;
+    hbprobe_swd_bench_count_ack(result, ack);
+  }
+
+  (void)overhead_sink;
 }
 
 

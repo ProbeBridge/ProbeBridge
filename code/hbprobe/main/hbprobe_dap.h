@@ -94,6 +94,43 @@ typedef struct __attribute__((packed)) {
     uint32_t captured;
 } hbprobe_swd_trace_info_t;
 
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t status;
+    uint32_t request;
+    uint32_t write_data;
+    uint32_t iterations;
+    uint32_t timer_freq_hz;
+    uint32_t io_mode;
+    uint32_t dedicated_enabled;
+    uint32_t fast_clock;
+    uint32_t turnaround;
+    uint32_t idle_cycles;
+    uint32_t ok_count;
+    uint32_t wait_count;
+    uint32_t fault_count;
+    uint32_t error_count;
+    uint32_t protocol_count;
+    uint32_t last_ack;
+    uint32_t last_data;
+    uint32_t min_cycles;
+    uint32_t max_cycles;
+    uint64_t total_cycles;
+    uint32_t request_min_cycles;
+    uint32_t request_max_cycles;
+    uint64_t request_total_cycles;
+    uint32_t ack_min_cycles;
+    uint32_t ack_max_cycles;
+    uint64_t ack_total_cycles;
+    uint32_t data_min_cycles;
+    uint32_t data_max_cycles;
+    uint64_t data_total_cycles;
+    uint32_t overhead_min_cycles;
+    uint32_t overhead_max_cycles;
+    uint64_t overhead_total_cycles;
+} hbprobe_swd_bench_result_t;
+
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
 void hbprobe_swd_io_clock_update(uint32_t clock_hz);
@@ -116,3 +153,6 @@ void hbprobe_swd_trace_disable(void);
 void hbprobe_swd_trace_clear(void);
 void hbprobe_swd_trace_get_info(hbprobe_swd_trace_info_t *info);
 uint32_t hbprobe_swd_trace_read(uint32_t offset, uint8_t *data, uint32_t length);
+void hbprobe_swd_bench_single_transfer(uint32_t request, uint32_t write_data,
+                                       uint32_t iterations,
+                                       hbprobe_swd_bench_result_t *result);

@@ -54,6 +54,7 @@ DAP_VENDOR_TRACE_DISABLE = 0x87
 DAP_VENDOR_TRACE_CLEAR = 0x88
 DAP_VENDOR_TRACE_GET_INFO = 0x89
 DAP_VENDOR_TRACE_READ = 0x8A
+DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER = 0x8B
 
 DAP_CONNECT = 0x02
 DAP_TRANSFER_CONFIGURE = 0x04
@@ -86,6 +87,8 @@ SWD_DELAY_MAGIC = 0x53445744
 TRACE_INFO_FMT = "<" + "I" * 8
 TRACE_RECORD_FMT = "<HHI"
 TRACE_RECORD_SIZE = struct.calcsize(TRACE_RECORD_FMT)
+SWD_BENCH_FMT = "<" + ("I" * 21) + "Q" + ("I" * 2) + "Q" + ("I" * 2) + "Q" + ("I" * 2) + "Q" + ("I" * 2) + "Q"
+SWD_BENCH_MAGIC = 0x5344424D
 TRACE_TAGS = {
     1: "TRANSFER_START",
     2: "REQUEST_END",
@@ -286,6 +289,90 @@ def dap_swd_read_dp_idcode(dev, timeout_ms):
         "data": data,
         "raw": response,
     }
+
+
+def dap_swd_bench_single_transfer(dev, swd_request, write_data, iterations, timeout_ms):
+    packet = bytearray([DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER])
+    packet += struct.pack("<III", swd_request, write_data, iterations)
+    response = dap_command(dev, packet, timeout_ms)
+    size = struct.calcsize(SWD_BENCH_FMT)
+    if len(response) < 1 + size or response[0] != DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER:
+        raise RuntimeError(f"SWD bench command failed: {response.hex()}")
+    values = struct.unpack_from(SWD_BENCH_FMT, response, 1)
+    keys = (
+        "magic", "version", "status", "request", "write_data", "iterations",
+        "timer_freq_hz", "io_mode", "dedicated_enabled", "fast_clock",
+        "turnaround", "idle_cycles", "ok_count", "wait_count", "fault_count",
+        "error_count", "protocol_count", "last_ack", "last_data",
+        "min_cycles", "max_cycles", "total_cycles",
+        "request_min_cycles", "request_max_cycles", "request_total_cycles",
+        "ack_min_cycles", "ack_max_cycles", "ack_total_cycles",
+        "data_min_cycles", "data_max_cycles", "data_total_cycles",
+        "overhead_min_cycles", "overhead_max_cycles", "overhead_total_cycles",
+    )
+    result = dict(zip(keys, values))
+    if result["magic"] != SWD_BENCH_MAGIC:
+        raise RuntimeError(f"bad SWD bench magic: 0x{result['magic']:08x}")
+    return result
+
+
+def cycles_to_ns(cycles, freq_hz):
+    return (cycles * 1_000_000_000) / freq_hz if freq_hz else 0.0
+
+
+def swd_bench_average(result, total_key):
+    iterations = result["iterations"] or 1
+    return result[total_key] / iterations
+
+
+def print_swd_bench(result):
+    freq = result["timer_freq_hz"]
+    iterations = result["iterations"] or 1
+    print(
+        f"request=0x{result['request']:02x} iterations={iterations} "
+        f"status=0x{result['status']:08x} timer={freq}Hz"
+    )
+    print(
+        f"ack ok/wait/fault/error/protocol="
+        f"{result['ok_count']}/{result['wait_count']}/{result['fault_count']}/"
+        f"{result['error_count']}/{result['protocol_count']} "
+        f"last_ack=0x{result['last_ack']:02x} last_data=0x{result['last_data']:08x}"
+    )
+    print(
+        f"io_mode={result['io_mode']} dedicated={result['dedicated_enabled']} "
+        f"fast_clock={result['fast_clock']} turnaround={result['turnaround']} idle={result['idle_cycles']}"
+    )
+
+    rows = (
+        ("total", "total_cycles", "min_cycles", "max_cycles"),
+        ("request", "request_total_cycles", "request_min_cycles", "request_max_cycles"),
+        ("turnaround_ack", "ack_total_cycles", "ack_min_cycles", "ack_max_cycles"),
+        ("data_parity_turnaround", "data_total_cycles", "data_min_cycles", "data_max_cycles"),
+        ("measure_overhead", "overhead_total_cycles", "overhead_min_cycles", "overhead_max_cycles"),
+    )
+    print("phase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns")
+    for name, total_key, min_key, max_key in rows:
+        avg_cycles = swd_bench_average(result, total_key)
+        min_cycles = result[min_key]
+        max_cycles = result[max_key]
+        print(
+            f"{name},{avg_cycles:.3f},{min_cycles},{max_cycles},"
+            f"{cycles_to_ns(avg_cycles, freq):.1f},"
+            f"{cycles_to_ns(min_cycles, freq):.1f},"
+            f"{cycles_to_ns(max_cycles, freq):.1f}"
+        )
+
+
+def swd_bench_transfer(dev, args):
+    if not args.skip_mode:
+        ctrl_set_swd_io_mode(dev, SWD_IO_MODES["dedicated"], args.clock_khz)
+    if not args.skip_dap_init:
+        dap_swd_init(dev, args.clock_khz * 1000, args.timeout_ms)
+
+    result = dap_swd_bench_single_transfer(
+        dev, args.swd_request, args.write_data, args.iterations, args.timeout_ms
+    )
+    print_swd_bench(result)
 
 
 def trace_bytes(dev, info, timeout_ms):
@@ -609,7 +696,7 @@ def main():
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
-        "swd-trace-idcode"
+        "swd-trace-idcode", "swd-bench-transfer"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -624,6 +711,12 @@ def main():
                         help="SWD delay selector: 0 clear, 1 line, 2 write, 3 read, 4 cycle, 5 all")
     parser.add_argument("--delay", type=int, default=0,
                         help="SWD delay override value")
+    parser.add_argument("--iterations", type=int, default=1000,
+                        help="benchmark iterations for swd-bench-transfer")
+    parser.add_argument("--swd-request", type=lambda value: int(value, 0), default=0x02,
+                        help="raw SWD transfer request bits, default 0x02 for DP IDCODE read")
+    parser.add_argument("--write-data", type=lambda value: int(value, 0), default=0,
+                        help="write data used when --swd-request is a write transfer")
     parser.add_argument("--offset", type=int, default=0,
                         help="trace-read byte offset")
     parser.add_argument("--length", type=int, default=255,
@@ -706,6 +799,8 @@ def main():
         sys.stdout.buffer.write(data)
     elif args.direction == "swd-trace-idcode":
         swd_trace_idcode(dev, args)
+    elif args.direction == "swd-bench-transfer":
+        swd_bench_transfer(dev, args)
     elif args.direction == "in":
         test_in(dev, args.seconds, args.chunk_size, args.timeout_ms)
     elif args.direction == "echo":
