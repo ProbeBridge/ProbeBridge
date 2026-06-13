@@ -43,6 +43,10 @@ typedef struct __attribute__((packed)) {
     uint32_t write_32_calls;
     uint32_t byte_data_fail;
     uint32_t last_read_transform;
+    uint32_t dedicated_enabled;
+    uint32_t dedicated_out_mask;
+    uint32_t dedicated_in_mask;
+    int32_t dedicated_init_err;
 } hbprobe_swd_spi_status_t;
 
 typedef enum {
@@ -51,6 +55,7 @@ typedef enum {
     HBPROBE_SWD_IO_SPI_REQ = 2,
     HBPROBE_SWD_IO_SPI_RX32 = 3,
     HBPROBE_SWD_IO_SPI_BYTE = 4,
+    HBPROBE_SWD_IO_DEDICATED = 5,
 } hbprobe_swd_io_mode_t;
 
 typedef struct __attribute__((packed)) {

@@ -1,9 +1,118 @@
 #include <stdint.h>
+#include <stdbool.h>
+#include <inttypes.h>
+#include <string.h>
 
 #include "DAP.h"
+#include "hbprobe_dap.h"
+#include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "soc/lp_system_reg.h"
+#include "soc/soc.h"
+
+#define HBPROBE_VENDOR_MAGIC 0x48535042U
+#define HBPROBE_BOOT_ROM_KEY 0x42U
+#define HBPROBE_BOOT_ROM_DELAY_MS 200U
+
+static const char *TAG = "hbprobe_vendor";
+static volatile bool s_boot_rom_pending;
+
+void hbprobe_vendor_link_anchor(void)
+{
+}
+
+static uint32_t hbprobe_u32_le(const uint8_t *data)
+{
+    return (uint32_t)data[0] |
+           ((uint32_t)data[1] << 8) |
+           ((uint32_t)data[2] << 16) |
+           ((uint32_t)data[3] << 24);
+}
+
+static void hbprobe_put_u32_le(uint8_t *data, uint32_t value)
+{
+    data[0] = (uint8_t)value;
+    data[1] = (uint8_t)(value >> 8);
+    data[2] = (uint8_t)(value >> 16);
+    data[3] = (uint8_t)(value >> 24);
+}
+
+static void hbprobe_boot_rom_task(void *arg)
+{
+    (void)arg;
+
+    vTaskDelay(pdMS_TO_TICKS(HBPROBE_BOOT_ROM_DELAY_MS));
+
+    SET_PERI_REG_MASK(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT);
+    uint32_t sys_ctrl = REG_READ(LP_SYSTEM_REG_SYS_CTRL_REG);
+    ESP_LOGW(TAG, "entering ESP32-P4 ROM download mode, lp_sys_ctrl=0x%08" PRIx32, sys_ctrl);
+    esp_rom_delay_us(1000);
+    SET_PERI_REG_MASK(LP_SYSTEM_REG_SYS_CTRL_REG, LP_SYSTEM_REG_SYS_SW_RST);
+
+    while (true) {
+        esp_rom_delay_us(1000);
+    }
+}
 
 uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
 {
-    *response = *request;
-    return (1U << 16) | 1U;
+    response[0] = request[0];
+
+    switch (request[0]) {
+    case ID_DAP_Vendor0:
+        hbprobe_put_u32_le(&response[1], HBPROBE_VENDOR_MAGIC);
+        response[5] = 1U;
+        response[6] = (uint8_t)hbprobe_swd_io_mode_get();
+        return (1U << 16) | 7U;
+
+    case ID_DAP_Vendor1: {
+        uint32_t clock_khz = hbprobe_u32_le(&request[2]);
+        hbprobe_swd_io_mode_set((hbprobe_swd_io_mode_t)request[1], clock_khz);
+        response[1] = DAP_OK;
+        response[2] = (uint8_t)hbprobe_swd_io_mode_get();
+        return (6U << 16) | 3U;
+    }
+
+    case ID_DAP_Vendor2: {
+        hbprobe_swd_spi_status_t status;
+        hbprobe_swd_spi_get_status(&status);
+        memcpy(&response[1], &status, sizeof(status));
+        return (1U << 16) | (uint32_t)(1U + sizeof(status));
+    }
+
+    case ID_DAP_Vendor3:
+        hbprobe_swd_delay_override_set((uint32_t)request[1], hbprobe_u32_le(&request[2]));
+        response[1] = DAP_OK;
+        return (6U << 16) | 2U;
+
+    case ID_DAP_Vendor4: {
+        hbprobe_swd_delay_status_t status;
+        hbprobe_swd_delay_override_get(&status);
+        memcpy(&response[1], &status, sizeof(status));
+        return (1U << 16) | (uint32_t)(1U + sizeof(status));
+    }
+
+    case ID_DAP_Vendor5: {
+        if (request[1] != HBPROBE_BOOT_ROM_KEY || s_boot_rom_pending) {
+            response[1] = DAP_ERROR;
+            response[2] = s_boot_rom_pending ? 1U : 0U;
+            return (2U << 16) | 3U;
+        }
+        s_boot_rom_pending = true;
+        BaseType_t task_ok = xTaskCreate(hbprobe_boot_rom_task, "boot_rom",
+                                         2048, NULL, configMAX_PRIORITIES - 1U, NULL);
+        response[1] = (task_ok == pdPASS) ? DAP_OK : DAP_ERROR;
+        response[2] = (task_ok == pdPASS) ? 1U : 0U;
+        if (task_ok != pdPASS) {
+            s_boot_rom_pending = false;
+        }
+        return (2U << 16) | 3U;
+    }
+
+    default:
+        response[0] = ID_DAP_Invalid;
+        return (1U << 16) | 1U;
+    }
 }

@@ -204,11 +204,11 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
 #define PIN_DELAY_READ()  PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_READ)
 #define PIN_DELAY_CYCLE() PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_CYCLE)
 
-#define PIN_SWCLK_FAST_SET()         do { GPIO.out_w1ts.val = PIN_SWCLK_MASK; } while (0)
-#define PIN_SWCLK_FAST_CLR()         do { GPIO.out_w1tc.val = PIN_SWCLK_MASK; } while (0)
-#define PIN_SWDIO_FAST_SET()         do { GPIO.out_w1ts.val = PIN_SWDIO_MASK; } while (0)
-#define PIN_SWDIO_FAST_CLR()         do { GPIO.out_w1tc.val = PIN_SWDIO_MASK; } while (0)
-#define PIN_SWDIO_FAST_IN()          ((GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U)
+#define PIN_SWCLK_FAST_SET()         PIN_SWCLK_TCK_SET()
+#define PIN_SWCLK_FAST_CLR()         PIN_SWCLK_TCK_CLR()
+#define PIN_SWDIO_FAST_SET()         PIN_SWDIO_TMS_SET()
+#define PIN_SWDIO_FAST_CLR()         PIN_SWDIO_TMS_CLR()
+#define PIN_SWDIO_FAST_IN()          PIN_SWDIO_IN()
 #define PIN_SWDIO_FAST_OUT(bit)      do {                                      \
   if ((bit) & 1U) {                                                            \
     PIN_SWDIO_FAST_SET();                                                      \
@@ -256,17 +256,17 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
   uint32_t _ack_in1;                                                           \
   uint32_t _ack_in2;                                                           \
   PIN_SWCLK_FAST_CLR();                                                        \
-  _ack_in0 = GPIO.in.val;                                                      \
+  _ack_in0 = PIN_SWDIO_FAST_IN();                                              \
   PIN_SWCLK_FAST_SET();                                                        \
   PIN_SWCLK_FAST_CLR();                                                        \
-  _ack_in1 = GPIO.in.val;                                                      \
+  _ack_in1 = PIN_SWDIO_FAST_IN();                                              \
   PIN_SWCLK_FAST_SET();                                                        \
   PIN_SWCLK_FAST_CLR();                                                        \
-  _ack_in2 = GPIO.in.val;                                                      \
+  _ack_in2 = PIN_SWDIO_FAST_IN();                                              \
   PIN_SWCLK_FAST_SET();                                                        \
-  (ack_value) = (((_ack_in0 & PIN_SWDIO_MASK) ? 1U : 0U) << 0) |              \
-                (((_ack_in1 & PIN_SWDIO_MASK) ? 1U : 0U) << 1) |              \
-                (((_ack_in2 & PIN_SWDIO_MASK) ? 1U : 0U) << 2);               \
+  (ack_value) = ((_ack_in0 & 1U) << 0) |                                       \
+                ((_ack_in1 & 1U) << 1) |                                       \
+                ((_ack_in2 & 1U) << 2);                                        \
 } while (0)
 
 #define SW_READ_DATA_FAST_STEP(index) do {                                     \
@@ -447,12 +447,15 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint32_t parity;                                                              \
   uint64_t bits_in;                                                             \
   hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();                    \
-  uint32_t fast_gpio = (io_mode != HBPROBE_SWD_IO_GPIO_ONLY) ? 1U : 0U;         \
+  uint32_t fast_gpio = ((io_mode != HBPROBE_SWD_IO_GPIO_ONLY) &&                \
+                        (io_mode != HBPROBE_SWD_IO_DEDICATED)) ? 1U : 0U;       \
                                                                                  \
   uint32_t n;                                                                   \
                                                                                  \
   /* Packet Request */                                                          \
-  if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) || !hbprobe_swd_spi_request_out(request)) {\
+  if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) ||                                  \
+      (io_mode == HBPROBE_SWD_IO_DEDICATED) ||                                  \
+      !hbprobe_swd_spi_request_out(request)) {                                  \
     parity = 0U;                                                                \
     SW_WRITE_BIT(1U);                   /* Start Bit */                         \
     bit = request >> 0;                                                         \
@@ -580,7 +583,9 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
           }                                                                     \
           SW_WRITE_BIT(parity);         /* Write Parity Bit */                  \
         }                                                                       \
-      } else if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) || !hbprobe_swd_spi_write_data_out(val)) {\
+      } else if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) ||                       \
+                 (io_mode == HBPROBE_SWD_IO_DEDICATED) ||                       \
+                 !hbprobe_swd_spi_write_data_out(val)) {                        \
         parity = 0U;                                                            \
         for (n = 32U; n; n--) {                                                 \
           SW_WRITE_BIT(val);            /* Write WDATA[0:31] */                 \
@@ -837,7 +842,8 @@ __WEAK uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
     return ack;
   }
 
-  if ((DAP_Data.fast_clock != 0U) && (io_mode == HBPROBE_SWD_IO_GPIO_ONLY)) {
+  if ((DAP_Data.fast_clock != 0U) &&
+      ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) || (io_mode == HBPROBE_SWD_IO_DEDICATED))) {
     ack = SWD_TransferFast(request, data);
   } else {
     ack = SWD_TransferSlow(request, data);

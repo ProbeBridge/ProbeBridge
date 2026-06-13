@@ -1,0 +1,96 @@
+#include "hbprobe_dedicated_io.h"
+
+#include <inttypes.h>
+
+#include "DAP_config.h"
+#include "driver/dedic_gpio.h"
+#include "esp_check.h"
+#include "esp_log.h"
+
+static const char *TAG = "hbprobe_dedic";
+
+static dedic_gpio_bundle_handle_t s_dedicated_bundle;
+static bool s_dedicated_ready;
+static bool s_dedicated_enabled;
+static uint32_t s_dedicated_out_mask;
+static uint32_t s_dedicated_in_mask;
+static esp_err_t s_dedicated_init_err = ESP_ERR_INVALID_STATE;
+
+esp_err_t hbprobe_dedicated_io_init(void)
+{
+    if (s_dedicated_ready) {
+        return ESP_OK;
+    }
+
+    const int gpio_array[] = {
+        PIN_SWCLK_GPIO,
+        PIN_SWDIO_GPIO,
+        PIN_nRESET_GPIO,
+        -1,
+    };
+    const dedic_gpio_bundle_config_t config = {
+        .gpio_array = gpio_array,
+        .array_size = 3,
+        .flags = {
+            .in_en = 1,
+            .out_en = 1,
+        },
+    };
+
+    s_dedicated_init_err = dedic_gpio_new_bundle(&config, &s_dedicated_bundle);
+    if (s_dedicated_init_err != ESP_OK) {
+        ESP_LOGW(TAG, "dedicated GPIO bundle init failed: %s", esp_err_to_name(s_dedicated_init_err));
+        return s_dedicated_init_err;
+    }
+
+    ESP_ERROR_CHECK(dedic_gpio_get_out_mask(s_dedicated_bundle, &s_dedicated_out_mask));
+    ESP_ERROR_CHECK(dedic_gpio_get_in_mask(s_dedicated_bundle, &s_dedicated_in_mask));
+    if ((s_dedicated_out_mask & (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK)) !=
+        (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK)) {
+        s_dedicated_init_err = ESP_ERR_INVALID_STATE;
+        ESP_LOGW(TAG, "unexpected dedicated GPIO channel mask out=0x%08" PRIx32 " in=0x%08" PRIx32,
+                 s_dedicated_out_mask, s_dedicated_in_mask);
+        return s_dedicated_init_err;
+    }
+
+    hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK,
+                                 HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK);
+    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK);
+
+    s_dedicated_ready = true;
+    s_dedicated_enabled = true;
+    s_dedicated_init_err = ESP_OK;
+    ESP_LOGI(TAG, "dedicated GPIO ready out=0x%08" PRIx32 " in=0x%08" PRIx32,
+             s_dedicated_out_mask, s_dedicated_in_mask);
+    return ESP_OK;
+}
+
+bool hbprobe_dedicated_io_ready(void)
+{
+    return s_dedicated_ready;
+}
+
+void hbprobe_dedicated_io_set_enabled(bool enabled)
+{
+    s_dedicated_enabled = enabled && s_dedicated_ready;
+}
+
+bool hbprobe_dedicated_io_enabled(void)
+{
+    return s_dedicated_enabled && s_dedicated_ready;
+}
+
+uint32_t hbprobe_dedicated_io_out_mask(void)
+{
+    return s_dedicated_out_mask;
+}
+
+uint32_t hbprobe_dedicated_io_in_mask(void)
+{
+    return s_dedicated_in_mask;
+}
+
+esp_err_t hbprobe_dedicated_io_init_error(void)
+{
+    return s_dedicated_init_err;
+}

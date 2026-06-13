@@ -7,6 +7,7 @@
 #include "hal/gpio_ll.h"
 #include "soc/gpio_struct.h"
 #include "cmsis_compiler.h"
+#include "hbprobe_dedicated_io.h"
 
 #define CPU_CLOCK 360000000U
 #define IO_PORT_WRITE_CYCLES 18U
@@ -54,41 +55,74 @@ uint8_t hbprobe_dap_reset_target(void);
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWCLK_TCK_IN(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_SWCLK_MASK) ? 1U : 0U;
+    }
     return (GPIO.in.val & PIN_SWCLK_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_SET(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_swclk_set();
+        return;
+    }
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_CLR(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_swclk_clr();
+        return;
+    }
     GPIO.out_w1tc.val = PIN_SWCLK_MASK;
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_TMS_IN(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        return hbprobe_dedicated_swdio_in();
+    }
     return (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_SET(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_swdio_set();
+        return;
+    }
     GPIO.out_w1ts.val = PIN_SWDIO_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_CLR(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_swdio_clr();
+        return;
+    }
     GPIO.out_w1tc.val = PIN_SWDIO_MASK;
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_IN(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        return hbprobe_dedicated_swdio_in();
+    }
     return (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT(uint32_t bit)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        if (bit & 1U) {
+            hbprobe_dedicated_swdio_set();
+        } else {
+            hbprobe_dedicated_swdio_clr();
+        }
+        return;
+    }
     if (bit & 1U) {
         GPIO.out_w1ts.val = PIN_SWDIO_MASK;
     } else {
@@ -98,11 +132,19 @@ __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT(uint32_t bit)
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_ENABLE(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWDIO_MASK);
+        return;
+    }
     GPIO.enable_w1ts.val = PIN_SWDIO_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK);
+        return;
+    }
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
@@ -134,11 +176,19 @@ __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_STAGE_CLR(void)
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_nRESET_IN(void)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_NRESET_MASK) ? 1U : 0U;
+    }
     return (GPIO.in.val & PIN_nRESET_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
 {
+    if (hbprobe_dedicated_io_enabled()) {
+        hbprobe_dedicated_write_mask(HBPROBE_DEDIC_NRESET_MASK,
+                                     bit ? HBPROBE_DEDIC_NRESET_MASK : 0U);
+        return;
+    }
     if (bit & 1U) {
         GPIO.out_w1ts.val = PIN_nRESET_MASK;
     } else {

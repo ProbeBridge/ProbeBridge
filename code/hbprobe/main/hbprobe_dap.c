@@ -5,6 +5,7 @@
 
 #include "DAP_config.h"
 #include "DAP.h"
+#include "hbprobe_dedicated_io.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_clk_tree.h"
@@ -24,7 +25,7 @@
 static const char *TAG = "hbprobe_dap";
 static const char *s_unique_id = "0001A0000000";
 static const char *s_version = "0.2.0";
-#define HBPROBE_DEFAULT_SWD_IO_MODE HBPROBE_SWD_IO_SPI_RX32
+#define HBPROBE_DEFAULT_SWD_IO_MODE HBPROBE_SWD_IO_DEDICATED
 #define HBPROBE_DEFAULT_SWD_SPI_CLOCK_KHZ (DAP_DEFAULT_SWJ_CLOCK / 1000U)
 #define HBPROBE_SPI_PERIPH_SRC_FREQ_MAX (80U * 1000U * 1000U)
 #define HBPROBE_SWD_SPI_FAST_UPDATE_ON_SHAPE 1
@@ -98,6 +99,7 @@ static uint32_t s_swd_spi_last_read_transform;
 
 static bool hbprobe_swd_spi2_prepare_rx32(void);
 static bool hbprobe_swd_spi2_prepare_ack4(void);
+void hbprobe_vendor_link_anchor(void);
 
 const char *info_get_unique_id(void)
 {
@@ -194,6 +196,18 @@ static inline void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
         GPIO.out_w1tc.val = PIN_SWDIO_MASK;
     }
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+}
+
+static void hbprobe_swd_spi_state_clear(void)
+{
+    s_swd_spi_enabled = false;
+    s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+    s_swd_spi2_rx_ready = false;
+    s_swd_spi2_ack4_ready = false;
+    s_swd_spi_clock_hz = 0;
+    s_swd_spi_read_clock_hz = 0;
+    s_swd_spi_actual_khz = 0;
+    s_swd_spi_read_actual_khz = 0;
 }
 
 static inline void IRAM_ATTR hbprobe_dap_release_swd_turnaround(void)
@@ -522,11 +536,22 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
 {
-    if (mode > HBPROBE_SWD_IO_SPI_BYTE) {
-        mode = HBPROBE_SWD_IO_GPIO_ONLY;
+    if (mode > HBPROBE_SWD_IO_DEDICATED) {
+        mode = HBPROBE_DEFAULT_SWD_IO_MODE;
     }
 
-    if (mode != HBPROBE_SWD_IO_GPIO_ONLY) {
+    hbprobe_dedicated_io_set_enabled(false);
+
+    if (mode == HBPROBE_SWD_IO_DEDICATED) {
+        hbprobe_swd_spi_state_clear();
+        hbprobe_dap_restore_swd_gpio(1);
+        if (hbprobe_dedicated_io_init() == ESP_OK) {
+            hbprobe_dedicated_io_set_enabled(true);
+            s_swd_io_mode = HBPROBE_SWD_IO_DEDICATED;
+        } else {
+            s_swd_io_mode = HBPROBE_SWD_IO_GPIO_ONLY;
+        }
+    } else if (mode != HBPROBE_SWD_IO_GPIO_ONLY) {
         if (clock_khz == 0) {
             clock_khz = 1000;
         }
@@ -544,33 +569,28 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
             s_swd_io_mode = HBPROBE_SWD_IO_GPIO_ONLY;
         }
     } else {
-        s_swd_spi_enabled = false;
+        hbprobe_swd_spi_state_clear();
         s_swd_io_mode = HBPROBE_SWD_IO_GPIO_ONLY;
-        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
-        s_swd_spi2_rx_ready = false;
-        s_swd_spi2_ack4_ready = false;
-        s_swd_spi_clock_hz = 0;
-        s_swd_spi_read_clock_hz = 0;
-        s_swd_spi_actual_khz = 0;
-        s_swd_spi_read_actual_khz = 0;
         hbprobe_dap_restore_swd_gpio(1);
     }
-    ESP_LOGI(TAG, "SWD I/O mode=%u requested=%" PRIu32 " Hz actual=%" PRIu32 " kHz read_actual=%" PRIu32 " kHz init_err=%s",
+    ESP_LOGI(TAG, "SWD I/O mode=%u requested=%" PRIu32 " Hz actual=%" PRIu32 " kHz read_actual=%" PRIu32 " kHz spi_err=%s dedicated=%u dedicated_err=%s",
              (unsigned)s_swd_io_mode,
              s_swd_spi_clock_hz, s_swd_spi_actual_khz, s_swd_spi_read_actual_khz,
-             esp_err_to_name(s_swd_spi_init_err));
+             esp_err_to_name(s_swd_spi_init_err),
+             hbprobe_dedicated_io_enabled() ? 1U : 0U,
+             esp_err_to_name(hbprobe_dedicated_io_init_error()));
 }
 
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz)
 {
-    hbprobe_swd_io_mode_set(enabled ? HBPROBE_SWD_IO_SPI_SPLIT : HBPROBE_SWD_IO_GPIO_ONLY,
+    hbprobe_swd_io_mode_set(enabled ? HBPROBE_SWD_IO_SPI_SPLIT : HBPROBE_DEFAULT_SWD_IO_MODE,
                             clock_khz);
 }
 
 void hbprobe_swd_io_clock_update(uint32_t clock_hz)
 {
     hbprobe_swd_io_mode_t mode = s_swd_io_mode;
-    if (mode == HBPROBE_SWD_IO_GPIO_ONLY || clock_hz == 0) {
+    if (mode == HBPROBE_SWD_IO_GPIO_ONLY || mode == HBPROBE_SWD_IO_DEDICATED || clock_hz == 0) {
         return;
     }
 
@@ -632,6 +652,10 @@ void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status)
         .write_32_calls = s_swd_spi_write_32_calls,
         .byte_data_fail = s_swd_spi_byte_data_fail,
         .last_read_transform = s_swd_spi_last_read_transform,
+        .dedicated_enabled = hbprobe_dedicated_io_enabled() ? 1U : 0U,
+        .dedicated_out_mask = hbprobe_dedicated_io_out_mask(),
+        .dedicated_in_mask = hbprobe_dedicated_io_in_mask(),
+        .dedicated_init_err = (int32_t)hbprobe_dedicated_io_init_error(),
     };
 }
 
@@ -1644,6 +1668,7 @@ uint8_t hbprobe_dap_reset_target(void)
 
 void hbprobe_dap_init(void)
 {
+    hbprobe_vendor_link_anchor();
     if (s_dap_lock == NULL) {
         s_dap_lock = xSemaphoreCreateMutexStatic(&s_dap_lock_storage);
     }
