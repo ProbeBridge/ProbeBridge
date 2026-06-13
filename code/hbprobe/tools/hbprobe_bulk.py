@@ -49,6 +49,21 @@ MODE_ECHO = 3
 
 DAP_VENDOR_BOOT_ROM = 0x85
 DAP_VENDOR_BOOT_ROM_KEY = 0x42
+DAP_VENDOR_TRACE_ENABLE_IDCODE_ONCE = 0x86
+DAP_VENDOR_TRACE_DISABLE = 0x87
+DAP_VENDOR_TRACE_CLEAR = 0x88
+DAP_VENDOR_TRACE_GET_INFO = 0x89
+DAP_VENDOR_TRACE_READ = 0x8A
+
+DAP_CONNECT = 0x02
+DAP_TRANSFER_CONFIGURE = 0x04
+DAP_TRANSFER = 0x05
+DAP_SWJ_CLOCK = 0x11
+DAP_SWD_CONFIGURE = 0x13
+DAP_PORT_SWD = 0x01
+DAP_OK = 0x00
+DAP_TRANSFER_OK = 0x01
+DAP_TRANSFER_RNW = 1 << 1
 
 SWD_IO_MODES = {
     "gpio": 0,
@@ -68,6 +83,20 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
+TRACE_INFO_FMT = "<" + "I" * 8
+TRACE_RECORD_FMT = "<HHI"
+TRACE_RECORD_SIZE = struct.calcsize(TRACE_RECORD_FMT)
+TRACE_TAGS = {
+    1: "TRANSFER_START",
+    2: "REQUEST_END",
+    3: "TURNAROUND_START",
+    4: "ACK_SAMPLE",
+    5: "ACK_VALUE",
+    6: "DATA_START",
+    7: "DATA_END",
+    8: "PARITY_CHECK",
+    9: "TRANSFER_END",
+}
 
 
 def find_device(interface=INTERFACE_DAP):
@@ -174,6 +203,154 @@ def dap_vendor_boot_rom(dev, timeout_ms):
     if len(response) < 3 or response[0] != DAP_VENDOR_BOOT_ROM or response[1] != 0:
         raise RuntimeError(f"boot-rom vendor command failed: {response.hex()}")
     print("boot-rom command accepted; device should re-enumerate as ESP32-P4 ROM loader")
+
+
+def dap_command(dev, packet, timeout_ms, read_size=512):
+    dev.write(EP_OUT, bytes(packet), timeout=timeout_ms)
+    return bytes(dev.read(EP_IN, read_size, timeout=timeout_ms))
+
+
+def dap_expect_status(dev, cmd, packet, timeout_ms):
+    response = dap_command(dev, packet, timeout_ms)
+    if len(response) < 2 or response[0] != cmd or response[1] != DAP_OK:
+        raise RuntimeError(f"DAP command 0x{cmd:02x} failed: {response.hex()}")
+    return response
+
+
+def dap_trace_status_command(dev, cmd, timeout_ms):
+    return dap_expect_status(dev, cmd, [cmd], timeout_ms)
+
+
+def dap_trace_clear(dev, timeout_ms):
+    dap_trace_status_command(dev, DAP_VENDOR_TRACE_CLEAR, timeout_ms)
+
+
+def dap_trace_enable_idcode_once(dev, timeout_ms):
+    dap_trace_status_command(dev, DAP_VENDOR_TRACE_ENABLE_IDCODE_ONCE, timeout_ms)
+
+
+def dap_trace_disable(dev, timeout_ms):
+    dap_trace_status_command(dev, DAP_VENDOR_TRACE_DISABLE, timeout_ms)
+
+
+def dap_trace_info(dev, timeout_ms):
+    response = dap_command(dev, [DAP_VENDOR_TRACE_GET_INFO], timeout_ms)
+    size = struct.calcsize(TRACE_INFO_FMT)
+    if len(response) < 1 + size or response[0] != DAP_VENDOR_TRACE_GET_INFO:
+        raise RuntimeError(f"trace info failed: {response.hex()}")
+    values = struct.unpack_from(TRACE_INFO_FMT, response, 1)
+    keys = (
+        "timer_freq_hz", "buffer_size", "write_index", "overflow_count",
+        "enabled", "armed_once", "record_size", "captured",
+    )
+    return dict(zip(keys, values))
+
+
+def dap_trace_read(dev, offset, length, timeout_ms):
+    packet = bytearray([DAP_VENDOR_TRACE_READ])
+    packet += struct.pack("<II", offset, length)
+    response = dap_command(dev, packet, timeout_ms)
+    if len(response) < 2 or response[0] != DAP_VENDOR_TRACE_READ:
+        raise RuntimeError(f"trace read failed: {response.hex()}")
+    got = response[1]
+    if len(response) < 2 + got:
+        raise RuntimeError(f"short trace read: got header {response.hex()}")
+    return response[2:2 + got]
+
+
+def dap_swd_init(dev, clock_hz, timeout_ms):
+    response = dap_command(dev, [DAP_CONNECT, DAP_PORT_SWD], timeout_ms)
+    if len(response) < 2 or response[0] != DAP_CONNECT or response[1] != DAP_PORT_SWD:
+        raise RuntimeError(f"DAP_Connect SWD failed: {response.hex()}")
+
+    dap_expect_status(dev, DAP_SWJ_CLOCK,
+                      [DAP_SWJ_CLOCK] + list(struct.pack("<I", clock_hz)),
+                      timeout_ms)
+    dap_expect_status(dev, DAP_SWD_CONFIGURE, [DAP_SWD_CONFIGURE, 0x00], timeout_ms)
+    dap_expect_status(dev, DAP_TRANSFER_CONFIGURE,
+                      [DAP_TRANSFER_CONFIGURE, 0x00, 0x40, 0x00, 0x00, 0x00],
+                      timeout_ms)
+
+
+def dap_swd_read_dp_idcode(dev, timeout_ms):
+    request = DAP_TRANSFER_RNW
+    response = dap_command(dev, [DAP_TRANSFER, 0x00, 0x01, request], timeout_ms)
+    if len(response) < 3 or response[0] != DAP_TRANSFER:
+        raise RuntimeError(f"DAP_Transfer IDCODE failed: {response.hex()}")
+    transfer_count = response[1]
+    ack = response[2]
+    data = struct.unpack_from("<I", response, 3)[0] if len(response) >= 7 else None
+    return {
+        "transfer_count": transfer_count,
+        "ack": ack,
+        "data": data,
+        "raw": response,
+    }
+
+
+def trace_bytes(dev, info, timeout_ms):
+    total = info["write_index"] * info["record_size"]
+    out = bytearray()
+    offset = 0
+    while offset < total:
+        chunk = dap_trace_read(dev, offset, min(255, total - offset), timeout_ms)
+        if not chunk:
+            break
+        out += chunk
+        offset += len(chunk)
+    return bytes(out)
+
+
+def decode_trace_records(raw, record_size):
+    if record_size != TRACE_RECORD_SIZE:
+        raise RuntimeError(f"unsupported trace record size {record_size}, expected {TRACE_RECORD_SIZE}")
+    records = []
+    for offset in range(0, len(raw) - (len(raw) % record_size), record_size):
+        tag, arg, tick = struct.unpack_from(TRACE_RECORD_FMT, raw, offset)
+        records.append((tag, arg, tick))
+    return records
+
+
+def write_trace_csv(records, timer_freq_hz, output_path):
+    lines = ["tag,arg,absolute_tick,delta_tick,delta_ns"]
+    previous = None
+    for tag, arg, tick in records:
+        delta_tick = 0 if previous is None else (tick - previous) & 0xFFFFFFFF
+        delta_ns = (delta_tick * 1_000_000_000) / timer_freq_hz if timer_freq_hz else 0
+        tag_name = TRACE_TAGS.get(tag, f"TAG_{tag}")
+        lines.append(f"{tag_name},{arg},{tick},{delta_tick},{delta_ns:.1f}")
+        previous = tick
+    text = "\n".join(lines) + "\n"
+    if output_path == "-":
+        print(text, end="")
+    else:
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def swd_trace_idcode(dev, args):
+    if not args.skip_mode:
+        ctrl_set_swd_io_mode(dev, SWD_IO_MODES["dedicated"], args.clock_khz)
+    if not args.skip_dap_init:
+        dap_swd_init(dev, args.clock_khz * 1000, args.timeout_ms)
+
+    dap_trace_clear(dev, args.timeout_ms)
+    dap_trace_enable_idcode_once(dev, args.timeout_ms)
+    idcode_result = dap_swd_read_dp_idcode(dev, args.timeout_ms)
+    info = dap_trace_info(dev, args.timeout_ms)
+    raw = trace_bytes(dev, info, args.timeout_ms)
+    records = decode_trace_records(raw, info["record_size"])
+    write_trace_csv(records, info["timer_freq_hz"], args.csv_output)
+
+    if idcode_result["ack"] == DAP_TRANSFER_OK and idcode_result["data"] is not None:
+        print(f"IDCODE=0x{idcode_result['data']:08x}", file=sys.stderr)
+    else:
+        print(
+            f"IDCODE read ack=0x{idcode_result['ack']:02x} "
+            f"count={idcode_result['transfer_count']} raw={idcode_result['raw'].hex()}",
+            file=sys.stderr,
+        )
+    print(f"trace info: {info}", file=sys.stderr)
 
 
 def rate_line(name, total, elapsed):
@@ -430,7 +607,9 @@ def main():
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
-        "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom"
+        "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
+        "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
+        "swd-trace-idcode"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -445,6 +624,16 @@ def main():
                         help="SWD delay selector: 0 clear, 1 line, 2 write, 3 read, 4 cycle, 5 all")
     parser.add_argument("--delay", type=int, default=0,
                         help="SWD delay override value")
+    parser.add_argument("--offset", type=int, default=0,
+                        help="trace-read byte offset")
+    parser.add_argument("--length", type=int, default=255,
+                        help="trace-read byte length")
+    parser.add_argument("--csv-output", default="swd_idcode_trace.csv",
+                        help="CSV output path for swd-trace-idcode, or '-' for stdout")
+    parser.add_argument("--skip-dap-init", action="store_true",
+                        help="do not send CMSIS-DAP connect/clock/configure before IDCODE read")
+    parser.add_argument("--skip-mode", action="store_true",
+                        help="do not force HBProbe SWD I/O mode to dedicated")
     args = parser.parse_args()
 
     if args.direction in ("in", "dapin") and args.async_depth > 0:
@@ -501,6 +690,22 @@ def main():
         print(ctrl_swd_delay(dev))
     elif args.direction == "boot-rom":
         dap_vendor_boot_rom(dev, args.timeout_ms)
+    elif args.direction == "trace-clear":
+        dap_trace_clear(dev, args.timeout_ms)
+        print("trace cleared")
+    elif args.direction == "trace-enable-idcode-once":
+        dap_trace_enable_idcode_once(dev, args.timeout_ms)
+        print("trace armed for one DP IDCODE read")
+    elif args.direction == "trace-disable":
+        dap_trace_disable(dev, args.timeout_ms)
+        print("trace disabled")
+    elif args.direction == "trace-info":
+        print(dap_trace_info(dev, args.timeout_ms))
+    elif args.direction == "trace-read":
+        data = dap_trace_read(dev, args.offset, args.length, args.timeout_ms)
+        sys.stdout.buffer.write(data)
+    elif args.direction == "swd-trace-idcode":
+        swd_trace_idcode(dev, args)
     elif args.direction == "in":
         test_in(dev, args.seconds, args.chunk_size, args.timeout_ms)
     elif args.direction == "echo":

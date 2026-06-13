@@ -17,6 +17,12 @@
 #define HBPROBE_VENDOR_MAGIC 0x48535042U
 #define HBPROBE_BOOT_ROM_KEY 0x42U
 #define HBPROBE_BOOT_ROM_DELAY_MS 200U
+#define HBPROBE_TRACE_READ_MAX 255U
+#define CMD_TRACE_ENABLE_IDCODE_ONCE ID_DAP_Vendor6
+#define CMD_TRACE_DISABLE ID_DAP_Vendor7
+#define CMD_TRACE_CLEAR ID_DAP_Vendor8
+#define CMD_TRACE_GET_INFO ID_DAP_Vendor9
+#define CMD_TRACE_READ ID_DAP_Vendor10
 
 static const char *TAG = "hbprobe_vendor";
 static volatile bool s_boot_rom_pending;
@@ -118,6 +124,39 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
             s_boot_rom_pending = false;
         }
         return (2U << 16) | 3U;
+    }
+
+    case CMD_TRACE_ENABLE_IDCODE_ONCE:
+        hbprobe_swd_trace_enable_idcode_once();
+        response[1] = DAP_OK;
+        return (1U << 16) | 2U;
+
+    case CMD_TRACE_DISABLE:
+        hbprobe_swd_trace_disable();
+        response[1] = DAP_OK;
+        return (1U << 16) | 2U;
+
+    case CMD_TRACE_CLEAR:
+        hbprobe_swd_trace_clear();
+        response[1] = DAP_OK;
+        return (1U << 16) | 2U;
+
+    case CMD_TRACE_GET_INFO: {
+        hbprobe_swd_trace_info_t info;
+        hbprobe_swd_trace_get_info(&info);
+        memcpy(&response[1], &info, sizeof(info));
+        return (1U << 16) | (uint32_t)(1U + sizeof(info));
+    }
+
+    case CMD_TRACE_READ: {
+        uint32_t offset = hbprobe_u32_le(&request[1]);
+        uint32_t length = hbprobe_u32_le(&request[5]);
+        if (length > HBPROBE_TRACE_READ_MAX) {
+            length = HBPROBE_TRACE_READ_MAX;
+        }
+        uint32_t got = hbprobe_swd_trace_read(offset, &response[2], length);
+        response[1] = (uint8_t)got;
+        return (9U << 16) | (2U + got);
     }
 
     default:

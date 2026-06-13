@@ -77,6 +77,23 @@ typedef struct __attribute__((packed)) {
     uint32_t fast_clock;
 } hbprobe_swd_delay_status_t;
 
+typedef struct __attribute__((packed)) {
+    uint16_t tag;
+    uint16_t arg;
+    uint32_t t;
+} swd_trace_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t timer_freq_hz;
+    uint32_t buffer_size;
+    uint32_t write_index;
+    uint32_t overflow_count;
+    uint32_t enabled;
+    uint32_t armed_once;
+    uint32_t record_size;
+    uint32_t captured;
+} hbprobe_swd_trace_info_t;
+
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
 void hbprobe_swd_io_clock_update(uint32_t clock_hz);
@@ -94,3 +111,8 @@ bool hbprobe_swd_spi_data32_in(uint32_t *data);
 bool hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit);
 bool hbprobe_swd_spi_data32_out(uint32_t data);
 bool hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out);
+void hbprobe_swd_trace_enable_idcode_once(void);
+void hbprobe_swd_trace_disable(void);
+void hbprobe_swd_trace_clear(void);
+void hbprobe_swd_trace_get_info(hbprobe_swd_trace_info_t *info);
+uint32_t hbprobe_swd_trace_read(uint32_t offset, uint8_t *data, uint32_t length);

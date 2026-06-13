@@ -28,10 +28,160 @@
 #include "DAP_config.h"
 #include "DAP.h"
 #include "hbprobe_dap.h"
+#include "esp_clk_tree.h"
+#include "esp_cpu.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <string.h>
 
 static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
+
+#define HBPROBE_SWD_TRACE_BUFFER_SIZE 128U
+
+enum {
+  HBPROBE_SWD_TRACE_TRANSFER_START = 1U,
+  HBPROBE_SWD_TRACE_REQUEST_END = 2U,
+  HBPROBE_SWD_TRACE_TURNAROUND_START = 3U,
+  HBPROBE_SWD_TRACE_ACK_SAMPLE = 4U,
+  HBPROBE_SWD_TRACE_ACK_VALUE = 5U,
+  HBPROBE_SWD_TRACE_DATA_START = 6U,
+  HBPROBE_SWD_TRACE_DATA_END = 7U,
+  HBPROBE_SWD_TRACE_PARITY_CHECK = 8U,
+  HBPROBE_SWD_TRACE_TRANSFER_END = 9U,
+};
+
+static swd_trace_t s_swd_trace_buffer[HBPROBE_SWD_TRACE_BUFFER_SIZE];
+static volatile uint32_t s_swd_trace_write_index;
+static volatile uint32_t s_swd_trace_overflow_count;
+static volatile uint32_t s_swd_trace_enabled;
+static volatile uint32_t s_swd_trace_armed_once;
+static volatile uint32_t s_swd_trace_active;
+static volatile uint32_t s_swd_trace_captured;
+static uint32_t s_swd_trace_timer_freq_hz;
+
+static inline uint32_t IRAM_ATTR hbprobe_swd_trace_tick(void)
+{
+  return esp_cpu_get_cycle_count();
+}
+
+static inline bool IRAM_ATTR hbprobe_swd_trace_is_idcode_read(uint32_t request)
+{
+  return (request & (DAP_TRANSFER_APnDP |
+                     DAP_TRANSFER_RnW |
+                     DAP_TRANSFER_A2 |
+                     DAP_TRANSFER_A3)) == DAP_TRANSFER_RnW;
+}
+
+static inline void IRAM_ATTR hbprobe_swd_trace_put(uint16_t tag, uint16_t arg)
+{
+  if (!s_swd_trace_active) {
+    return;
+  }
+
+  uint32_t index = s_swd_trace_write_index;
+  if (index < HBPROBE_SWD_TRACE_BUFFER_SIZE) {
+    s_swd_trace_buffer[index] = (swd_trace_t) {
+      .tag = tag,
+      .arg = arg,
+      .t = hbprobe_swd_trace_tick(),
+    };
+    s_swd_trace_write_index = index + 1U;
+  } else {
+    s_swd_trace_overflow_count++;
+  }
+}
+
+static inline bool IRAM_ATTR hbprobe_swd_trace_begin_if_armed(uint32_t request)
+{
+  if (!s_swd_trace_enabled || !s_swd_trace_armed_once || s_swd_trace_captured ||
+      !hbprobe_swd_trace_is_idcode_read(request)) {
+    return false;
+  }
+
+  s_swd_trace_active = 1U;
+  HBPROBE_SWD_MARKER_SET();
+  hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_TRANSFER_START, (uint16_t)(request & 0xFFFFU));
+  return true;
+}
+
+static inline void IRAM_ATTR hbprobe_swd_trace_finish(uint8_t ack)
+{
+  if (!s_swd_trace_active) {
+    return;
+  }
+
+  hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_TRANSFER_END, ack);
+  HBPROBE_SWD_MARKER_CLR();
+  s_swd_trace_active = 0U;
+  s_swd_trace_enabled = 0U;
+  s_swd_trace_armed_once = 0U;
+  s_swd_trace_captured = 1U;
+}
+
+void hbprobe_swd_trace_clear(void)
+{
+  s_swd_trace_write_index = 0U;
+  s_swd_trace_overflow_count = 0U;
+  s_swd_trace_enabled = 0U;
+  s_swd_trace_armed_once = 0U;
+  s_swd_trace_active = 0U;
+  s_swd_trace_captured = 0U;
+  HBPROBE_SWD_MARKER_CLR();
+}
+
+void hbprobe_swd_trace_enable_idcode_once(void)
+{
+  hbprobe_swd_trace_clear();
+  s_swd_trace_enabled = 1U;
+  s_swd_trace_armed_once = 1U;
+}
+
+void hbprobe_swd_trace_disable(void)
+{
+  s_swd_trace_enabled = 0U;
+  s_swd_trace_armed_once = 0U;
+  s_swd_trace_active = 0U;
+  HBPROBE_SWD_MARKER_CLR();
+}
+
+void hbprobe_swd_trace_get_info(hbprobe_swd_trace_info_t *info)
+{
+  if (info == NULL) {
+    return;
+  }
+
+  if (s_swd_trace_timer_freq_hz == 0U) {
+    uint32_t cpu_freq_hz = 0U;
+    if (esp_clk_tree_src_get_freq_hz(SOC_MOD_CLK_CPU, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED, &cpu_freq_hz) == ESP_OK) {
+      s_swd_trace_timer_freq_hz = cpu_freq_hz;
+    }
+  }
+
+  *info = (hbprobe_swd_trace_info_t) {
+    .timer_freq_hz = s_swd_trace_timer_freq_hz ? s_swd_trace_timer_freq_hz : CPU_CLOCK,
+    .buffer_size = HBPROBE_SWD_TRACE_BUFFER_SIZE,
+    .write_index = s_swd_trace_write_index,
+    .overflow_count = s_swd_trace_overflow_count,
+    .enabled = s_swd_trace_enabled,
+    .armed_once = s_swd_trace_armed_once,
+    .record_size = sizeof(swd_trace_t),
+    .captured = s_swd_trace_captured,
+  };
+}
+
+uint32_t hbprobe_swd_trace_read(uint32_t offset, uint8_t *data, uint32_t length)
+{
+  const uint32_t available = s_swd_trace_write_index * (uint32_t)sizeof(swd_trace_t);
+  if (data == NULL || offset >= available) {
+    return 0U;
+  }
+  uint32_t remaining = available - offset;
+  if (length > remaining) {
+    length = remaining;
+  }
+  memcpy(data, ((const uint8_t *)s_swd_trace_buffer) + offset, length);
+  return length;
+}
 
 volatile uint32_t hbprobe_swd_delay_override[HBPROBE_SWD_DELAY_KIND_COUNT] = {
   HBPROBE_SWD_DELAY_NO_OVERRIDE,
@@ -658,6 +808,7 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   uint32_t parity;
   uint32_t n;
   uint32_t swdio_level = 1U;
+  bool trace_active = hbprobe_swd_trace_begin_if_armed(request);
 
   /* Packet Request */
   PIN_SWDIO_FAST_SET();
@@ -678,8 +829,14 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   SW_WRITE_BIT_FAST_TRACK(parity, swdio_level);         /* Parity Bit */
   SW_WRITE_BIT_FAST_TRACK(0U, swdio_level);             /* Stop Bit */
   SW_WRITE_BIT_FAST_TRACK(1U, swdio_level);             /* Park Bit */
+  if (trace_active) {
+    hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_REQUEST_END, (uint16_t)(parity & 1U));
+  }
 
   /* Turnaround */
+  if (trace_active) {
+    hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_TURNAROUND_START, (uint16_t)DAP_Data.swd_conf.turnaround);
+  }
   PIN_SWDIO_OUT_DISABLE();
   for (n = DAP_Data.swd_conf.turnaround; n; n--) {
     SW_CLOCK_CYCLE_FAST();
@@ -687,16 +844,31 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
 
   /* Acknowledge response */
   SW_READ_BIT_FAST(bit);
+  if (trace_active) {
+    hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_SAMPLE, (uint16_t)((0U << 8) | (bit & 1U)));
+  }
   ack  = bit << 0;
   SW_READ_BIT_FAST(bit);
+  if (trace_active) {
+    hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_SAMPLE, (uint16_t)((1U << 8) | (bit & 1U)));
+  }
   ack |= bit << 1;
   SW_READ_BIT_FAST(bit);
+  if (trace_active) {
+    hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_SAMPLE, (uint16_t)((2U << 8) | (bit & 1U)));
+  }
   ack |= bit << 2;
+  if (trace_active) {
+    hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_VALUE, (uint16_t)ack);
+  }
 
   if (ack == DAP_TRANSFER_OK) {
     if (request & DAP_TRANSFER_RnW) {
       val = 0U;
       parity = 0U;
+      if (trace_active) {
+        hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_DATA_START, 0U);
+      }
       SW_READ_DATA_FAST_STEP(0U);
       SW_READ_DATA_FAST_STEP(1U);
       SW_READ_DATA_FAST_STEP(2U);
@@ -729,7 +901,14 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
       SW_READ_DATA_FAST_STEP(29U);
       SW_READ_DATA_FAST_STEP(30U);
       SW_READ_DATA_FAST_STEP(31U);
+      if (trace_active) {
+        hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_DATA_END, (uint16_t)(val & 0xFFFFU));
+      }
       SW_READ_BIT_FAST(bit);
+      if (trace_active) {
+        hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_PARITY_CHECK,
+                              (uint16_t)(((parity & 1U) << 8) | (bit & 1U)));
+      }
       if ((parity ^ bit) & 1U) {
         ack = DAP_TRANSFER_ERROR;
       }
@@ -796,6 +975,9 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
     }
     PIN_SWDIO_FAST_SET();
     swdio_level = 1U;
+    if (trace_active) {
+      hbprobe_swd_trace_finish((uint8_t)ack);
+    }
     return (uint8_t)ack;
   }
 
@@ -818,6 +1000,9 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
     }
     PIN_SWDIO_FAST_SET();
     swdio_level = 1U;
+    if (trace_active) {
+      hbprobe_swd_trace_finish((uint8_t)ack);
+    }
     return (uint8_t)ack;
   }
 
@@ -826,6 +1011,9 @@ static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   }
   PIN_SWDIO_OUT_ENABLE();
   PIN_SWDIO_FAST_SET();
+  if (trace_active) {
+    hbprobe_swd_trace_finish((uint8_t)ack);
+  }
   return (uint8_t)ack;
 }
 
