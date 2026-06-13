@@ -78,14 +78,14 @@ typedef struct {
 } hbprobe_la_counters_t;
 
 static const gpio_num_t s_la_data_gpios[HBPROBE_LA_CHANNEL_COUNT] = {
-    GPIO_NUM_24, GPIO_NUM_25, GPIO_NUM_26, GPIO_NUM_27,
-    GPIO_NUM_28, GPIO_NUM_29, GPIO_NUM_30, GPIO_NUM_31,
-    GPIO_NUM_35, GPIO_NUM_36, GPIO_NUM_39, GPIO_NUM_40,
-    GPIO_NUM_41, GPIO_NUM_42, GPIO_NUM_43, GPIO_NUM_44,
+    GPIO_NUM_39, GPIO_NUM_40, GPIO_NUM_41, GPIO_NUM_42,
+    GPIO_NUM_43, GPIO_NUM_44, GPIO_NUM_45, GPIO_NUM_46,
+    GPIO_NUM_47, GPIO_NUM_48, GPIO_NUM_49, GPIO_NUM_50,
+    GPIO_NUM_51, GPIO_NUM_52, GPIO_NUM_53, GPIO_NUM_54,
 };
 
 static const gpio_num_t s_la_loopback_gpios[4] = {
-    GPIO_NUM_45, GPIO_NUM_46, GPIO_NUM_47, GPIO_NUM_48,
+    GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_28, GPIO_NUM_29,
 };
 
 static QueueHandle_t s_raw_free_q;

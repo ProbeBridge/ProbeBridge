@@ -42,7 +42,7 @@ static const char *TAG = "hbprobe";
 #define TRACE_GPIO_SUBMIT GPIO_NUM_45
 #define TRACE_GPIO_DONE GPIO_NUM_46
 #define TRACE_GPIO_ERROR GPIO_NUM_47
-#define BOARD_DEFAULT_LOW_GPIO GPIO_NUM_51
+#define BOARD_DEFAULT_LOW_GPIO GPIO_NUM_NC
 #define TARGET_UART UART_NUM_1
 #define TARGET_UART_RX_GPIO GPIO_NUM_3
 #define TARGET_UART_TX_GPIO GPIO_NUM_4
@@ -109,6 +109,7 @@ static void board_power_init(void)
 
 static void board_default_gpio_init(void)
 {
+#if BOARD_DEFAULT_LOW_GPIO != GPIO_NUM_NC
     gpio_reset_pin(BOARD_DEFAULT_LOW_GPIO);
     gpio_set_level(BOARD_DEFAULT_LOW_GPIO, 0);
     const gpio_config_t default_low_config = {
@@ -121,6 +122,7 @@ static void board_default_gpio_init(void)
     ESP_ERROR_CHECK(gpio_config(&default_low_config));
     gpio_set_drive_capability(BOARD_DEFAULT_LOW_GPIO, GPIO_DRIVE_CAP_1);
     gpio_set_level(BOARD_DEFAULT_LOW_GPIO, 0);
+#endif
 }
 
 static inline void IRAM_ATTR trace_pulse(gpio_num_t gpio_num)
