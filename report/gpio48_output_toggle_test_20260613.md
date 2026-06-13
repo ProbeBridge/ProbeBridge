@@ -60,16 +60,36 @@ hbprobe.bin binary size 0xb70a0 bytes. Smallest app partition is 0x100000 bytes.
 Project build complete.
 ```
 
-## Flash Status
+## Flash And Run Result
 
-The current running firmware does not yet contain this EP0 GPIO command. Automatic reboot to ROM through the existing CMSIS-DAP bulk `boot-rom` command failed on macOS because claiming the DAP interface returned a pipe error.
+The earlier running firmware did not contain this EP0 GPIO command. Automatic reboot to ROM through the existing CMSIS-DAP bulk `boot-rom` command failed on macOS because claiming the DAP interface returned a pipe error.
 
 An unclaimed direct bulk attempt also failed because macOS/libusb reported the active configuration as unavailable for endpoint lookup.
 
-Manual ROM download mode is required for this update. Once `/dev/cu.usbmodem...` appears, flash the current build and run:
+Manual ROM download mode was used. `/dev/cu.usbmodem11301` appeared and flashing completed successfully:
+
+```text
+Chip type:          ESP32-P4 (revision v1.3)
+USB mode:           USB-OTG
+MAC:                30:ed:a0:e3:49:09
+Hash of data verified.
+Hard resetting with a watchdog...
+Done
+```
+
+After reset, the HB Probe USB vendor device re-enumerated and PyUSB found it consistently.
+
+The GPIO48 square-wave command was run:
 
 ```bash
 code/hbprobe/.venv/bin/python code/hbprobe/tools/hbprobe_bulk.py gpio-square --gpio 48 --frequency-hz 100 --seconds 30
+```
+
+Command output:
+
+```text
+GPIO48 square wave: 100 Hz, 3000 cycles
+GPIO48 restored to input
 ```
 
 Expected DSLogic observation:
