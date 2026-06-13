@@ -84,6 +84,10 @@ static const gpio_num_t s_la_data_gpios[HBPROBE_LA_CHANNEL_COUNT] = {
     GPIO_NUM_41, GPIO_NUM_42, GPIO_NUM_43, GPIO_NUM_44,
 };
 
+static const gpio_num_t s_la_loopback_gpios[4] = {
+    GPIO_NUM_45, GPIO_NUM_46, GPIO_NUM_47, GPIO_NUM_48,
+};
+
 static QueueHandle_t s_raw_free_q;
 static QueueHandle_t s_raw_ready_q;
 static QueueHandle_t s_comp_free_q;
@@ -114,6 +118,8 @@ static uint32_t s_debug_capture_requested_len = HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZ
 static uint32_t s_debug_capture_len;
 static uint32_t s_debug_capture_overflow;
 static uint32_t s_debug_capture_last_error;
+static uint32_t s_loopback_value_mask;
+static bool s_loopback_enabled;
 static hbprobe_la_counters_t s_counters;
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
@@ -875,6 +881,64 @@ static void hbprobe_la_debug_capture_get_info(hbprobe_la_debug_capture_info_t *i
     info->last_error = s_debug_capture_last_error;
 }
 
+static esp_err_t hbprobe_la_loopback_set(bool enabled, uint32_t value_mask)
+{
+    uint64_t pin_mask = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        pin_mask |= BIT64(s_la_loopback_gpios[i]);
+    }
+
+    if (!enabled) {
+        const gpio_config_t input_cfg = {
+            .pin_bit_mask = pin_mask,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        esp_err_t ret = gpio_config(&input_cfg);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+        s_loopback_enabled = false;
+        s_loopback_value_mask = 0;
+        return ESP_OK;
+    }
+
+    const gpio_config_t output_cfg = {
+        .pin_bit_mask = pin_mask,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t ret = gpio_config(&output_cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    for (uint32_t i = 0; i < 4; i++) {
+        (void)gpio_set_drive_capability(s_la_loopback_gpios[i], GPIO_DRIVE_CAP_1);
+        (void)gpio_set_level(s_la_loopback_gpios[i], (value_mask >> i) & 1U);
+    }
+    s_loopback_enabled = true;
+    s_loopback_value_mask = value_mask & 0x0FU;
+    return ESP_OK;
+}
+
+static void hbprobe_la_loopback_get_info(hbprobe_la_loopback_info_t *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_LA_LOOPBACK_MAGIC;
+    info->version = HBPROBE_LA_VERSION;
+    info->enabled = s_loopback_enabled ? 1U : 0U;
+    info->value_mask = s_loopback_value_mask;
+    info->gpio0 = s_la_loopback_gpios[0];
+    info->gpio1 = s_la_loopback_gpios[1];
+    info->gpio2 = s_la_loopback_gpios[2];
+    info->gpio3 = s_la_loopback_gpios[3];
+}
+
 static void hbprobe_la_get_status(hbprobe_la_status_t *status)
 {
     memset(status, 0, sizeof(*status));
@@ -989,6 +1053,20 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
             length = request->wLength;
         }
         return tud_control_xfer(rhport, request, s_debug_capture + offset, (uint16_t)length);
+    }
+
+    case HBPROBE_REQ_LA_LOOPBACK_SET: {
+        bool enabled = (request->wValue & 1U) != 0U;
+        uint32_t value_mask = request->wIndex & 0x0FU;
+        esp_err_t ret = hbprobe_la_loopback_set(enabled, value_mask);
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_LOOPBACK_INFO: {
+        static hbprobe_la_loopback_info_t info;
+        hbprobe_la_loopback_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
     }
 
     default:

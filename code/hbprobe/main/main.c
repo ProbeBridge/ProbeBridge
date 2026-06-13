@@ -434,6 +434,8 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_DEBUG_CAPTURE_CLEAR:
     case HBPROBE_REQ_LA_DEBUG_CAPTURE_INFO:
     case HBPROBE_REQ_LA_DEBUG_CAPTURE_READ:
+    case HBPROBE_REQ_LA_LOOPBACK_SET:
+    case HBPROBE_REQ_LA_LOOPBACK_INFO:
         return hbprobe_la_control_xfer_cb(rhport, stage, request);
 
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:

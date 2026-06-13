@@ -49,6 +49,8 @@ REQ_LA_DEBUG_CAPTURE_START = 0x34
 REQ_LA_DEBUG_CAPTURE_CLEAR = 0x35
 REQ_LA_DEBUG_CAPTURE_INFO = 0x36
 REQ_LA_DEBUG_CAPTURE_READ = 0x37
+REQ_LA_LOOPBACK_SET = 0x38
+REQ_LA_LOOPBACK_INFO = 0x39
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -96,6 +98,8 @@ LA_STATUS_FMT = "<IHHIIIIIQQQIIIIIIII"
 LA_STATUS_MAGIC = 0x4C415348
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
+LA_LOOPBACK_INFO_FMT = "<IHHIIIII"
+LA_LOOPBACK_MAGIC = 0x4C414C42
 LA_FRAME_HEADER_FMT = "<IHHIIIIIIIIQ"
 LA_FRAME_MAGIC = 0x314C4248
 TRACE_INFO_FMT = "<" + "I" * 8
@@ -253,6 +257,24 @@ def ctrl_la_debug_capture_read(dev, offset, length):
                                    offset & 0xFFFF, length & 0xFFFF, length))
 
 
+def ctrl_la_loopback_set(dev, enabled, value_mask):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_LOOPBACK_SET,
+                      1 if enabled else 0, value_mask & 0x0F, None)
+
+
+def ctrl_la_loopback_info(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_LOOPBACK_INFO, 0, 0,
+                                  struct.calcsize(LA_LOOPBACK_INFO_FMT)))
+    values = struct.unpack(LA_LOOPBACK_INFO_FMT, raw)
+    if values[0] != LA_LOOPBACK_MAGIC:
+        raise RuntimeError("bad LA loopback magic")
+    keys = (
+        "magic", "version", "enabled", "value_mask",
+        "gpio0", "gpio1", "gpio2", "gpio3",
+    )
+    return dict(zip(keys, values))
+
+
 def read_la_debug_capture(dev, captured_len, chunk_size):
     out = bytearray()
     offset = 0
@@ -315,6 +337,23 @@ def compare_la_samples(samples, pattern):
     return {"ok": True, "count": len(samples)}
 
 
+def compare_la_static_mask(samples, expected_mask, compare_mask):
+    for index, actual in enumerate(samples):
+        diff = (actual ^ expected_mask) & compare_mask
+        if diff:
+            return {
+                "ok": False,
+                "index": index,
+                "group": index // 4,
+                "sample_phase": index & 3,
+                "expected": expected_mask,
+                "actual": actual,
+                "compare_mask": compare_mask,
+                "diff": diff,
+            }
+    return {"ok": True, "count": len(samples)}
+
+
 def write_decoded_samples(samples, output_path):
     lines = ["index,sample_hex"]
     for index, sample in enumerate(samples):
@@ -366,6 +405,23 @@ def la_debug_reorder_capture(args):
                     f"actual=0x{result['actual']:04x} xor=0x{result['xor']:04x}"
                 )
             print(f"expected pattern {args.expected_pattern}: OK over {result['count']} samples")
+
+        if args.expected_static_mask is not None:
+            result = compare_la_static_mask(samples, args.expected_static_mask, args.compare_mask)
+            if not result["ok"]:
+                raise RuntimeError(
+                    "LA static mask mismatch: "
+                    f"sample={result['index']} group={result['group']} "
+                    f"phase={result['sample_phase']} "
+                    f"expected=0x{result['expected']:04x} "
+                    f"actual=0x{result['actual']:04x} "
+                    f"compare_mask=0x{result['compare_mask']:04x} "
+                    f"diff=0x{result['diff']:04x}"
+                )
+            print(
+                f"expected static mask 0x{args.expected_static_mask:04x} "
+                f"under compare mask 0x{args.compare_mask:04x}: OK over {result['count']} samples"
+            )
     finally:
         ctrl_la_debug_capture_clear(dev)
 
@@ -934,7 +990,8 @@ def main():
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
-        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder"
+        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder",
+        "la-loopback-set", "la-loopback-off", "la-loopback-info"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -960,6 +1017,12 @@ def main():
                                  "alternating-aaaa-5555", "walking-channel"),
                         default="none",
                         help="optional expected decoded sample pattern for la-debug-reorder")
+    parser.add_argument("--expected-static-mask", type=lambda value: int(value, 0),
+                        help="expected static 16-bit sample mask for la-debug-reorder")
+    parser.add_argument("--compare-mask", type=lambda value: int(value, 0), default=0xFFFF,
+                        help="bit mask selecting channels to compare for --expected-static-mask")
+    parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
+                        help="4-bit GPIO45..48 static output mask for la-loopback-set")
     parser.add_argument("--selector", type=int, default=0,
                         help="SWD delay selector: 0 clear, 1 line, 2 write, 3 read, 4 cycle, 5 all")
     parser.add_argument("--delay", type=int, default=0,
@@ -987,6 +1050,14 @@ def main():
         return
     if args.direction == "la-capture":
         la_capture(args)
+        return
+    if args.direction in ("la-loopback-set", "la-loopback-off", "la-loopback-info"):
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        if args.direction == "la-loopback-set":
+            ctrl_la_loopback_set(dev, True, args.loopback_mask)
+        elif args.direction == "la-loopback-off":
+            ctrl_la_loopback_set(dev, False, 0)
+        print(ctrl_la_loopback_info(dev))
         return
     if args.direction in ("la-start", "la-stop", "la-status", "la-reset"):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
