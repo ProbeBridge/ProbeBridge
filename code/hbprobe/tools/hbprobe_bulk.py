@@ -54,6 +54,9 @@ REQ_LA_DEBUG_CAPTURE_INFO = 0x36
 REQ_LA_DEBUG_CAPTURE_READ = 0x37
 REQ_LA_LOOPBACK_SET = 0x38
 REQ_LA_LOOPBACK_INFO = 0x39
+REQ_LA_PATTERN_START = 0x3A
+REQ_LA_PATTERN_STOP = 0x3B
+REQ_LA_PATTERN_INFO = 0x3C
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -103,6 +106,8 @@ LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
 LA_LOOPBACK_INFO_FMT = "<IHHIIIII"
 LA_LOOPBACK_MAGIC = 0x4C414C42
+LA_PATTERN_INFO_FMT = "<IHHIIIIIIIIIIIi"
+LA_PATTERN_MAGIC = 0x4C415054
 GPIO_PIN_READ_FMT = "<IHH"
 GPIO_PIN_READ_MAGIC = 0x4750494F
 LA_FRAME_HEADER_FMT = "<IHHIIIIIIIIQ"
@@ -280,6 +285,37 @@ def ctrl_la_loopback_info(dev):
     return dict(zip(keys, values))
 
 
+LA_PATTERN_MODES = {
+    "alt-5a": 1,
+    "counter": 2,
+    "walking": 3,
+}
+
+
+def ctrl_la_pattern_start(dev, mode, frequency_hz):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PATTERN_START,
+                      LA_PATTERN_MODES[mode], int(frequency_hz) & 0xFFFF, None)
+
+
+def ctrl_la_pattern_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PATTERN_STOP, 0, 0, None)
+
+
+def ctrl_la_pattern_info(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_PATTERN_INFO, 0, 0,
+                                  struct.calcsize(LA_PATTERN_INFO_FMT)))
+    values = struct.unpack(LA_PATTERN_INFO_FMT, raw)
+    if values[0] != LA_PATTERN_MAGIC:
+        raise RuntimeError("bad LA pattern magic")
+    keys = (
+        "magic", "version", "enabled", "mode", "frequency_hz",
+        "value_mask", "step", "gpio0", "gpio1", "gpio2", "gpio3",
+        "dedicated_enabled", "dedicated_out_mask", "dedicated_out_offset",
+        "dedicated_init_err",
+    )
+    return dict(zip(keys, values))
+
+
 def ctrl_gpio_pin_test(dev, gpio, mode):
     dev.ctrl_transfer(CTRL_OUT, REQ_GPIO_PIN_TEST, gpio & 0xFFFF, mode & 0xFFFF, None)
 
@@ -440,6 +476,46 @@ def compare_la_static_mask(samples, expected_mask, compare_mask):
     return {"ok": True, "count": len(samples)}
 
 
+def allowed_pattern_values(mode):
+    if mode == "alt-5a":
+        return {0x5, 0xA}
+    if mode == "counter":
+        return set(range(16))
+    if mode == "walking":
+        return {0x1, 0x2, 0x4, 0x8}
+    raise ValueError(f"unsupported LA pattern mode: {mode}")
+
+
+def compare_la_dynamic_pattern(samples, mode, compare_mask, shift):
+    allowed = allowed_pattern_values(mode)
+    seen = set()
+    for index, actual in enumerate(samples):
+        value = (actual & compare_mask) >> shift
+        if value not in allowed:
+            return {
+                "ok": False,
+                "index": index,
+                "group": index // 4,
+                "sample_phase": index & 3,
+                "actual": actual,
+                "value": value,
+                "allowed": sorted(allowed),
+            }
+        seen.add(value)
+    if len(seen) < 2:
+        return {
+            "ok": False,
+            "index": 0,
+            "group": 0,
+            "sample_phase": 0,
+            "actual": samples[0] if samples else 0,
+            "value": next(iter(seen)) if seen else None,
+            "allowed": sorted(allowed),
+            "too_few_states": True,
+        }
+    return {"ok": True, "count": len(samples), "seen": sorted(seen)}
+
+
 def write_decoded_samples(samples, output_path):
     lines = ["index,sample_hex"]
     for index, sample in enumerate(samples):
@@ -508,8 +584,40 @@ def la_debug_reorder_capture(args):
                 f"expected static mask 0x{args.expected_static_mask:04x} "
                 f"under compare mask 0x{args.compare_mask:04x}: OK over {result['count']} samples"
             )
+
+        if args.expected_dynamic_pattern != "none":
+            result = compare_la_dynamic_pattern(
+                samples, args.expected_dynamic_pattern, args.compare_mask, args.pattern_shift
+            )
+            if not result["ok"]:
+                extra = " too_few_states" if result.get("too_few_states") else ""
+                raise RuntimeError(
+                    "LA dynamic pattern mismatch: "
+                    f"sample={result['index']} group={result['group']} "
+                    f"phase={result['sample_phase']} "
+                    f"actual=0x{result['actual']:04x} value={result['value']} "
+                    f"allowed={result['allowed']}{extra}"
+                )
+            print(
+                f"expected dynamic pattern {args.expected_dynamic_pattern}: "
+                f"OK over {result['count']} samples, seen={result['seen']}"
+            )
     finally:
         ctrl_la_debug_capture_clear(dev)
+
+
+def la_debug_pattern_capture(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    try:
+        ctrl_la_pattern_start(dev, args.pattern_mode, args.pattern_frequency_hz)
+        print("pattern-start:", ctrl_la_pattern_info(dev))
+        time.sleep(args.pattern_settle_seconds)
+        args.expected_dynamic_pattern = args.pattern_mode
+        la_debug_reorder_capture(args)
+    finally:
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        ctrl_la_pattern_stop(dev)
+        print("pattern-stop:", ctrl_la_pattern_info(dev))
 
 
 def parse_la_frame(data):
@@ -1077,7 +1185,9 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder",
+        "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
+        "la-pattern-start", "la-pattern-stop", "la-pattern-info",
         "gpio-pin", "gpio-read", "gpio-loopback-read", "gpio-square"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
@@ -1106,8 +1216,20 @@ def main():
                         help="optional expected decoded sample pattern for la-debug-reorder")
     parser.add_argument("--expected-static-mask", type=lambda value: int(value, 0),
                         help="expected static 16-bit sample mask for la-debug-reorder")
+    parser.add_argument("--expected-dynamic-pattern",
+                        choices=("none", "alt-5a", "counter", "walking"),
+                        default="none",
+                        help="optional expected masked dynamic pattern for la-debug-reorder")
     parser.add_argument("--compare-mask", type=lambda value: int(value, 0), default=0xFFFF,
                         help="bit mask selecting channels to compare for --expected-static-mask")
+    parser.add_argument("--pattern-shift", type=int, default=0,
+                        help="right shift after applying --compare-mask for dynamic pattern checks")
+    parser.add_argument("--pattern-mode", choices=sorted(LA_PATTERN_MODES), default="counter",
+                        help="pattern generator mode for la-pattern-start/la-debug-pattern")
+    parser.add_argument("--pattern-frequency-hz", type=int, default=10000,
+                        help="GPIO26..29 pattern update frequency for la-pattern-start/la-debug-pattern")
+    parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
+                        help="delay after starting pattern before LA debug capture")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
                         help="4-bit GPIO26..29 static output mask for la-loopback-set")
     parser.add_argument("--gpio", type=int, default=48,
@@ -1147,6 +1269,9 @@ def main():
     if args.direction == "la-debug-reorder":
         la_debug_reorder_capture(args)
         return
+    if args.direction == "la-debug-pattern":
+        la_debug_pattern_capture(args)
+        return
     if args.direction == "la-capture":
         la_capture(args)
         return
@@ -1169,6 +1294,14 @@ def main():
         elif args.direction == "la-loopback-off":
             ctrl_la_loopback_set(dev, False, 0)
         print(ctrl_la_loopback_info(dev))
+        return
+    if args.direction in ("la-pattern-start", "la-pattern-stop", "la-pattern-info"):
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        if args.direction == "la-pattern-start":
+            ctrl_la_pattern_start(dev, args.pattern_mode, args.pattern_frequency_hz)
+        elif args.direction == "la-pattern-stop":
+            ctrl_la_pattern_stop(dev)
+        print(ctrl_la_pattern_info(dev))
         return
     if args.direction in ("la-start", "la-stop", "la-status", "la-reset"):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)

@@ -49,6 +49,9 @@
 #define HBPROBE_REQ_LA_DEBUG_CAPTURE_READ  0x37
 #define HBPROBE_REQ_LA_LOOPBACK_SET        0x38
 #define HBPROBE_REQ_LA_LOOPBACK_INFO       0x39
+#define HBPROBE_REQ_LA_PATTERN_START       0x3A
+#define HBPROBE_REQ_LA_PATTERN_STOP        0x3B
+#define HBPROBE_REQ_LA_PATTERN_INFO        0x3C
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -131,6 +134,33 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_loopback_info_t;
 
 #define HBPROBE_LA_LOOPBACK_MAGIC 0x4C414C42u
+
+typedef enum {
+    HBPROBE_LA_PATTERN_OFF = 0,
+    HBPROBE_LA_PATTERN_ALT_5A = 1,
+    HBPROBE_LA_PATTERN_COUNTER = 2,
+    HBPROBE_LA_PATTERN_WALKING = 3,
+} hbprobe_la_pattern_mode_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t enabled;
+    uint32_t mode;
+    uint32_t frequency_hz;
+    uint32_t value_mask;
+    uint32_t step;
+    uint32_t gpio0;
+    uint32_t gpio1;
+    uint32_t gpio2;
+    uint32_t gpio3;
+    uint32_t dedicated_enabled;
+    uint32_t dedicated_out_mask;
+    uint32_t dedicated_out_offset;
+    int32_t dedicated_init_err;
+} hbprobe_la_pattern_info_t;
+
+#define HBPROBE_LA_PATTERN_MAGIC 0x4C415054u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

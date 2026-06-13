@@ -7,17 +7,24 @@
 
 #include "driver/gpio.h"
 #include "driver/bitscrambler.h"
+#include "driver/dedic_gpio.h"
 #include "driver/parlio_rx.h"
+#include "hbprobe_dedicated_io.h"
+#include "hbprobe_dap.h"
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "hal/gpio_types.h"
 #include "hal/bitscrambler_peri_select.h"
+#include "hal/dedic_gpio_cpu_ll.h"
+#include "soc/gpio_struct.h"
 #include "soc/soc_caps.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
@@ -39,6 +46,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_FRAME_MAGIC 0x314C4248U
 #define HBPROBE_LA_FRAME_HEADER_SIZE 48U
 #define HBPROBE_LA_CHANNEL_HEADER_SIZE 12U
+#define HBPROBE_LA_PATTERN_GPIO_MASK ((1UL << 26) | (1UL << 27) | (1UL << 28) | (1UL << 29))
 
 typedef enum {
     HBPROBE_LA_BLOCK_FREE = 0,
@@ -120,6 +128,19 @@ static uint32_t s_debug_capture_overflow;
 static uint32_t s_debug_capture_last_error;
 static uint32_t s_loopback_value_mask;
 static bool s_loopback_enabled;
+static esp_timer_handle_t s_pattern_timer;
+static uint32_t s_pattern_mode;
+static uint32_t s_pattern_frequency_hz;
+static uint32_t s_pattern_value_mask;
+static uint32_t s_pattern_step;
+static bool s_pattern_enabled;
+static dedic_gpio_bundle_handle_t s_pattern_dedicated_bundle;
+static uint32_t s_pattern_dedicated_out_mask;
+static uint32_t s_pattern_dedicated_out_offset;
+static esp_err_t s_pattern_dedicated_init_err = ESP_ERR_INVALID_STATE;
+static bool s_pattern_dedicated_ready;
+static TaskHandle_t s_pattern_task;
+static volatile bool s_pattern_task_stop;
 static hbprobe_la_counters_t s_counters;
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
@@ -881,8 +902,17 @@ static void hbprobe_la_debug_capture_get_info(hbprobe_la_debug_capture_info_t *i
     info->last_error = s_debug_capture_last_error;
 }
 
+static esp_err_t hbprobe_la_pattern_stop(void);
+
 static esp_err_t hbprobe_la_loopback_set(bool enabled, uint32_t value_mask)
 {
+    if (enabled && s_pattern_enabled) {
+        esp_err_t stop_ret = hbprobe_la_pattern_stop();
+        if (stop_ret != ESP_OK) {
+            return stop_ret;
+        }
+    }
+
     uint64_t pin_mask = 0;
     for (uint32_t i = 0; i < 4; i++) {
         pin_mask |= BIT64(s_la_loopback_gpios[i]);
@@ -937,6 +967,276 @@ static void hbprobe_la_loopback_get_info(hbprobe_la_loopback_info_t *info)
     info->gpio1 = s_la_loopback_gpios[1];
     info->gpio2 = s_la_loopback_gpios[2];
     info->gpio3 = s_la_loopback_gpios[3];
+}
+
+static void hbprobe_la_pattern_drive(uint32_t value_mask)
+{
+    value_mask &= 0x0FU;
+    if (s_pattern_dedicated_ready) {
+        dedic_gpio_cpu_ll_write_all(value_mask << s_pattern_dedicated_out_offset);
+        s_pattern_value_mask = value_mask;
+        return;
+    }
+
+    uint32_t set_mask = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        set_mask |= ((value_mask >> i) & 1U) << s_la_loopback_gpios[i];
+    }
+    GPIO.out.val = (GPIO.out.val & ~HBPROBE_LA_PATTERN_GPIO_MASK) | set_mask;
+    s_pattern_value_mask = value_mask;
+}
+
+static uint32_t hbprobe_la_pattern_next_value(void)
+{
+    uint32_t value;
+    switch (s_pattern_mode) {
+    case HBPROBE_LA_PATTERN_ALT_5A:
+        value = (s_pattern_step & 1U) ? 0x0AU : 0x05U;
+        break;
+    case HBPROBE_LA_PATTERN_COUNTER:
+        value = s_pattern_step & 0x0FU;
+        break;
+    case HBPROBE_LA_PATTERN_WALKING:
+        value = 1U << (s_pattern_step & 3U);
+        break;
+    default:
+        value = 0;
+        break;
+    }
+    s_pattern_step++;
+    return value;
+}
+
+static void hbprobe_la_pattern_timer_cb(void *arg)
+{
+    (void)arg;
+    hbprobe_la_pattern_drive(hbprobe_la_pattern_next_value());
+}
+
+static void hbprobe_la_pattern_task(void *arg)
+{
+    const uint32_t period_us = (uint32_t)(uintptr_t)arg;
+    uint32_t yield_counter = 0;
+    while (!s_pattern_task_stop) {
+        esp_rom_delay_us(period_us);
+        if (!s_pattern_task_stop) {
+            hbprobe_la_pattern_drive(hbprobe_la_pattern_next_value());
+        }
+        yield_counter++;
+        if ((yield_counter & 0x3FFU) == 0) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        } else {
+            taskYIELD();
+        }
+    }
+    s_pattern_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void hbprobe_la_pattern_dedicated_release(void)
+{
+    if (s_pattern_dedicated_bundle != NULL) {
+        (void)dedic_gpio_del_bundle(s_pattern_dedicated_bundle);
+        s_pattern_dedicated_bundle = NULL;
+    }
+    s_pattern_dedicated_out_mask = 0;
+    s_pattern_dedicated_out_offset = 0;
+    s_pattern_dedicated_ready = false;
+}
+
+static esp_err_t hbprobe_la_pattern_dedicated_try_init(void)
+{
+    hbprobe_la_pattern_dedicated_release();
+    if (hbprobe_dedicated_io_ready()) {
+        s_pattern_dedicated_init_err = ESP_ERR_INVALID_STATE;
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const int gpio_array[] = {
+        s_la_loopback_gpios[0],
+        s_la_loopback_gpios[1],
+        s_la_loopback_gpios[2],
+        s_la_loopback_gpios[3],
+    };
+    const dedic_gpio_bundle_config_t config = {
+        .gpio_array = gpio_array,
+        .array_size = 4,
+        .flags = {
+            .out_en = 1,
+        },
+    };
+
+    esp_err_t ret = dedic_gpio_new_bundle(&config, &s_pattern_dedicated_bundle);
+    if (ret != ESP_OK) {
+        s_pattern_dedicated_init_err = ret;
+        hbprobe_la_pattern_dedicated_release();
+        return ret;
+    }
+
+    ret = dedic_gpio_get_out_mask(s_pattern_dedicated_bundle, &s_pattern_dedicated_out_mask);
+    if (ret != ESP_OK) {
+        s_pattern_dedicated_init_err = ret;
+        hbprobe_la_pattern_dedicated_release();
+        return ret;
+    }
+    ret = dedic_gpio_get_out_offset(s_pattern_dedicated_bundle, &s_pattern_dedicated_out_offset);
+    if (ret != ESP_OK) {
+        s_pattern_dedicated_init_err = ret;
+        hbprobe_la_pattern_dedicated_release();
+        return ret;
+    }
+
+    if (s_pattern_dedicated_out_mask != 0x0FU || s_pattern_dedicated_out_offset != 0) {
+        s_pattern_dedicated_init_err = ESP_ERR_NOT_SUPPORTED;
+        hbprobe_la_pattern_dedicated_release();
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+
+    dedic_gpio_cpu_ll_enable_output(s_pattern_dedicated_out_mask);
+    s_pattern_dedicated_ready = true;
+    s_pattern_dedicated_init_err = ESP_OK;
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_pattern_stop(void)
+{
+    if (s_pattern_timer != NULL) {
+        (void)esp_timer_stop(s_pattern_timer);
+    }
+    s_pattern_task_stop = true;
+    for (uint32_t i = 0; s_pattern_task != NULL && i < 100; i++) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (s_pattern_task != NULL) {
+        return ESP_ERR_TIMEOUT;
+    }
+    hbprobe_la_pattern_dedicated_release();
+    s_pattern_enabled = false;
+    s_pattern_mode = HBPROBE_LA_PATTERN_OFF;
+    s_pattern_frequency_hz = 0;
+    s_pattern_value_mask = 0;
+
+    uint64_t pin_mask = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        pin_mask |= BIT64(s_la_loopback_gpios[i]);
+    }
+    const gpio_config_t input_cfg = {
+        .pin_bit_mask = pin_mask,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t ret = gpio_config(&input_cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    s_loopback_enabled = false;
+    s_loopback_value_mask = 0;
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_pattern_start(uint32_t mode, uint32_t frequency_hz)
+{
+    if (mode < HBPROBE_LA_PATTERN_ALT_5A || mode > HBPROBE_LA_PATTERN_WALKING) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (frequency_hz == 0) {
+        frequency_hz = 1000U;
+    }
+    if (frequency_hz > 50000U) {
+        frequency_hz = 50000U;
+    }
+
+    (void)hbprobe_la_pattern_stop();
+    hbprobe_swd_io_mode_set(HBPROBE_SWD_IO_GPIO_ONLY, 0);
+
+    uint64_t pin_mask = 0;
+    for (uint32_t i = 0; i < 4; i++) {
+        pin_mask |= BIT64(s_la_loopback_gpios[i]);
+    }
+    const gpio_config_t output_cfg = {
+        .pin_bit_mask = pin_mask,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t ret = gpio_config(&output_cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    for (uint32_t i = 0; i < 4; i++) {
+        (void)gpio_set_drive_capability(s_la_loopback_gpios[i], GPIO_DRIVE_CAP_1);
+    }
+    (void)hbprobe_la_pattern_dedicated_try_init();
+
+    s_pattern_mode = mode;
+    s_pattern_frequency_hz = frequency_hz;
+    s_pattern_step = 0;
+    hbprobe_la_pattern_drive(hbprobe_la_pattern_next_value());
+    s_pattern_enabled = true;
+    s_loopback_enabled = false;
+    s_loopback_value_mask = 0;
+
+    uint32_t period_us = 1000000U / frequency_hz;
+    if (period_us == 0) {
+        period_us = 1;
+    }
+
+    if (s_pattern_dedicated_ready) {
+        s_pattern_task_stop = false;
+        BaseType_t task_ret = xTaskCreatePinnedToCore(hbprobe_la_pattern_task,
+                                                      "la_pattern",
+                                                      2048,
+                                                      (void *)(uintptr_t)period_us,
+                                                      tskIDLE_PRIORITY + 1,
+                                                      &s_pattern_task,
+                                                      xPortGetCoreID());
+        if (task_ret != pdPASS) {
+            (void)hbprobe_la_pattern_stop();
+            return ESP_ERR_NO_MEM;
+        }
+    } else {
+        if (s_pattern_timer == NULL) {
+            const esp_timer_create_args_t timer_args = {
+                .callback = hbprobe_la_pattern_timer_cb,
+                .name = "la_pattern",
+            };
+            ret = esp_timer_create(&timer_args, &s_pattern_timer);
+            if (ret != ESP_OK) {
+                (void)hbprobe_la_pattern_stop();
+                return ret;
+            }
+        }
+
+        ret = esp_timer_start_periodic(s_pattern_timer, period_us);
+        if (ret != ESP_OK) {
+            (void)hbprobe_la_pattern_stop();
+            return ret;
+        }
+    }
+    return ESP_OK;
+}
+
+static void hbprobe_la_pattern_get_info(hbprobe_la_pattern_info_t *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_LA_PATTERN_MAGIC;
+    info->version = HBPROBE_LA_VERSION;
+    info->enabled = s_pattern_enabled ? 1U : 0U;
+    info->mode = s_pattern_mode;
+    info->frequency_hz = s_pattern_frequency_hz;
+    info->value_mask = s_pattern_value_mask;
+    info->step = s_pattern_step;
+    info->gpio0 = s_la_loopback_gpios[0];
+    info->gpio1 = s_la_loopback_gpios[1];
+    info->gpio2 = s_la_loopback_gpios[2];
+    info->gpio3 = s_la_loopback_gpios[3];
+    info->dedicated_enabled = s_pattern_dedicated_ready ? 1U : 0U;
+    info->dedicated_out_mask = s_pattern_dedicated_out_mask;
+    info->dedicated_out_offset = s_pattern_dedicated_out_offset;
+    info->dedicated_init_err = (int32_t)s_pattern_dedicated_init_err;
 }
 
 static void hbprobe_la_get_status(hbprobe_la_status_t *status)
@@ -1066,6 +1366,26 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_LOOPBACK_INFO: {
         static hbprobe_la_loopback_info_t info;
         hbprobe_la_loopback_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+
+    case HBPROBE_REQ_LA_PATTERN_START: {
+        uint32_t mode = request->wValue;
+        uint32_t frequency_hz = request->wIndex;
+        esp_err_t ret = hbprobe_la_pattern_start(mode, frequency_hz);
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_PATTERN_STOP: {
+        esp_err_t ret = hbprobe_la_pattern_stop();
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_PATTERN_INFO: {
+        static hbprobe_la_pattern_info_t info;
+        hbprobe_la_pattern_get_info(&info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
     }
 

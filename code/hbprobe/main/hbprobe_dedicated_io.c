@@ -65,6 +65,19 @@ esp_err_t hbprobe_dedicated_io_init(void)
     return ESP_OK;
 }
 
+void hbprobe_dedicated_io_release(void)
+{
+    if (s_dedicated_bundle != NULL) {
+        (void)dedic_gpio_del_bundle(s_dedicated_bundle);
+        s_dedicated_bundle = NULL;
+    }
+    s_dedicated_ready = false;
+    s_dedicated_enabled = false;
+    s_dedicated_out_mask = 0;
+    s_dedicated_in_mask = 0;
+    s_dedicated_init_err = ESP_ERR_INVALID_STATE;
+}
+
 bool hbprobe_dedicated_io_ready(void)
 {
     return s_dedicated_ready;

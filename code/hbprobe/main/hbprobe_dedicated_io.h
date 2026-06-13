@@ -19,6 +19,7 @@
 #define HBPROBE_DEDIC_DIR_MASK (1U << HBPROBE_DEDIC_DIR_CH)
 
 esp_err_t hbprobe_dedicated_io_init(void);
+void hbprobe_dedicated_io_release(void);
 bool hbprobe_dedicated_io_ready(void);
 void hbprobe_dedicated_io_set_enabled(bool enabled);
 bool hbprobe_dedicated_io_enabled(void);

@@ -541,6 +541,9 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
     }
 
     hbprobe_dedicated_io_set_enabled(false);
+    if (mode != HBPROBE_SWD_IO_DEDICATED) {
+        hbprobe_dedicated_io_release();
+    }
 
     if (mode == HBPROBE_SWD_IO_DEDICATED) {
         hbprobe_swd_spi_state_clear();
