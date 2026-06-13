@@ -104,7 +104,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHHIIIIIQQQIIIIIIIIIIII"
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 39)
 LA_STATUS_MAGIC = 0x4C415348
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
@@ -259,6 +259,21 @@ def ctrl_la_status(dev):
         "usb_open", "usb_inflight", "last_error",
         "psram_free_bytes", "psram_largest_free_block",
         "internal_free_bytes", "internal_largest_free_block",
+        "usb_transfers", "usb_aggregate_frames",
+        "usb_aggregate_max_frames", "usb_aggregate_max_bytes",
+        "usb_submit_count", "usb_complete_count",
+        "usb_stale_complete_count", "usb_double_free_detected",
+        "usb_inflight_high_watermark",
+        "partial_callback_count", "partial_callbacks_per_sec",
+        "partial_min_bytes",
+        "partial_avg_bytes", "partial_max_bytes",
+        "raw_bytes_per_sec", "isr_memcpy_bytes_per_sec",
+        "raw_ring_high_watermark", "comp_ring_high_watermark",
+        "encode_max_us", "encode_avg_us",
+        "rle_useful_count", "rle_raw_fallback_count",
+        "usb_aggregate_min_frames", "usb_aggregate_avg_frames",
+        "usb_aggregate_min_bytes", "usb_aggregate_avg_bytes",
+        "capture_elapsed_us",
     )
     return dict(zip(keys, values))
 
@@ -658,26 +673,37 @@ def parse_la_frame(data):
     return dict(zip(keys, values))
 
 
-def read_la_frame(dev, chunk_size, timeout_ms):
-    data = bytearray()
-    while len(data) < LA_FRAME_HEADER_SIZE:
-        data.extend(usb_bulk_read_direct(dev, EP_LA_IN0, INTERFACE_LA, chunk_size, timeout_ms))
+class LaFrameReader:
+    def __init__(self, dev, chunk_size, timeout_ms):
+        self.dev = dev
+        self.chunk_size = chunk_size
+        self.timeout_ms = timeout_ms
+        self.buffer = bytearray()
+        self.bulk_reads = 0
+        self.bulk_bytes = 0
 
-    header = parse_la_frame(data)
-    expected_len = header["header_len"] + header["payload_len"]
-    if expected_len < LA_FRAME_HEADER_SIZE:
-        raise RuntimeError(f"invalid LA frame length: {expected_len}")
+    def read_bulk(self):
+        data = usb_bulk_read_direct(self.dev, EP_LA_IN0, INTERFACE_LA,
+                                    self.chunk_size, self.timeout_ms)
+        self.bulk_reads += 1
+        self.bulk_bytes += len(data)
+        return data
 
-    while len(data) < expected_len:
-        need = expected_len - len(data)
-        data.extend(usb_bulk_read_direct(dev, EP_LA_IN0, INTERFACE_LA, min(chunk_size, need), timeout_ms))
+    def read_frame(self):
+        while len(self.buffer) < LA_FRAME_HEADER_SIZE:
+            self.buffer.extend(self.read_bulk())
 
-    if len(data) > expected_len:
-        raise RuntimeError(
-            f"LA frame read overrun: got {len(data)} bytes, expected {expected_len}; "
-            "reduce --chunk-size or use exact transfer reads"
-        )
-    return bytes(data), header
+        header = parse_la_frame(self.buffer)
+        expected_len = header["header_len"] + header["payload_len"]
+        if expected_len < LA_FRAME_HEADER_SIZE:
+            raise RuntimeError(f"invalid LA frame length: {expected_len}")
+
+        while len(self.buffer) < expected_len:
+            self.buffer.extend(self.read_bulk())
+
+        data = bytes(self.buffer[:expected_len])
+        del self.buffer[:expected_len]
+        return data, header
 
 
 def usb_bulk_read_direct(dev, ep, interface, length, timeout_ms):
@@ -686,6 +712,21 @@ def usb_bulk_read_direct(dev, ep, interface, length, timeout_ms):
     handle = dev._ctx.managed_open()
     transferred = dev._ctx.backend.bulk_read(handle, ep, interface, buff, timeout_ms)
     return buff[:transferred].tobytes()
+
+
+def drain_la_in(dev, chunk_size, max_reads=16, timeout_ms=50):
+    drained = 0
+    reads = 0
+    for _ in range(max_reads):
+        try:
+            data = usb_bulk_read_direct(dev, EP_LA_IN0, INTERFACE_LA, chunk_size, timeout_ms)
+        except usb.core.USBError:
+            break
+        if not data:
+            break
+        drained += len(data)
+        reads += 1
+    return reads, drained
 
 
 def la_capture(args):
@@ -697,9 +738,10 @@ def la_capture(args):
     frames = 0
     total_raw = 0
     total_wire = 0
+    reader = LaFrameReader(dev, args.chunk_size, args.timeout_ms)
     try:
         while time.perf_counter() < deadline:
-            data, frame = read_la_frame(dev, args.chunk_size, args.timeout_ms)
+            data, frame = reader.read_frame()
             frames += 1
             total_raw += frame["raw_len"]
             total_wire += len(data)
@@ -712,10 +754,16 @@ def la_capture(args):
                 )
     finally:
         ctrl_la_stop(dev)
+        drain_reads, drain_bytes = drain_la_in(dev, args.chunk_size)
         print("la-stop:", ctrl_la_status(dev))
+        if drain_reads:
+            print(f"drained after stop: {drain_bytes} bytes in {drain_reads} reads")
         usb.util.release_interface(dev, INTERFACE_LA)
     elapsed = args.seconds
     print(rate_line("P4 -> PC LA compressed", total_wire, elapsed))
+    if reader.bulk_reads:
+        print(f"bulk reads: {reader.bulk_reads}, avg bytes/read: {reader.bulk_bytes / reader.bulk_reads:.1f}, "
+              f"avg frames/read: {frames / reader.bulk_reads:.2f}")
     if total_wire:
         print(f"aggregate compression ratio: {total_raw / total_wire:.2f}x over {frames} frames")
 

@@ -16,6 +16,7 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -40,7 +41,12 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_RAW_BLOCK_SIZE 4096U
 #define HBPROBE_LA_RAW_BLOCK_COUNT 8U
 #define HBPROBE_LA_COMP_BLOCK_SIZE 65536U
-#define HBPROBE_LA_COMP_BLOCK_COUNT 8U
+#define HBPROBE_LA_COMP_BLOCK_COUNT 32U
+#define HBPROBE_LA_USB_BLOCK_SIZE 8192U
+#define HBPROBE_LA_USB_BLOCK_COUNT 2U
+#define HBPROBE_LA_USB_AGGREGATE_MAX_FRAMES 8U
+#define HBPROBE_LA_USB_AGGREGATE_WAIT_TICKS pdMS_TO_TICKS(1)
+#define HBPROBE_LA_USB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 #define HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE HBPROBE_LA_RAW_BLOCK_SIZE
 #define HBPROBE_LA_CACHE_LINE_SIZE 64U
 #define HBPROBE_LA_FRAME_MAGIC 0x314C4248U
@@ -75,6 +81,14 @@ typedef struct {
 } hbprobe_la_comp_block_t;
 
 typedef struct {
+    uint8_t *data;
+    size_t len;
+    uint32_t frames;
+    uint32_t generation;
+    volatile hbprobe_la_block_state_t state;
+} hbprobe_la_usb_block_t;
+
+typedef struct {
     uint64_t raw_bytes;
     uint64_t compressed_bytes;
     uint64_t usb_bytes;
@@ -83,6 +97,33 @@ typedef struct {
     uint32_t comp_overflow;
     uint32_t usb_overflow;
     uint32_t last_error;
+    uint32_t usb_transfers;
+    uint32_t usb_aggregate_frames;
+    uint32_t usb_aggregate_max_frames;
+    uint32_t usb_aggregate_max_bytes;
+    uint32_t usb_submit_count;
+    uint32_t usb_complete_count;
+    uint32_t usb_stale_complete_count;
+    uint32_t usb_double_free_detected;
+    uint32_t usb_inflight_high_watermark;
+    uint32_t partial_callback_count;
+    uint32_t partial_min_bytes;
+    uint32_t partial_max_bytes;
+    uint64_t partial_total_bytes;
+    uint64_t isr_memcpy_bytes;
+    uint32_t raw_ring_high_watermark;
+    uint32_t comp_ring_high_watermark;
+    uint32_t encode_max_us;
+    uint32_t encode_avg_us;
+    uint64_t encode_total_us;
+    uint32_t encode_count;
+    uint32_t rle_useful_count;
+    uint32_t rle_raw_fallback_count;
+    uint32_t usb_aggregate_min_frames;
+    uint64_t usb_aggregate_total_frames;
+    uint32_t usb_aggregate_min_bytes;
+    uint64_t usb_aggregate_total_bytes;
+    uint32_t capture_elapsed_us;
 } hbprobe_la_counters_t;
 
 static const gpio_num_t s_la_data_gpios[HBPROBE_LA_CHANNEL_COUNT] = {
@@ -101,11 +142,13 @@ static QueueHandle_t s_raw_ready_q;
 static QueueHandle_t s_comp_free_q;
 static QueueHandle_t s_comp_unsynced_q;
 static QueueHandle_t s_comp_synced_q;
+static QueueHandle_t s_usb_free_q;
 static TaskHandle_t s_encode_task;
 static TaskHandle_t s_sync_task;
 static TaskHandle_t s_usb_task;
 static hbprobe_la_raw_block_t s_raw_blocks[HBPROBE_LA_RAW_BLOCK_COUNT];
 static hbprobe_la_comp_block_t s_comp_blocks[HBPROBE_LA_COMP_BLOCK_COUNT];
+static hbprobe_la_usb_block_t s_usb_blocks[HBPROBE_LA_USB_BLOCK_COUNT];
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
 static bitscrambler_handle_t s_rx_bitscrambler;
@@ -118,6 +161,13 @@ static volatile bool s_debug_capture_done;
 static volatile bool s_usb_open;
 static volatile bool s_usb_inflight;
 static volatile int s_usb_inflight_idx = -1;
+static volatile uint32_t s_usb_inflight_generation;
+static volatile uint32_t s_usb_aggregate_frames;
+static uint32_t s_usb_stream_generation;
+static portMUX_TYPE s_la_state_lock = portMUX_INITIALIZER_UNLOCKED;
+static volatile uint32_t s_raw_blocks_in_use;
+static volatile uint32_t s_comp_blocks_in_use;
+static volatile uint32_t s_usb_blocks_in_use;
 static uint32_t s_sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
 static uint32_t s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
 static uint32_t s_sequence;
@@ -141,11 +191,109 @@ static esp_err_t s_pattern_dedicated_init_err = ESP_ERR_INVALID_STATE;
 static bool s_pattern_dedicated_ready;
 static TaskHandle_t s_pattern_task;
 static volatile bool s_pattern_task_stop;
+static int64_t s_capture_start_us;
 static hbprobe_la_counters_t s_counters;
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
 {
     return (len + HBPROBE_LA_CACHE_LINE_SIZE - 1U) & ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+}
+
+static void hbprobe_la_init_counter_mins(void)
+{
+    s_counters.partial_min_bytes = UINT32_MAX;
+    s_counters.usb_aggregate_min_frames = UINT32_MAX;
+    s_counters.usb_aggregate_min_bytes = UINT32_MAX;
+}
+
+static void IRAM_ATTR hbprobe_la_note_partial_from_isr(uint32_t recv_bytes, uint32_t copied_bytes)
+{
+    portENTER_CRITICAL_ISR(&s_la_state_lock);
+    s_counters.partial_callback_count++;
+    s_counters.partial_total_bytes += recv_bytes;
+    s_counters.isr_memcpy_bytes += copied_bytes;
+    if (recv_bytes < s_counters.partial_min_bytes) {
+        s_counters.partial_min_bytes = recv_bytes;
+    }
+    if (recv_bytes > s_counters.partial_max_bytes) {
+        s_counters.partial_max_bytes = recv_bytes;
+    }
+    portEXIT_CRITICAL_ISR(&s_la_state_lock);
+}
+
+static void IRAM_ATTR hbprobe_la_note_raw_take_from_isr(void)
+{
+    portENTER_CRITICAL_ISR(&s_la_state_lock);
+    s_raw_blocks_in_use++;
+    if (s_raw_blocks_in_use > s_counters.raw_ring_high_watermark) {
+        s_counters.raw_ring_high_watermark = s_raw_blocks_in_use;
+    }
+    portEXIT_CRITICAL_ISR(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_raw_free(void)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    if (s_raw_blocks_in_use > 0U) {
+        s_raw_blocks_in_use--;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void IRAM_ATTR hbprobe_la_note_raw_free_from_isr(void)
+{
+    portENTER_CRITICAL_ISR(&s_la_state_lock);
+    if (s_raw_blocks_in_use > 0U) {
+        s_raw_blocks_in_use--;
+    }
+    portEXIT_CRITICAL_ISR(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_comp_take(void)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    s_comp_blocks_in_use++;
+    if (s_comp_blocks_in_use > s_counters.comp_ring_high_watermark) {
+        s_counters.comp_ring_high_watermark = s_comp_blocks_in_use;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_comp_free(void)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    if (s_comp_blocks_in_use > 0U) {
+        s_comp_blocks_in_use--;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_usb_take(void)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    s_usb_blocks_in_use++;
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_usb_free(void)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    if (s_usb_blocks_in_use > 0U) {
+        s_usb_blocks_in_use--;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_note_encode_time(uint32_t encode_us)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    s_counters.encode_count++;
+    s_counters.encode_total_us += encode_us;
+    s_counters.encode_avg_us = (uint32_t)(s_counters.encode_total_us / s_counters.encode_count);
+    if (encode_us > s_counters.encode_max_us) {
+        s_counters.encode_max_us = encode_us;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
 }
 
 static void hbprobe_la_stop_bitscrambler(void);
@@ -320,11 +468,13 @@ static bool hbprobe_la_encode_block(const uint8_t *raw, size_t raw_len,
                                                      &rle_len, &initial_level, &run_count);
         const size_t raw_channel_len = (sample_count + 7U) / 8U;
         if (use_rle && rle_len < raw_channel_len) {
+            s_counters.rle_useful_count++;
             hbprobe_la_write_channel_header(dst + channel_header_off, (uint8_t)ch,
                                             HBPROBE_LA_ENCODING_RLE, initial_level,
                                             (uint32_t)rle_len, run_count);
             off += rle_len;
         } else {
+            s_counters.rle_raw_fallback_count++;
             size_t encoded_len = 0;
             if (!hbprobe_la_encode_raw_channel(raw, sample_count, ch, dst + off,
                                                HBPROBE_LA_COMP_BLOCK_SIZE - off,
@@ -353,7 +503,32 @@ static void hbprobe_la_free_comp_block(uint32_t idx)
     }
     s_comp_blocks[idx].len = 0;
     s_comp_blocks[idx].state = HBPROBE_LA_BLOCK_FREE;
+    hbprobe_la_note_comp_free();
     (void)xQueueSend(s_comp_free_q, &idx, 0);
+}
+
+static void hbprobe_la_free_usb_block(uint32_t idx)
+{
+    if (idx >= HBPROBE_LA_USB_BLOCK_COUNT) {
+        return;
+    }
+    bool do_queue = true;
+    portENTER_CRITICAL(&s_la_state_lock);
+    if (s_usb_blocks[idx].state == HBPROBE_LA_BLOCK_FREE) {
+        s_counters.usb_double_free_detected++;
+        do_queue = false;
+    } else {
+        s_usb_blocks[idx].len = 0;
+        s_usb_blocks[idx].frames = 0;
+        s_usb_blocks[idx].generation = 0;
+        s_usb_blocks[idx].state = HBPROBE_LA_BLOCK_FREE;
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+    if (!do_queue) {
+        return;
+    }
+    hbprobe_la_note_usb_free();
+    (void)xQueueSend(s_usb_free_q, &idx, 0);
 }
 
 static void hbprobe_la_free_raw_block(uint32_t idx)
@@ -362,7 +537,20 @@ static void hbprobe_la_free_raw_block(uint32_t idx)
         return;
     }
     s_raw_blocks[idx].len = 0;
+    hbprobe_la_note_raw_free();
     (void)xQueueSend(s_raw_free_q, &idx, 0);
+}
+
+static esp_err_t hbprobe_la_wait_usb_idle(TickType_t timeout_ticks)
+{
+    const TickType_t start = xTaskGetTickCount();
+    while (s_usb_inflight || s_usb_blocks_in_use != 0U) {
+        if ((xTaskGetTickCount() - start) >= timeout_ticks) {
+            return ESP_ERR_TIMEOUT;
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return ESP_OK;
 }
 
 static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_unit,
@@ -400,9 +588,11 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
 
     uint32_t idx = 0;
     if (xQueueReceiveFromISR(s_raw_free_q, &idx, &hp_task_woken) != pdTRUE) {
+        hbprobe_la_note_partial_from_isr((uint32_t)edata->recv_bytes, 0);
         s_counters.rx_overflow++;
         return hp_task_woken == pdTRUE;
     }
+    hbprobe_la_note_raw_take_from_isr();
 
     size_t copy_len = edata->recv_bytes;
     if (copy_len > HBPROBE_LA_RAW_BLOCK_SIZE) {
@@ -410,14 +600,17 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
         s_counters.rx_overflow++;
     }
     memcpy(s_raw_blocks[idx].data, edata->data, copy_len);
+    hbprobe_la_note_partial_from_isr((uint32_t)edata->recv_bytes, (uint32_t)copy_len);
     s_raw_blocks[idx].len = copy_len & ~(size_t)7U;
     if (s_raw_blocks[idx].len > 0U) {
         if (xQueueSendFromISR(s_raw_ready_q, &idx, &hp_task_woken) != pdTRUE) {
             s_counters.rx_overflow++;
             s_raw_blocks[idx].len = 0;
+            hbprobe_la_note_raw_free_from_isr();
             (void)xQueueSendFromISR(s_raw_free_q, &idx, &hp_task_woken);
         }
     } else {
+        hbprobe_la_note_raw_free_from_isr();
         (void)xQueueSendFromISR(s_raw_free_q, &idx, &hp_task_woken);
     }
 
@@ -440,15 +633,19 @@ static void hbprobe_la_encode_task(void *arg)
             hbprobe_la_free_raw_block(raw_idx);
             continue;
         }
+        hbprobe_la_note_comp_take();
 
         hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
         comp->state = HBPROBE_LA_BLOCK_FILLING;
         comp->sequence = s_sequence++;
 
         s_counters.raw_bytes += s_raw_blocks[raw_idx].len;
+        int64_t encode_start_us = esp_timer_get_time();
         bool ok = hbprobe_la_encode_block(s_raw_blocks[raw_idx].data,
                                           s_raw_blocks[raw_idx].len,
                                           comp);
+        uint32_t encode_us = (uint32_t)(esp_timer_get_time() - encode_start_us);
+        hbprobe_la_note_encode_time(encode_us);
         hbprobe_la_free_raw_block(raw_idx);
 
         if (!ok || comp->len == 0U) {
@@ -478,16 +675,8 @@ static void hbprobe_la_sync_task(void *arg)
         }
 
         hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
-        comp->state = HBPROBE_LA_BLOCK_SYNCING;
-        esp_err_t ret = esp_cache_msync(comp->data, hbprobe_la_cache_sync_len(comp->len),
-                                        ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
-                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-        if (ret != ESP_OK) {
-            s_counters.last_error = (uint32_t)ret;
-            hbprobe_la_free_comp_block(comp_idx);
-            continue;
-        }
-
+        // The USB task copies CPU-written compressed frames into an aggregate
+        // USB DMA buffer. Only that final aggregate buffer needs C2M cache sync.
         comp->state = HBPROBE_LA_BLOCK_READY_SYNCED;
         if (xQueueSend(s_comp_synced_q, &comp_idx, 0) != pdTRUE) {
             s_counters.usb_overflow++;
@@ -500,36 +689,112 @@ static void hbprobe_la_usb_task(void *arg)
 {
     (void)arg;
     uint32_t comp_idx = 0;
+    int pending_comp_idx = -1;
 
     while (true) {
-        if (xQueueReceive(s_comp_synced_q, &comp_idx, portMAX_DELAY) != pdTRUE) {
+        if (pending_comp_idx >= 0) {
+            comp_idx = (uint32_t)pending_comp_idx;
+            pending_comp_idx = -1;
+        } else if (xQueueReceive(s_comp_synced_q, &comp_idx, portMAX_DELAY) != pdTRUE) {
             continue;
         }
 
-        hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
         if (!s_active || !s_usb_open) {
             hbprobe_la_free_comp_block(comp_idx);
             continue;
         }
 
+        uint32_t usb_idx = 0;
+        if (xQueueReceive(s_usb_free_q, &usb_idx, 0) != pdTRUE) {
+            s_counters.usb_overflow++;
+            hbprobe_la_free_comp_block(comp_idx);
+            continue;
+        }
+        hbprobe_la_note_usb_take();
+
+        hbprobe_la_usb_block_t *usb = &s_usb_blocks[usb_idx];
+        usb->len = 0;
+        usb->frames = 0;
+        usb->generation = s_usb_stream_generation;
+        usb->state = HBPROBE_LA_BLOCK_FILLING;
+
+        while (s_active && s_usb_open) {
+            hbprobe_la_comp_block_t *comp = &s_comp_blocks[comp_idx];
+            if (comp->len == 0U || comp->len > HBPROBE_LA_USB_BLOCK_SIZE) {
+                s_counters.usb_overflow++;
+                hbprobe_la_free_comp_block(comp_idx);
+            } else if (usb->len != 0U && usb->len + comp->len > HBPROBE_LA_USB_BLOCK_SIZE) {
+                pending_comp_idx = (int)comp_idx;
+                break;
+            } else {
+                memcpy(usb->data + usb->len, comp->data, comp->len);
+                usb->len += comp->len;
+                usb->frames++;
+                hbprobe_la_free_comp_block(comp_idx);
+            }
+
+            if (usb->len >= HBPROBE_LA_USB_BLOCK_SIZE) {
+                break;
+            }
+            if (usb->frames >= HBPROBE_LA_USB_AGGREGATE_MAX_FRAMES) {
+                break;
+            }
+            if (xQueueReceive(s_comp_synced_q, &comp_idx,
+                              HBPROBE_LA_USB_AGGREGATE_WAIT_TICKS) != pdTRUE) {
+                break;
+            }
+        }
+
+        if (usb->len == 0U) {
+            hbprobe_la_free_usb_block(usb_idx);
+            continue;
+        }
+
+        usb->state = HBPROBE_LA_BLOCK_SYNCING;
+        esp_err_t sync_ret = esp_cache_msync(usb->data, hbprobe_la_cache_sync_len(usb->len),
+                                             ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                             ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+        if (sync_ret != ESP_OK) {
+            s_counters.last_error = (uint32_t)sync_ret;
+            hbprobe_la_free_usb_block(usb_idx);
+            continue;
+        }
+
+        usb->state = HBPROBE_LA_BLOCK_READY_SYNCED;
         while (s_active && s_usb_open) {
             if (usbd_edpt_claim(0, HBPROBE_LA_EP_IN0)) {
-                comp->state = HBPROBE_LA_BLOCK_USB_IN_FLIGHT;
+                portENTER_CRITICAL(&s_la_state_lock);
+                usb->state = HBPROBE_LA_BLOCK_USB_IN_FLIGHT;
                 s_usb_inflight = true;
-                s_usb_inflight_idx = (int)comp_idx;
-                if (usbd_edpt_xfer(0, HBPROBE_LA_EP_IN0, comp->data, comp->len)) {
+                s_usb_inflight_idx = (int)usb_idx;
+                s_usb_inflight_generation = usb->generation;
+                s_usb_aggregate_frames = usb->frames;
+                s_counters.usb_submit_count++;
+                if (s_counters.usb_inflight_high_watermark == 0U) {
+                    s_counters.usb_inflight_high_watermark = 1U;
+                }
+                portEXIT_CRITICAL(&s_la_state_lock);
+                bool submitted = usbd_edpt_xfer(0, HBPROBE_LA_EP_IN0, usb->data, usb->len);
+                if (submitted) {
                     break;
                 }
                 usbd_edpt_release(0, HBPROBE_LA_EP_IN0);
+                portENTER_CRITICAL(&s_la_state_lock);
+                if (s_counters.usb_submit_count > 0U) {
+                    s_counters.usb_submit_count--;
+                }
                 s_usb_inflight = false;
                 s_usb_inflight_idx = -1;
+                s_usb_inflight_generation = 0;
+                s_usb_aggregate_frames = 0;
+                portEXIT_CRITICAL(&s_la_state_lock);
             }
             vTaskDelay(pdMS_TO_TICKS(1));
         }
 
-        if (!s_usb_inflight || s_usb_inflight_idx != (int)comp_idx) {
+        if (!s_usb_inflight || s_usb_inflight_idx != (int)usb_idx) {
             s_counters.usb_overflow++;
-            hbprobe_la_free_comp_block(comp_idx);
+            hbprobe_la_free_usb_block(usb_idx);
             continue;
         }
 
@@ -539,6 +804,18 @@ static void hbprobe_la_usb_task(void *arg)
 
 static esp_err_t hbprobe_la_alloc_buffers(void)
 {
+    for (uint32_t i = 0; i < HBPROBE_LA_USB_BLOCK_COUNT; i++) {
+        if (s_usb_blocks[i].data == NULL) {
+            s_usb_blocks[i].data = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                            HBPROBE_LA_USB_BLOCK_SIZE,
+                                                            HBPROBE_LA_USB_DMA_CAPS);
+            ESP_RETURN_ON_FALSE(s_usb_blocks[i].data, ESP_ERR_NO_MEM, TAG, "no USB aggregate memory");
+            ESP_RETURN_ON_FALSE(esp_ptr_internal(s_usb_blocks[i].data) &&
+                                esp_ptr_dma_capable(s_usb_blocks[i].data),
+                                ESP_ERR_INVALID_STATE, TAG, "USB aggregate buffer is not internal DMA capable");
+        }
+    }
+
     for (uint32_t i = 0; i < HBPROBE_LA_RAW_BLOCK_COUNT; i++) {
         if (s_raw_blocks[i].data == NULL) {
             s_raw_blocks[i].data = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
@@ -585,13 +862,29 @@ static esp_err_t hbprobe_la_alloc_debug_buffers(void)
     return ESP_OK;
 }
 
-static void hbprobe_la_reset_queues(void)
+static esp_err_t hbprobe_la_reset_queues(void)
 {
+    ESP_RETURN_ON_FALSE(!s_usb_inflight, ESP_ERR_INVALID_STATE, TAG, "USB transfer still in flight");
+
     xQueueReset(s_raw_free_q);
     xQueueReset(s_raw_ready_q);
     xQueueReset(s_comp_free_q);
     xQueueReset(s_comp_unsynced_q);
     xQueueReset(s_comp_synced_q);
+    xQueueReset(s_usb_free_q);
+
+    portENTER_CRITICAL(&s_la_state_lock);
+    s_usb_stream_generation++;
+    if (s_usb_stream_generation == 0U) {
+        s_usb_stream_generation = 1U;
+    }
+    s_usb_inflight_idx = -1;
+    s_usb_inflight_generation = 0;
+    s_usb_aggregate_frames = 0;
+    s_raw_blocks_in_use = 0;
+    s_comp_blocks_in_use = 0;
+    s_usb_blocks_in_use = 0;
+    portEXIT_CRITICAL(&s_la_state_lock);
 
     for (uint32_t i = 0; i < HBPROBE_LA_RAW_BLOCK_COUNT; i++) {
         s_raw_blocks[i].len = 0;
@@ -603,6 +896,16 @@ static void hbprobe_la_reset_queues(void)
         s_comp_blocks[i].state = HBPROBE_LA_BLOCK_FREE;
         (void)xQueueSend(s_comp_free_q, &i, 0);
     }
+
+    for (uint32_t i = 0; i < HBPROBE_LA_USB_BLOCK_COUNT; i++) {
+        s_usb_blocks[i].len = 0;
+        s_usb_blocks[i].frames = 0;
+        s_usb_blocks[i].generation = 0;
+        s_usb_blocks[i].state = HBPROBE_LA_BLOCK_FREE;
+        (void)xQueueSend(s_usb_free_q, &i, 0);
+    }
+
+    return ESP_OK;
 }
 
 static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz)
@@ -723,12 +1026,20 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         return ESP_ERR_INVALID_STATE;
     }
 
+    ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)), TAG, "wait USB idle failed");
     ESP_RETURN_ON_ERROR(hbprobe_la_alloc_buffers(), TAG, "alloc LA buffers failed");
-    hbprobe_la_reset_queues();
+    ESP_RETURN_ON_ERROR(hbprobe_la_reset_queues(), TAG, "reset LA queues failed");
     memset(&s_counters, 0, sizeof(s_counters));
+    hbprobe_la_init_counter_mins();
     s_sequence = 0;
     s_sample_rate_hz = sample_rate_hz;
     s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
+    s_capture_start_us = esp_timer_get_time();
+
+    ESP_LOGI(TAG, "LA USB aggregate buffers: count=%u size=%u caps=INTERNAL|DMA|8BIT addr0=%p addr1=%p",
+             HBPROBE_LA_USB_BLOCK_COUNT, HBPROBE_LA_USB_BLOCK_SIZE,
+             s_usb_blocks[0].data,
+             HBPROBE_LA_USB_BLOCK_COUNT > 1U ? s_usb_blocks[1].data : NULL);
 
     ESP_RETURN_ON_ERROR(hbprobe_la_create_parlio(sample_rate_hz), TAG, "create PARLIO failed");
     esp_err_t bs_ret = hbprobe_la_start_bitscrambler();
@@ -1271,6 +1582,49 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
     status->internal_free_bytes = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     status->internal_largest_free_block =
         (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint32_t elapsed_us = 0;
+    if (s_capture_start_us != 0) {
+        int64_t elapsed = esp_timer_get_time() - s_capture_start_us;
+        if (elapsed > 0) {
+            elapsed_us = elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+        }
+    }
+    status->usb_transfers = s_counters.usb_transfers;
+    status->usb_aggregate_frames = s_counters.usb_aggregate_frames;
+    status->usb_aggregate_max_frames = s_counters.usb_aggregate_max_frames;
+    status->usb_aggregate_max_bytes = s_counters.usb_aggregate_max_bytes;
+    status->usb_submit_count = s_counters.usb_submit_count;
+    status->usb_complete_count = s_counters.usb_complete_count;
+    status->usb_stale_complete_count = s_counters.usb_stale_complete_count;
+    status->usb_double_free_detected = s_counters.usb_double_free_detected;
+    status->usb_inflight_high_watermark = s_counters.usb_inflight_high_watermark;
+    status->partial_callback_count = s_counters.partial_callback_count;
+    status->partial_callbacks_per_sec = elapsed_us ?
+        (uint32_t)((s_counters.partial_callback_count * 1000000ULL) / elapsed_us) : 0U;
+    status->partial_min_bytes =
+        s_counters.partial_min_bytes == UINT32_MAX ? 0U : s_counters.partial_min_bytes;
+    status->partial_avg_bytes = s_counters.partial_callback_count ?
+        (uint32_t)(s_counters.partial_total_bytes / s_counters.partial_callback_count) : 0U;
+    status->partial_max_bytes = s_counters.partial_max_bytes;
+    status->capture_elapsed_us = elapsed_us;
+    status->raw_bytes_per_sec = elapsed_us ?
+        (uint32_t)((s_counters.raw_bytes * 1000000ULL) / elapsed_us) : 0U;
+    status->isr_memcpy_bytes_per_sec = elapsed_us ?
+        (uint32_t)((s_counters.isr_memcpy_bytes * 1000000ULL) / elapsed_us) : 0U;
+    status->raw_ring_high_watermark = s_counters.raw_ring_high_watermark;
+    status->comp_ring_high_watermark = s_counters.comp_ring_high_watermark;
+    status->encode_max_us = s_counters.encode_max_us;
+    status->encode_avg_us = s_counters.encode_avg_us;
+    status->rle_useful_count = s_counters.rle_useful_count;
+    status->rle_raw_fallback_count = s_counters.rle_raw_fallback_count;
+    status->usb_aggregate_min_frames =
+        s_counters.usb_aggregate_min_frames == UINT32_MAX ? 0U : s_counters.usb_aggregate_min_frames;
+    status->usb_aggregate_avg_frames = s_counters.usb_complete_count ?
+        (uint32_t)(s_counters.usb_aggregate_total_frames / s_counters.usb_complete_count) : 0U;
+    status->usb_aggregate_min_bytes =
+        s_counters.usb_aggregate_min_bytes == UINT32_MAX ? 0U : s_counters.usb_aggregate_min_bytes;
+    status->usb_aggregate_avg_bytes = s_counters.usb_complete_count ?
+        (uint32_t)(s_counters.usb_aggregate_total_bytes / s_counters.usb_complete_count) : 0U;
 }
 
 esp_err_t hbprobe_la_init(void)
@@ -1284,8 +1638,9 @@ esp_err_t hbprobe_la_init(void)
     s_comp_free_q = xQueueCreate(HBPROBE_LA_COMP_BLOCK_COUNT, sizeof(uint32_t));
     s_comp_unsynced_q = xQueueCreate(HBPROBE_LA_COMP_BLOCK_COUNT, sizeof(uint32_t));
     s_comp_synced_q = xQueueCreate(HBPROBE_LA_COMP_BLOCK_COUNT, sizeof(uint32_t));
+    s_usb_free_q = xQueueCreate(HBPROBE_LA_USB_BLOCK_COUNT, sizeof(uint32_t));
     ESP_RETURN_ON_FALSE(s_raw_free_q && s_raw_ready_q && s_comp_free_q &&
-                        s_comp_unsynced_q && s_comp_synced_q,
+                        s_comp_unsynced_q && s_comp_synced_q && s_usb_free_q,
                         ESP_ERR_NO_MEM, TAG, "no LA queue memory");
 
     xTaskCreatePinnedToCore(hbprobe_la_encode_task, "la_encode", 8192, NULL, 8,
@@ -1322,6 +1677,8 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
 
     case HBPROBE_REQ_LA_RESET:
         memset(&s_counters, 0, sizeof(s_counters));
+        hbprobe_la_init_counter_mins();
+        s_capture_start_us = esp_timer_get_time();
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_LA_STATUS: {
@@ -1415,14 +1772,48 @@ bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
         return false;
     }
 
+    int free_idx = -1;
+    portENTER_CRITICAL(&s_la_state_lock);
     int idx = s_usb_inflight_idx;
-    if (idx >= 0 && idx < (int)HBPROBE_LA_COMP_BLOCK_COUNT) {
+    if (s_usb_inflight &&
+        idx >= 0 && idx < (int)HBPROBE_LA_USB_BLOCK_COUNT &&
+        s_usb_blocks[idx].state == HBPROBE_LA_BLOCK_USB_IN_FLIGHT &&
+        s_usb_blocks[idx].generation == s_usb_inflight_generation &&
+        s_usb_blocks[idx].generation == s_usb_stream_generation) {
+        const uint32_t frames = s_usb_blocks[idx].frames;
+        const uint32_t bytes = xferred_bytes;
         s_counters.usb_bytes += xferred_bytes;
-        hbprobe_la_free_comp_block((uint32_t)idx);
+        s_counters.usb_complete_count++;
+        s_counters.usb_transfers = s_counters.usb_complete_count;
+        s_counters.usb_aggregate_frames += frames;
+        s_counters.usb_aggregate_total_frames += frames;
+        if (frames > s_counters.usb_aggregate_max_frames) {
+            s_counters.usb_aggregate_max_frames = frames;
+        }
+        if (frames < s_counters.usb_aggregate_min_frames) {
+            s_counters.usb_aggregate_min_frames = frames;
+        }
+        if (xferred_bytes > s_counters.usb_aggregate_max_bytes) {
+            s_counters.usb_aggregate_max_bytes = xferred_bytes;
+        }
+        if (bytes < s_counters.usb_aggregate_min_bytes) {
+            s_counters.usb_aggregate_min_bytes = bytes;
+        }
+        s_counters.usb_aggregate_total_bytes += bytes;
+        free_idx = idx;
+        s_usb_inflight = false;
+        s_usb_inflight_idx = -1;
+        s_usb_inflight_generation = 0;
+        s_usb_aggregate_frames = 0;
+    } else {
+        s_counters.usb_stale_complete_count++;
     }
-    s_usb_inflight = false;
-    s_usb_inflight_idx = -1;
-    if (s_usb_task != NULL) {
+    portEXIT_CRITICAL(&s_la_state_lock);
+
+    if (free_idx >= 0) {
+        hbprobe_la_free_usb_block((uint32_t)free_idx);
+    }
+    if (free_idx >= 0 && s_usb_task != NULL) {
         xTaskNotifyGive(s_usb_task);
     }
     return true;

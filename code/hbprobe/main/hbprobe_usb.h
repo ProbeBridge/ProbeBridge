@@ -134,6 +134,33 @@ typedef struct __attribute__((packed)) {
     uint32_t psram_largest_free_block;
     uint32_t internal_free_bytes;
     uint32_t internal_largest_free_block;
+    uint32_t usb_transfers;
+    uint32_t usb_aggregate_frames;
+    uint32_t usb_aggregate_max_frames;
+    uint32_t usb_aggregate_max_bytes;
+    uint32_t usb_submit_count;
+    uint32_t usb_complete_count;
+    uint32_t usb_stale_complete_count;
+    uint32_t usb_double_free_detected;
+    uint32_t usb_inflight_high_watermark;
+    uint32_t partial_callback_count;
+    uint32_t partial_callbacks_per_sec;
+    uint32_t partial_min_bytes;
+    uint32_t partial_avg_bytes;
+    uint32_t partial_max_bytes;
+    uint32_t raw_bytes_per_sec;
+    uint32_t isr_memcpy_bytes_per_sec;
+    uint32_t raw_ring_high_watermark;
+    uint32_t comp_ring_high_watermark;
+    uint32_t encode_max_us;
+    uint32_t encode_avg_us;
+    uint32_t rle_useful_count;
+    uint32_t rle_raw_fallback_count;
+    uint32_t usb_aggregate_min_frames;
+    uint32_t usb_aggregate_avg_frames;
+    uint32_t usb_aggregate_min_bytes;
+    uint32_t usb_aggregate_avg_bytes;
+    uint32_t capture_elapsed_us;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
