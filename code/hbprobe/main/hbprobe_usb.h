@@ -54,6 +54,9 @@
 #define HBPROBE_REQ_LA_PATTERN_STOP        0x3B
 #define HBPROBE_REQ_LA_PATTERN_INFO        0x3C
 #define HBPROBE_REQ_LA_PACK_BENCH          0x3D
+#define HBPROBE_REQ_LA_BENCH_RX_COUNT_START  0x3E
+#define HBPROBE_REQ_LA_BENCH_RX_MEMCPY_START 0x3F
+#define HBPROBE_REQ_LA_BENCH_RX_STOP         0x40
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -188,6 +191,13 @@ typedef struct __attribute__((packed)) {
     uint32_t raw_lut_pack_count;
     uint32_t raw_lut_pack_avg_us;
     uint32_t raw_lut_pack_max_us;
+    uint64_t partial_bytes_total;
+    uint64_t isr_memcpy_bytes_total;
+    uint32_t bench_mode;
+    uint32_t partial_bytes_per_sec;
+    uint32_t benchmark_raw_overflow;
+    uint32_t callback_avg_us;
+    uint32_t callback_max_us;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u

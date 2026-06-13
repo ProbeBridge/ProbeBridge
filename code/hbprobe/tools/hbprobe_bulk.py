@@ -60,6 +60,9 @@ REQ_LA_PATTERN_START = 0x3A
 REQ_LA_PATTERN_STOP = 0x3B
 REQ_LA_PATTERN_INFO = 0x3C
 REQ_LA_PACK_BENCH = 0x3D
+REQ_LA_BENCH_RX_COUNT_START = 0x3E
+REQ_LA_BENCH_RX_MEMCPY_START = 0x3F
+REQ_LA_BENCH_RX_STOP = 0x40
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -113,7 +116,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 5)
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -299,8 +302,25 @@ def ctrl_la_status(dev):
         "raw_pack_impl", "raw_pack_validated",
         "raw_direct_pack_count", "raw_direct_pack_avg_us", "raw_direct_pack_max_us",
         "raw_lut_pack_count", "raw_lut_pack_avg_us", "raw_lut_pack_max_us",
+        "partial_bytes_total", "isr_memcpy_bytes_total",
+        "bench_mode", "partial_bytes_per_sec", "benchmark_raw_overflow",
+        "callback_avg_us", "callback_max_us",
     )
     return dict(zip(keys, values))
+
+
+def ctrl_la_bench_rx_start(dev, mode, sample_rate_hz):
+    request = {
+        "count": REQ_LA_BENCH_RX_COUNT_START,
+        "memcpy": REQ_LA_BENCH_RX_MEMCPY_START,
+    }[mode]
+    dev.ctrl_transfer(CTRL_OUT, request,
+                      (sample_rate_hz >> 16) & 0xFFFF,
+                      sample_rate_hz & 0xFFFF, None)
+
+
+def ctrl_la_bench_rx_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_BENCH_RX_STOP, 0, 0, None)
 
 
 def ctrl_la_pack_bench(dev, pattern, iterations):
@@ -863,6 +883,35 @@ def la_pack_bench(args):
         )
 
 
+def la_bench_rx(args):
+    if args.mode not in ("count", "memcpy"):
+        raise SystemExit("la-bench-rx requires --mode count or --mode memcpy")
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_bench_rx_start(dev, args.mode, args.sample_rate_hz)
+    if not args.quiet:
+        print("la-bench-rx-start:", ctrl_la_status(dev))
+    time.sleep(args.seconds)
+    ctrl_la_bench_rx_stop(dev)
+    status = ctrl_la_status(dev)
+    print("la-bench-rx-stop:", status)
+    print(
+        f"mode={args.mode} sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
+        f"callbacks={status.get('partial_callback_count')} "
+        f"cb_per_sec={status.get('partial_callbacks_per_sec')} "
+        f"partial_bytes={status.get('partial_bytes_total')} "
+        f"partial_Bps={status.get('partial_bytes_per_sec')} "
+        f"block_min/avg/max={status.get('partial_min_bytes')}/"
+        f"{status.get('partial_avg_bytes')}/{status.get('partial_max_bytes')} "
+        f"memcpy_bytes={status.get('isr_memcpy_bytes_total')} "
+        f"memcpy_Bps={status.get('isr_memcpy_bytes_per_sec')} "
+        f"raw_hw={status.get('raw_ring_high_watermark')} "
+        f"bench_raw_overflow={status.get('benchmark_raw_overflow')} "
+        f"rx_overflow={status.get('rx_overflow')} "
+        f"callback_avg/max_us={status.get('callback_avg_us')}/"
+        f"{status.get('callback_max_us')}"
+    )
+
+
 def ctrl_set_swd_delay(dev, selector, delay):
     dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_DELAY, selector, delay, None)
 
@@ -1382,6 +1431,7 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-capture-pattern", "la-pack-bench",
+        "la-bench-rx",
         "la-debug-reorder",
         "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
@@ -1395,12 +1445,14 @@ def main():
                         help="suppress per-frame LA capture logs")
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for async endpoints")
-    parser.add_argument("--mode", choices=sorted(SWD_IO_MODES), default="dedicated",
-                        help="SWD I/O mode for swd-mode")
+    parser.add_argument("--mode", default="dedicated",
+                        help="SWD I/O mode for swd-mode, or count/memcpy for la-bench-rx")
     parser.add_argument("--clock-khz", type=int, default=10000,
                         help="SWD SPI assist clock in kHz where applicable")
     parser.add_argument("--sample-rate-hz", type=int, default=10_000_000,
                         help="LA PARLIO sample rate in Hz")
+    parser.add_argument("--sample-rate", dest="sample_rate_hz", type=int,
+                        help="alias for --sample-rate-hz")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
                         help="control transfer chunk size for LA debug capture readback")
     parser.add_argument("--raw-output",
@@ -1482,6 +1534,9 @@ def main():
         return
     if args.direction == "la-pack-bench":
         la_pack_bench(args)
+        return
+    if args.direction == "la-bench-rx":
+        la_bench_rx(args)
         return
     if args.direction == "usb-debug-status":
         dev = find_device(claim=False, configure=False)
@@ -1576,6 +1631,8 @@ def main():
     if args.direction == "swd-status":
         print(ctrl_swd_status(dev))
     elif args.direction == "swd-mode":
+        if args.mode not in SWD_IO_MODES:
+            raise SystemExit(f"swd-mode requires --mode one of {', '.join(sorted(SWD_IO_MODES))}")
         ctrl_set_swd_io_mode(dev, SWD_IO_MODES[args.mode], args.clock_khz)
         print(ctrl_swd_status(dev))
     elif args.direction == "swd-spi":

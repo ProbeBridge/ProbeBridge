@@ -543,6 +543,9 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_PATTERN_STOP:
     case HBPROBE_REQ_LA_PATTERN_INFO:
     case HBPROBE_REQ_LA_PACK_BENCH:
+    case HBPROBE_REQ_LA_BENCH_RX_COUNT_START:
+    case HBPROBE_REQ_LA_BENCH_RX_MEMCPY_START:
+    case HBPROBE_REQ_LA_BENCH_RX_STOP:
         return hbprobe_la_control_xfer_cb(rhport, stage, request);
 
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
