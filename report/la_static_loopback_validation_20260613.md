@@ -239,6 +239,34 @@ CH8..CH11 group re-test passed for 0x0500 and 0x0a00.
 
 Updated conclusion: the earlier CH9 failure did not reproduce after reflashing and reinitializing GPIO states. It was likely caused by transient GPIO48 state/configuration pollution from output/toggle diagnostics or incomplete restoration to input mode, not by a persistent hardware wiring or PARLIO mapping failure.
 
+Static loopback CH12..CH15 result with GPIO26..29 connected to GPIO51..54:
+
+```text
+0x5 pattern:
+expected static mask 0x5000 under compare mask 0xf000: FAILED at sample 0
+actual=0x4000 compare_mask=0xf000 diff=0x1000
+captured_len=2048 captured=1 overflow=0 last_error=0
+preview: 0x4000 repeated
+```
+
+Per-wire isolation for CH12..CH15:
+
+| Output GPIO | Input GPIO | LA channel | Expected | Result |
+| ---: | ---: | ---: | ---: | --- |
+| GPIO26 | GPIO51 | CH12 | `0x1000` | FAIL, actual `0x0000` |
+| GPIO27 | GPIO52 | CH13 | `0x2000` | PASS |
+| GPIO28 | GPIO53 | CH14 | `0x4000` | PASS |
+| GPIO29 | GPIO54 | CH15 | `0x8000` | PASS |
+
+GPIO26 -> GPIO51 normal GPIO input readback was also retried:
+
+```text
+GPIO26->GPIO51 low_read=0 high_read=0
+GPIO26 and GPIO51 restored to input
+```
+
+The user noted that GPIO51 was being contacted by hand with a DuPont wire. Since GPIO51 fails both normal GPIO input readback and LA/PARLIO capture while GPIO52..54 pass, the current evidence points to an ineffective GPIO26->GPIO51 physical contact, wrong GPIO51 test point, or GPIO51 being externally held low. It does not yet prove a PARLIO CH12 mapping defect.
+
 ## Next Step
 
-The static 0x5 and 0xa loopback tests through LA channels 0..3, 4..7, and 8..11 passed after the CH9 re-test. Continue the same test for channels 12..15, then replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
+The static 0x5 and 0xa loopback tests through LA channels 0..3, 4..7, and 8..11 passed after the CH9 re-test. CH13..CH15 passed. CH12/GPIO51 still needs a secured physical connection or alternate probe point, then GPIO26->GPIO51 input readback and LA CH12 should be retried.
