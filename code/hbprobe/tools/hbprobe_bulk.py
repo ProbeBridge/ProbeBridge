@@ -116,25 +116,27 @@ TRACE_TAGS = {
 }
 
 
-def find_device(interface=INTERFACE_DAP):
+def find_device(interface=INTERFACE_DAP, claim=True, configure=True):
     backend = libusb_package.get_libusb1_backend() if libusb_package else None
     dev = usb.core.find(idVendor=VID, idProduct=PID, backend=backend)
     if dev is None:
         raise SystemExit(f"device {VID:04x}:{PID:04x} not found")
 
-    try:
-        dev.set_configuration()
-    except usb.core.USBError:
-        pass
+    if configure:
+        try:
+            dev.set_configuration()
+        except usb.core.USBError:
+            pass
 
-    if os.name != "nt":
+    if claim and os.name != "nt":
         try:
             if dev.is_kernel_driver_active(interface):
                 dev.detach_kernel_driver(interface)
         except (NotImplementedError, usb.core.USBError):
             pass
 
-    usb.util.claim_interface(dev, interface)
+    if claim:
+        usb.util.claim_interface(dev, interface)
     return dev
 
 
@@ -326,7 +328,7 @@ def write_decoded_samples(samples, output_path):
 
 
 def la_debug_reorder_capture(args):
-    dev = find_device(INTERFACE_LA)
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
     try:
         ctrl_la_debug_capture_clear(dev)
         ctrl_la_debug_capture_start(dev, args.sample_rate_hz)
@@ -366,7 +368,6 @@ def la_debug_reorder_capture(args):
             print(f"expected pattern {args.expected_pattern}: OK over {result['count']} samples")
     finally:
         ctrl_la_debug_capture_clear(dev)
-        usb.util.release_interface(dev, INTERFACE_LA)
 
 
 def parse_la_frame(data):
@@ -988,7 +989,7 @@ def main():
         la_capture(args)
         return
     if args.direction in ("la-start", "la-stop", "la-status", "la-reset"):
-        dev = find_device(INTERFACE_LA)
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
         if args.direction == "la-start":
             ctrl_la_start(dev, args.sample_rate_hz)
         elif args.direction == "la-stop":
@@ -996,7 +997,6 @@ def main():
         elif args.direction == "la-reset":
             ctrl_la_reset(dev)
         print(ctrl_la_status(dev))
-        usb.util.release_interface(dev, INTERFACE_LA)
         return
 
     if args.direction in ("in", "dapin") and args.async_depth > 0:

@@ -122,6 +122,7 @@ static inline size_t hbprobe_la_cache_sync_len(size_t len)
 }
 
 static void hbprobe_la_stop_bitscrambler(void);
+static esp_err_t hbprobe_la_alloc_debug_buffers(void);
 
 static void hbprobe_la_put_u16(uint8_t *dst, uint16_t value)
 {
@@ -529,13 +530,19 @@ static esp_err_t hbprobe_la_alloc_buffers(void)
         }
     }
 
+    ESP_RETURN_ON_ERROR(hbprobe_la_alloc_debug_buffers(), TAG, "alloc debug buffers failed");
+
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_alloc_debug_buffers(void)
+{
     if (s_parlio_payload == NULL) {
         s_parlio_payload = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
                                                     HBPROBE_LA_RAW_BLOCK_SIZE,
                                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         ESP_RETURN_ON_FALSE(s_parlio_payload, ESP_ERR_NO_MEM, TAG, "no PARLIO payload memory");
     }
-
     if (s_debug_capture == NULL) {
         s_debug_capture = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
                                                    HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE,
@@ -796,7 +803,7 @@ static esp_err_t hbprobe_la_debug_capture_start(uint32_t sample_rate_hz, uint32_
         return ret;
     }
 
-    ret = hbprobe_la_alloc_buffers();
+    ret = hbprobe_la_alloc_debug_buffers();
     if (ret != ESP_OK) {
         s_debug_capture_last_error = (uint32_t)ret;
         return ret;
