@@ -202,6 +202,32 @@ preview: 0x00a0 repeated
 loopback disabled after test
 ```
 
+Static loopback CH8..CH11 result with GPIO26..29 connected to GPIO47..50:
+
+```text
+0x5 pattern:
+expected static mask 0x0500 under compare mask 0x0f00: OK over 1024 samples
+captured_len=2048 captured=1 overflow=0 last_error=0
+preview: 0x050e repeated
+
+0xa pattern:
+expected static mask 0x0a00 under compare mask 0x0f00: FAILED at sample 0
+actual=0x0800 compare_mask=0x0f00 diff=0x0200
+captured_len=2048 captured=1 overflow=0 last_error=0
+preview: 0x0800 repeated
+```
+
+Per-wire isolation for CH8..CH11:
+
+| Output GPIO | Input GPIO | LA channel | Expected | Result |
+| ---: | ---: | ---: | ---: | --- |
+| GPIO26 | GPIO47 | CH8 | `0x0100` | PASS |
+| GPIO27 | GPIO48 | CH9 | `0x0200` | FAIL, actual `0x0000` |
+| GPIO28 | GPIO49 | CH10 | `0x0400` | PASS |
+| GPIO29 | GPIO50 | CH11 | `0x0800` | PASS |
+
+The failure is isolated to the GPIO27 to GPIO48 path. GPIO48/LA CH9 should be checked for a loose jumper, wrong pin, board routing issue, or unintended alternate use before continuing to CH12..CH15. Loopback was disabled after the isolation tests.
+
 ## Next Step
 
-The static 0x5 and 0xa loopback tests through LA channels 0..3 and 4..7 passed. Continue the same test for channels 8..11 and 12..15, then replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
+The static 0x5 and 0xa loopback tests through LA channels 0..3 and 4..7 passed. Channels 8, 10, and 11 also passed, but CH9/GPIO48 failed in the GPIO27 to GPIO48 test path. Fix or re-seat that connection and rerun the CH8..CH11 group before moving to CH12..CH15.
