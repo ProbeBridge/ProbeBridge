@@ -228,6 +228,17 @@ Per-wire isolation for CH8..CH11:
 
 The failure is isolated to the GPIO27 to GPIO48 path. GPIO48/LA CH9 should be checked for a loose jumper, wrong pin, board routing issue, or unintended alternate use before continuing to CH12..CH15. Loopback was disabled after the isolation tests.
 
+Follow-up after GPIO48 output and input readback diagnostics:
+
+```text
+GPIO48 output pad was observed externally by DSLogic.
+GPIO27 -> GPIO48 normal GPIO input readback passed: low_read=0 high_read=1.
+CH9 LA re-test passed: expected static mask 0x0200 under compare mask 0x0f00.
+CH8..CH11 group re-test passed for 0x0500 and 0x0a00.
+```
+
+Updated conclusion: the earlier CH9 failure did not reproduce after reflashing and reinitializing GPIO states. It was likely caused by transient GPIO48 state/configuration pollution from output/toggle diagnostics or incomplete restoration to input mode, not by a persistent hardware wiring or PARLIO mapping failure.
+
 ## Next Step
 
-The static 0x5 and 0xa loopback tests through LA channels 0..3 and 4..7 passed. Channels 8, 10, and 11 also passed, but CH9/GPIO48 failed in the GPIO27 to GPIO48 test path. Fix or re-seat that connection and rerun the CH8..CH11 group before moving to CH12..CH15.
+The static 0x5 and 0xa loopback tests through LA channels 0..3, 4..7, and 8..11 passed after the CH9 re-test. Continue the same test for channels 12..15, then replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.

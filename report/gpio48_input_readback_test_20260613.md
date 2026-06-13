@@ -79,13 +79,74 @@ Project build complete.
 
 ## Next Step
 
-Flash this build, then run:
+The build was flashed through `/dev/cu.usbmodem11301`:
+
+```text
+Chip type:          ESP32-P4 (revision v1.3)
+USB mode:           USB-OTG
+MAC:                30:ed:a0:e3:49:09
+Hash of data verified.
+Hard resetting with a watchdog...
+Done
+```
+
+After reset, the HB Probe USB vendor device re-enumerated.
+
+The GPIO27 to GPIO48 readback command was run:
 
 ```bash
 code/hbprobe/.venv/bin/python code/hbprobe/tools/hbprobe_bulk.py gpio-loopback-read --src-gpio 27 --dst-gpio 48
 ```
 
+Result:
+
+```text
+GPIO27->GPIO48 low_read=0 high_read=1
+{'low': {'magic': 1196443983, 'gpio': 48, 'level': 0}, 'high': {'magic': 1196443983, 'gpio': 48, 'level': 1}}
+GPIO27 and GPIO48 restored to input
+```
+
 Interpretation:
 
-- PASS: GPIO48 normal GPIO input path works; investigate PARLIO/LA input routing for CH9.
-- FAIL: GPIO48 input does not follow GPIO27; inspect pad input path, board route, or external electrical state.
+- GPIO48 normal GPIO input path works.
+- GPIO27 to GPIO48 physical connection works for static low/high levels.
+- The earlier CH9 failure is therefore more likely in the PARLIO/LA input routing, channel mapping, or interaction with GPIO48 alternate configuration rather than a dead pad or broken jumper.
+
+Next diagnostic should focus on LA/PARLIO:
+
+1. Re-run CH8..CH11 static LA capture after this firmware flash to confirm the failure still reproduces.
+2. If CH9 still fails, inspect the PARLIO GPIO matrix setup for GPIO48 and whether GPIO48 has a special restriction or conflicting function after being used by debug/toggle code.
+3. Consider adding a narrow LA debug path that captures raw PARLIO words before BitScrambler, so GPIO48 can be checked before channel-major reorder.
+
+## LA Re-Test After GPIO Readback Firmware
+
+After the GPIO readback firmware was flashed, the LA CH9 path was re-tested with the same wiring:
+
+```text
+GPIO27 -> GPIO48 / LA CH9
+loopback mask 0x2
+expected static mask 0x0200 under compare mask 0x0f00: OK over 1024 samples
+preview: 0x0200 repeated
+captured_len=2048 captured=1 overflow=0 last_error=0
+```
+
+The full CH8..CH11 group was then re-tested:
+
+```text
+0x5 pattern:
+expected static mask 0x0500 under compare mask 0x0f00: OK over 1024 samples
+preview: 0x0500 repeated
+
+0xa pattern:
+expected static mask 0x0a00 under compare mask 0x0f00: OK over 1024 samples
+preview: 0x0a00 repeated
+
+loopback disabled after test
+```
+
+Updated interpretation:
+
+- GPIO48 output works, confirmed externally by DSLogic.
+- GPIO48 normal GPIO input works, confirmed by GPIO27 -> GPIO48 readback.
+- LA/PARLIO CH9 now also works after reflashing the GPIO readback firmware and reinitializing the pin states.
+- The earlier CH9 failure is likely due to transient pin state/configuration pollution from the previous GPIO48 output/toggle experiments or an earlier incomplete restoration to input mode, not a persistent hardware or PARLIO mapping defect.
