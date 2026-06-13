@@ -40,6 +40,10 @@
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
 #define HBPROBE_REQ_LA_RESET   0x33
+#define HBPROBE_REQ_LA_DEBUG_CAPTURE_START 0x34
+#define HBPROBE_REQ_LA_DEBUG_CAPTURE_CLEAR 0x35
+#define HBPROBE_REQ_LA_DEBUG_CAPTURE_INFO  0x36
+#define HBPROBE_REQ_LA_DEBUG_CAPTURE_READ  0x37
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -95,3 +99,17 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t sample_rate_hz;
+    uint32_t requested_len;
+    uint32_t captured_len;
+    uint32_t captured;
+    uint32_t overflow;
+    uint32_t last_error;
+} hbprobe_la_debug_capture_info_t;
+
+#define HBPROBE_LA_DEBUG_CAPTURE_MAGIC 0x4C414442u

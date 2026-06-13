@@ -45,6 +45,10 @@ REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
 REQ_LA_RESET = 0x33
+REQ_LA_DEBUG_CAPTURE_START = 0x34
+REQ_LA_DEBUG_CAPTURE_CLEAR = 0x35
+REQ_LA_DEBUG_CAPTURE_INFO = 0x36
+REQ_LA_DEBUG_CAPTURE_READ = 0x37
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -90,6 +94,8 @@ SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
 LA_STATUS_FMT = "<IHHIIIIIQQQIIIIIIII"
 LA_STATUS_MAGIC = 0x4C415348
+LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
+LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
 LA_FRAME_HEADER_FMT = "<IHHIIIIIIIIQ"
 LA_FRAME_MAGIC = 0x314C4248
 TRACE_INFO_FMT = "<" + "I" * 8
@@ -215,6 +221,152 @@ def ctrl_la_status(dev):
         "usb_open", "usb_inflight", "last_error",
     )
     return dict(zip(keys, values))
+
+
+def ctrl_la_debug_capture_start(dev, sample_rate_hz):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_DEBUG_CAPTURE_START,
+                      (sample_rate_hz >> 16) & 0xFFFF,
+                      sample_rate_hz & 0xFFFF, None)
+
+
+def ctrl_la_debug_capture_clear(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_DEBUG_CAPTURE_CLEAR, 0, 0, None)
+
+
+def ctrl_la_debug_capture_info(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_DEBUG_CAPTURE_INFO, 0, 0,
+                                  struct.calcsize(LA_DEBUG_CAPTURE_INFO_FMT)))
+    values = struct.unpack(LA_DEBUG_CAPTURE_INFO_FMT, raw)
+    if values[0] != LA_DEBUG_CAPTURE_MAGIC:
+        raise RuntimeError("bad LA debug capture magic")
+    keys = (
+        "magic", "version", "state", "sample_rate_hz", "requested_len",
+        "captured_len", "captured", "overflow", "last_error",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_la_debug_capture_read(dev, offset, length):
+    return bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_DEBUG_CAPTURE_READ,
+                                   offset & 0xFFFF, length & 0xFFFF, length))
+
+
+def read_la_debug_capture(dev, captured_len, chunk_size):
+    out = bytearray()
+    offset = 0
+    while offset < captured_len:
+        length = min(chunk_size, captured_len - offset, 4096)
+        chunk = ctrl_la_debug_capture_read(dev, offset, length)
+        if not chunk:
+            break
+        out += chunk
+        offset += len(chunk)
+    if len(out) != captured_len:
+        raise RuntimeError(f"short LA debug read: expected {captured_len}, got {len(out)}")
+    return bytes(out)
+
+
+def decode_la_reordered_block(raw):
+    if len(raw) % 8:
+        raise RuntimeError(f"reordered raw length must be 8-byte aligned, got {len(raw)}")
+    samples = []
+    for group in range(len(raw) // 8):
+        group_bytes = raw[group * 8:(group + 1) * 8]
+        for sample_phase in range(4):
+            word = 0
+            for channel in range(16):
+                pair = channel >> 1
+                shift = ((channel & 1) << 2) + sample_phase
+                if (group_bytes[pair] >> shift) & 1:
+                    word |= 1 << channel
+            samples.append(word)
+    return samples
+
+
+def expected_sample(pattern, index):
+    if pattern == "static-low":
+        return 0x0000
+    if pattern == "static-high":
+        return 0xFFFF
+    if pattern == "counter16":
+        return index & 0xFFFF
+    if pattern == "alternating-aaaa-5555":
+        return 0xAAAA if (index & 1) == 0 else 0x5555
+    if pattern == "walking-channel":
+        return 1 << (index & 15)
+    raise ValueError(f"unsupported expected pattern: {pattern}")
+
+
+def compare_la_samples(samples, pattern):
+    for index, actual in enumerate(samples):
+        expected = expected_sample(pattern, index)
+        if actual != expected:
+            return {
+                "ok": False,
+                "index": index,
+                "group": index // 4,
+                "sample_phase": index & 3,
+                "expected": expected,
+                "actual": actual,
+                "xor": expected ^ actual,
+            }
+    return {"ok": True, "count": len(samples)}
+
+
+def write_decoded_samples(samples, output_path):
+    lines = ["index,sample_hex"]
+    for index, sample in enumerate(samples):
+        lines.append(f"{index},0x{sample:04x}")
+    text = "\n".join(lines) + "\n"
+    if output_path == "-":
+        print(text, end="")
+    else:
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def la_debug_reorder_capture(args):
+    dev = find_device(INTERFACE_LA)
+    try:
+        ctrl_la_debug_capture_clear(dev)
+        ctrl_la_debug_capture_start(dev, args.sample_rate_hz)
+        deadline = time.perf_counter() + args.timeout_ms / 1000.0
+        info = ctrl_la_debug_capture_info(dev)
+        while not info["captured"] and time.perf_counter() < deadline:
+            time.sleep(0.01)
+            info = ctrl_la_debug_capture_info(dev)
+        if not info["captured"]:
+            raise RuntimeError(f"LA debug capture timed out: {info}")
+
+        raw = read_la_debug_capture(dev, info["captured_len"], args.control_chunk_size)
+        samples = decode_la_reordered_block(raw)
+
+        if args.raw_output:
+            with open(args.raw_output, "wb") as f:
+                f.write(raw)
+        if args.decoded_output:
+            write_decoded_samples(samples, args.decoded_output)
+
+        print(f"capture info: {info}")
+        print(f"decoded samples: {len(samples)}")
+        preview = samples[:args.preview_samples]
+        if preview:
+            print("preview:", " ".join(f"0x{sample:04x}" for sample in preview))
+
+        if args.expected_pattern != "none":
+            result = compare_la_samples(samples, args.expected_pattern)
+            if not result["ok"]:
+                raise RuntimeError(
+                    "LA reorder mismatch: "
+                    f"sample={result['index']} group={result['group']} "
+                    f"phase={result['sample_phase']} "
+                    f"expected=0x{result['expected']:04x} "
+                    f"actual=0x{result['actual']:04x} xor=0x{result['xor']:04x}"
+                )
+            print(f"expected pattern {args.expected_pattern}: OK over {result['count']} samples")
+    finally:
+        ctrl_la_debug_capture_clear(dev)
+        usb.util.release_interface(dev, INTERFACE_LA)
 
 
 def parse_la_frame(data):
@@ -781,7 +933,7 @@ def main():
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
-        "la-start", "la-stop", "la-status", "la-reset", "la-capture"
+        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-debug-reorder"
     ))
     parser.add_argument("-t", "--seconds", type=float, default=10.0)
     parser.add_argument("-s", "--chunk-size", type=int, default=256 * 1024)
@@ -794,6 +946,19 @@ def main():
                         help="SWD SPI assist clock in kHz where applicable")
     parser.add_argument("--sample-rate-hz", type=int, default=10_000_000,
                         help="LA PARLIO sample rate in Hz")
+    parser.add_argument("--control-chunk-size", type=int, default=1024,
+                        help="control transfer chunk size for LA debug capture readback")
+    parser.add_argument("--raw-output",
+                        help="write raw BitScrambler output block to this file for la-debug-reorder")
+    parser.add_argument("--decoded-output",
+                        help="write decoded 16-bit sample CSV to this file for la-debug-reorder")
+    parser.add_argument("--preview-samples", type=int, default=16,
+                        help="number of decoded samples to print for la-debug-reorder")
+    parser.add_argument("--expected-pattern",
+                        choices=("none", "static-low", "static-high", "counter16",
+                                 "alternating-aaaa-5555", "walking-channel"),
+                        default="none",
+                        help="optional expected decoded sample pattern for la-debug-reorder")
     parser.add_argument("--selector", type=int, default=0,
                         help="SWD delay selector: 0 clear, 1 line, 2 write, 3 read, 4 cycle, 5 all")
     parser.add_argument("--delay", type=int, default=0,
@@ -816,6 +981,9 @@ def main():
                         help="do not force HBProbe SWD I/O mode to dedicated")
     args = parser.parse_args()
 
+    if args.direction == "la-debug-reorder":
+        la_debug_reorder_capture(args)
+        return
     if args.direction == "la-capture":
         la_capture(args)
         return

@@ -34,6 +34,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_RAW_BLOCK_COUNT 8U
 #define HBPROBE_LA_COMP_BLOCK_SIZE 65536U
 #define HBPROBE_LA_COMP_BLOCK_COUNT 8U
+#define HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE HBPROBE_LA_RAW_BLOCK_SIZE
 #define HBPROBE_LA_CACHE_LINE_SIZE 64U
 #define HBPROBE_LA_FRAME_MAGIC 0x314C4248U
 #define HBPROBE_LA_FRAME_HEADER_SIZE 48U
@@ -97,14 +98,22 @@ static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
 static bitscrambler_handle_t s_rx_bitscrambler;
 static uint8_t *s_parlio_payload;
+static uint8_t *s_debug_capture;
 static volatile bool s_initialized;
 static volatile bool s_active;
+static volatile bool s_debug_capture_active;
+static volatile bool s_debug_capture_done;
 static volatile bool s_usb_open;
 static volatile bool s_usb_inflight;
 static volatile int s_usb_inflight_idx = -1;
 static uint32_t s_sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
 static uint32_t s_channel_mask = HBPROBE_LA_DEFAULT_CHANNEL_MASK;
 static uint32_t s_sequence;
+static uint32_t s_debug_capture_sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
+static uint32_t s_debug_capture_requested_len = HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE;
+static uint32_t s_debug_capture_len;
+static uint32_t s_debug_capture_overflow;
+static uint32_t s_debug_capture_last_error;
 static hbprobe_la_counters_t s_counters;
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
@@ -337,6 +346,27 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
     BaseType_t hp_task_woken = pdFALSE;
 
     if (!s_active || edata == NULL || edata->data == NULL || edata->recv_bytes == 0U) {
+        if (!s_debug_capture_active || edata == NULL || edata->data == NULL ||
+            edata->recv_bytes == 0U || s_debug_capture == NULL) {
+            return false;
+        }
+
+        size_t copy_len = edata->recv_bytes;
+        if (copy_len > s_debug_capture_requested_len) {
+            copy_len = s_debug_capture_requested_len;
+            s_debug_capture_overflow++;
+        }
+        if (copy_len > HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE) {
+            copy_len = HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE;
+            s_debug_capture_overflow++;
+        }
+        copy_len &= ~(size_t)7U;
+        if (copy_len > 0U) {
+            memcpy(s_debug_capture, edata->data, copy_len);
+        }
+        s_debug_capture_len = (uint32_t)copy_len;
+        s_debug_capture_done = true;
+        s_debug_capture_active = false;
         return false;
     }
 
@@ -504,6 +534,13 @@ static esp_err_t hbprobe_la_alloc_buffers(void)
                                                     HBPROBE_LA_RAW_BLOCK_SIZE,
                                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
         ESP_RETURN_ON_FALSE(s_parlio_payload, ESP_ERR_NO_MEM, TAG, "no PARLIO payload memory");
+    }
+
+    if (s_debug_capture == NULL) {
+        s_debug_capture = heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                   HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE,
+                                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        ESP_RETURN_ON_FALSE(s_debug_capture, ESP_ERR_NO_MEM, TAG, "no LA debug capture memory");
     }
 
     return ESP_OK;
@@ -717,6 +754,120 @@ static esp_err_t hbprobe_la_stop(void)
     return ESP_OK;
 }
 
+static esp_err_t hbprobe_la_debug_capture_clear(void)
+{
+    s_debug_capture_active = false;
+    s_debug_capture_done = false;
+    s_debug_capture_len = 0;
+    s_debug_capture_requested_len = HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE;
+    s_debug_capture_overflow = 0;
+    s_debug_capture_last_error = 0;
+
+    if (s_rx_unit != NULL && s_rx_delimiter != NULL) {
+        (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
+    }
+    if (s_rx_unit != NULL) {
+        (void)parlio_rx_unit_disable(s_rx_unit);
+    }
+    hbprobe_la_stop_bitscrambler();
+    hbprobe_la_destroy_parlio();
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_debug_capture_start(uint32_t sample_rate_hz, uint32_t capture_len)
+{
+    if (sample_rate_hz == 0U) {
+        sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
+    }
+    if (capture_len == 0U || capture_len > HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE) {
+        capture_len = HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE;
+    }
+    capture_len &= ~(uint32_t)7U;
+    if (capture_len == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_active || s_debug_capture_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t ret = hbprobe_la_debug_capture_clear();
+    if (ret != ESP_OK) {
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+
+    ret = hbprobe_la_alloc_buffers();
+    if (ret != ESP_OK) {
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+    memset(s_debug_capture, 0, HBPROBE_LA_DEBUG_CAPTURE_MAX_SIZE);
+    s_debug_capture_sample_rate_hz = sample_rate_hz;
+    s_debug_capture_requested_len = capture_len;
+    s_debug_capture_len = 0;
+    s_debug_capture_done = false;
+    s_debug_capture_overflow = 0;
+    s_debug_capture_last_error = 0;
+
+    ret = hbprobe_la_create_parlio(sample_rate_hz);
+    if (ret != ESP_OK) {
+        hbprobe_la_debug_capture_clear();
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+    ret = hbprobe_la_start_bitscrambler();
+    if (ret != ESP_OK) {
+        hbprobe_la_debug_capture_clear();
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+    ret = parlio_rx_unit_enable(s_rx_unit, true);
+    if (ret != ESP_OK) {
+        hbprobe_la_debug_capture_clear();
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+    ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
+    if (ret != ESP_OK) {
+        hbprobe_la_debug_capture_clear();
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+
+    parlio_receive_config_t recv_cfg = {
+        .delimiter = s_rx_delimiter,
+        .flags.partial_rx_en = true,
+        .flags.indirect_mount = true,
+    };
+
+    s_debug_capture_active = true;
+    ret = parlio_rx_unit_receive(s_rx_unit, s_parlio_payload, capture_len, &recv_cfg);
+    if (ret != ESP_OK) {
+        s_debug_capture_active = false;
+        hbprobe_la_debug_capture_clear();
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret;
+    }
+
+    ESP_LOGI(TAG, "LA debug capture armed: %" PRIu32 " Hz, %" PRIu32 " bytes",
+             sample_rate_hz, capture_len);
+    return ESP_OK;
+}
+
+static void hbprobe_la_debug_capture_get_info(hbprobe_la_debug_capture_info_t *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_LA_DEBUG_CAPTURE_MAGIC;
+    info->version = HBPROBE_LA_VERSION;
+    info->state = s_debug_capture_active ? 1U : (s_debug_capture_done ? 2U : 0U);
+    info->sample_rate_hz = s_debug_capture_sample_rate_hz;
+    info->requested_len = s_debug_capture_requested_len;
+    info->captured_len = s_debug_capture_len;
+    info->captured = s_debug_capture_done ? 1U : 0U;
+    info->overflow = s_debug_capture_overflow;
+    info->last_error = s_debug_capture_last_error;
+}
+
 static void hbprobe_la_get_status(hbprobe_la_status_t *status)
 {
     memset(status, 0, sizeof(*status));
@@ -796,6 +947,41 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         static hbprobe_la_status_t status;
         hbprobe_la_get_status(&status);
         return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
+    case HBPROBE_REQ_LA_DEBUG_CAPTURE_START: {
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        uint32_t capture_len = request->wLength;
+        esp_err_t ret = hbprobe_la_debug_capture_start(sample_rate_hz, capture_len);
+        s_debug_capture_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_DEBUG_CAPTURE_CLEAR:
+        (void)hbprobe_la_debug_capture_clear();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_LA_DEBUG_CAPTURE_INFO: {
+        static hbprobe_la_debug_capture_info_t info;
+        hbprobe_la_debug_capture_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+
+    case HBPROBE_REQ_LA_DEBUG_CAPTURE_READ: {
+        if (s_debug_capture == NULL) {
+            return false;
+        }
+        uint32_t offset = request->wValue;
+        uint32_t length = request->wIndex;
+        if (offset > s_debug_capture_len) {
+            length = 0;
+        } else if (offset + length > s_debug_capture_len) {
+            length = s_debug_capture_len - offset;
+        }
+        if (length > request->wLength) {
+            length = request->wLength;
+        }
+        return tud_control_xfer(rhport, request, s_debug_capture + offset, (uint16_t)length);
     }
 
     default:
