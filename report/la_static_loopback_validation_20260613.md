@@ -186,6 +186,22 @@ expected static mask 0x000a under compare mask 0x000f: OK over 1024 samples
 loopback disabled after test
 ```
 
+Static loopback CH4..CH7 result with GPIO26..29 connected to GPIO43..46:
+
+```text
+0x5 pattern:
+expected static mask 0x0050 under compare mask 0x00f0: OK over 1024 samples
+captured_len=2048 captured=1 overflow=0 last_error=0
+preview: 0x0050 repeated
+
+0xa pattern:
+expected static mask 0x00a0 under compare mask 0x00f0: OK over 1024 samples
+captured_len=2048 captured=1 overflow=0 last_error=0
+preview: 0x00a0 repeated
+
+loopback disabled after test
+```
+
 ## Next Step
 
-The static 0x5 and 0xa loopback tests through LA channels 0..3 passed. The next validation should replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
+The static 0x5 and 0xa loopback tests through LA channels 0..3 and 4..7 passed. Continue the same test for channels 8..11 and 12..15, then replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
