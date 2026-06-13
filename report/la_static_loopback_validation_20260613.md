@@ -125,23 +125,67 @@ Project build complete.
 
 The first build attempt inside the restricted sandbox failed because `psutil` could not call macOS `sysctl()` to enumerate processes. Re-running the same build with the approved local ESP-IDF environment completed successfully.
 
-## Flash Status
+## Flash And Test Result
 
-Flash was not performed in this step because no ROM download serial port was visible:
+Initial flash was not performed in the earlier step because no ROM download serial port was visible:
 
 ```text
 /dev/cu.Bluetooth-Incoming-Port
 /dev/cu.debug-console
 ```
 
-When `/dev/cu.usbmodem...` appears again, flash with:
+After reconnecting in ROM download mode, `/dev/cu.usbmodem11301` appeared and the GPIO39..54 build was flashed successfully:
 
-```bash
-cd code/hbprobe
-source /Users/franklong/esp/esp-idf/export.sh
-idf.py -p /dev/cu.usbmodemXXXX flash
+```text
+Chip type:          ESP32-P4 (revision v1.3)
+USB mode:           USB-OTG
+MAC:                30:ed:a0:e3:49:09
+Hash of data verified.
+Hard resetting with a watchdog...
+Done
+```
+
+After reset, macOS enumerated:
+
+```text
+HB Probe Basic
+VID:PID 0d28:0205
+USB speed: 480 Mbit/s
+Serial: 0001A0000000
+```
+
+PyUSB access required running outside the restricted sandbox. Without the elevated USB permission, `usb.core.find()` returned no devices even though `ioreg` showed the device.
+
+LA status after flashing:
+
+```text
+state=0
+sample_rate_hz=10000000
+channel_mask=0xffff
+last_error=0
+```
+
+Static loopback `0x5` result:
+
+```text
+loopback: enabled=1 value_mask=5 gpio0=26 gpio1=27 gpio2=28 gpio3=29
+captured_len=2048 captured=1 overflow=0 last_error=0
+decoded samples=1024
+preview: 0x0005 repeated
+expected static mask 0x0005 under compare mask 0x000f: OK over 1024 samples
+```
+
+Static loopback `0xa` result:
+
+```text
+loopback: enabled=1 value_mask=10 gpio0=26 gpio1=27 gpio2=28 gpio3=29
+captured_len=2048 captured=1 overflow=0 last_error=0
+decoded samples=1024
+preview: 0x000a repeated
+expected static mask 0x000a under compare mask 0x000f: OK over 1024 samples
+loopback disabled after test
 ```
 
 ## Next Step
 
-Once this firmware is flashed, run the static 0x5 and 0xa loopback tests through LA channels 0..3. If both pass, the next validation should replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
+The static 0x5 and 0xa loopback tests through LA channels 0..3 passed. The next validation should replace static outputs with a controlled low-rate pattern source and confirm BitScrambler channel ordering across transitions.
