@@ -150,6 +150,9 @@ typedef struct __attribute__((packed)) {
     uint32_t dma_error;
     uint32_t dma_chunk_bytes;
     uint32_t dma_psram_chunk_bytes;
+    uint32_t dma_burst_size;
+    uint32_t verify_error;
+    uint32_t verify_checks;
     uint64_t write32_us;
     uint64_t write32_bytes;
     uint64_t read32_us;

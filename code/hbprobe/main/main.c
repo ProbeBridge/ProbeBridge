@@ -61,6 +61,11 @@ static const char *TAG = "hbprobe";
 #define HBPROBE_PSRAM_BENCH_INTERNAL_PAIR_MAX_BYTES (256U * 1024U)
 #define HBPROBE_PSRAM_BENCH_INTERNAL_PAIR_MIN_BYTES (8U * 1024U)
 #define HBPROBE_PSRAM_BENCH_DMA_PSRAM_CHUNK_BYTES (1024U * 1024U)
+#define HBPROBE_PSRAM_BENCH_DEFAULT_DMA_BURST_SIZE 32U
+#define HBPROBE_PSRAM_BENCH_VERIFY_PSRAM_TO_INTERNAL BIT(0)
+#define HBPROBE_PSRAM_BENCH_VERIFY_INTERNAL_TO_PSRAM BIT(1)
+#define HBPROBE_PSRAM_BENCH_VERIFY_PSRAM_TO_PSRAM BIT(2)
+#define HBPROBE_PSRAM_BENCH_VERIFY_INTERNAL_TO_INTERNAL BIT(3)
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -128,17 +133,33 @@ static bool hbprobe_psram_bench_dma_copy(async_memcpy_handle_t dma, void *dst, v
     return true;
 }
 
+static uint32_t hbprobe_psram_bench_normalize_dma_burst(uint32_t burst)
+{
+    if (burst == 0U) {
+        return HBPROBE_PSRAM_BENCH_DEFAULT_DMA_BURST_SIZE;
+    }
+    if (burst <= 16U) {
+        return 16U;
+    }
+    if (burst <= 32U) {
+        return 32U;
+    }
+    return 64U;
+}
+
 static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
+                                uint32_t dma_burst_size, bool verify,
                                 hbprobe_psram_bench_result_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->magic = HBPROBE_PSRAM_BENCH_MAGIC;
-    out->version = 1;
+    out->version = 2;
     out->buffer_bytes = hbprobe_psram_bench_limit_buffer_bytes(buffer_bytes);
     out->iterations = iterations == 0U ? 3U : iterations;
     if (out->iterations > 20U) {
         out->iterations = 20U;
     }
+    out->dma_burst_size = hbprobe_psram_bench_normalize_dma_burst(dma_burst_size);
 
     out->psram_free_before = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     out->psram_largest_before =
@@ -312,7 +333,7 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
     async_memcpy_handle_t dma = NULL;
     async_memcpy_config_t dma_config = ASYNC_MEMCPY_DEFAULT_CONFIG();
     dma_config.backlog = 1;
-    dma_config.dma_burst_size = 32;
+    dma_config.dma_burst_size = out->dma_burst_size;
 #if SOC_HAS(AXI_GDMA)
     esp_err_t dma_ret = esp_async_memcpy_install_gdma_axi(&dma_config, &dma);
 #else
@@ -340,6 +361,15 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
         if (ok) {
             out->dma_psram_to_internal_us = hbprobe_elapsed_us(t0, t1);
             out->dma_psram_to_internal_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+            if (verify) {
+                const uint32_t last_off = out->buffer_bytes > (uint32_t)chunk_bytes ?
+                    out->buffer_bytes - (uint32_t)chunk_bytes : 0U;
+                const uint32_t last_len = out->buffer_bytes - last_off;
+                out->verify_checks++;
+                if (memcmp(internal, psram_a + last_off, last_len) != 0) {
+                    out->verify_error |= HBPROBE_PSRAM_BENCH_VERIFY_PSRAM_TO_INTERNAL;
+                }
+            }
         }
     }
 
@@ -360,6 +390,19 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
         if (ok) {
             out->dma_internal_to_psram_us = hbprobe_elapsed_us(t0, t1);
             out->dma_internal_to_psram_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+            if (verify) {
+                out->verify_checks++;
+                for (uint32_t off = 0; off < out->buffer_bytes; off += (uint32_t)chunk_bytes) {
+                    uint32_t len = out->buffer_bytes - off;
+                    if (len > chunk_bytes) {
+                        len = (uint32_t)chunk_bytes;
+                    }
+                    if (memcmp(psram_a + off, internal, len) != 0) {
+                        out->verify_error |= HBPROBE_PSRAM_BENCH_VERIFY_INTERNAL_TO_PSRAM;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -381,6 +424,12 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
         if (ok) {
             out->dma_internal_to_internal_us = hbprobe_elapsed_us(t0, t1);
             out->dma_internal_to_internal_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+            if (verify) {
+                out->verify_checks++;
+                if (memcmp(internal_b, internal, chunk_bytes) != 0) {
+                    out->verify_error |= HBPROBE_PSRAM_BENCH_VERIFY_INTERNAL_TO_INTERNAL;
+                }
+            }
         }
     }
 
@@ -402,6 +451,12 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
         if (ok) {
             out->dma_psram_to_psram_us = hbprobe_elapsed_us(t0, t1);
             out->dma_psram_to_psram_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+            if (verify) {
+                out->verify_checks++;
+                if (memcmp(psram_b, psram_a, out->buffer_bytes) != 0) {
+                    out->verify_error |= HBPROBE_PSRAM_BENCH_VERIFY_PSRAM_TO_PSRAM;
+                }
+            }
         }
     }
 
@@ -853,7 +908,10 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         if (buffer_bytes == 0U) {
             buffer_bytes = 8U * 1024U * 1024U;
         }
-        hbprobe_psram_bench(buffer_bytes, request->wIndex, &result);
+        const uint32_t iterations = request->wIndex & 0x00FFU;
+        const uint32_t dma_burst_size = (request->wIndex >> 8) & 0x007FU;
+        const bool verify = (request->wIndex & 0x8000U) != 0U;
+        hbprobe_psram_bench(buffer_bytes, iterations, dma_burst_size, verify, &result);
         return tud_control_xfer(rhport, request, &result, sizeof(result));
     }
 

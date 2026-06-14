@@ -144,7 +144,7 @@ LA_STATUS_FMT = (
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
-PSRAM_BENCH_FMT = "<IHH" + ("I" * 14) + ("Q" * 22)
+PSRAM_BENCH_FMT = "<IHH" + ("I" * 17) + ("Q" * 22)
 PSRAM_BENCH_MAGIC = 0x48504250
 LA_STREAM_SAFE_BYTES_PER_SEC = 20 * 1024 * 1024
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
@@ -245,12 +245,17 @@ def ctrl_usb_debug_status(dev):
     return dict(zip(keys, values))
 
 
-def ctrl_psram_bench(dev, buffer_bytes, iterations):
+def ctrl_psram_bench(dev, buffer_bytes, iterations, dma_burst, verify):
     buffer_kib = max(64, int(buffer_bytes) // 1024)
     if buffer_kib > 0xFFFF:
         buffer_kib = 0xFFFF
+    if dma_burst not in (0, 16, 32, 64):
+        raise ValueError("dma_burst must be 16, 32, or 64")
+    index = (iterations & 0xFF) | ((dma_burst & 0x7F) << 8)
+    if verify:
+        index |= 0x8000
     raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_PSRAM_BENCH,
-                                  buffer_kib & 0xFFFF, iterations & 0xFFFF,
+                                  buffer_kib & 0xFFFF, index & 0xFFFF,
                                   struct.calcsize(PSRAM_BENCH_FMT),
                                   timeout=30000))
     values = struct.unpack(PSRAM_BENCH_FMT, raw)
@@ -263,6 +268,7 @@ def ctrl_psram_bench(dev, buffer_bytes, iterations):
         "internal_free_before", "internal_largest_before",
         "internal_chunk_bytes", "alloc_error", "checksum",
         "dma_error", "dma_chunk_bytes", "dma_psram_chunk_bytes",
+        "dma_burst_size", "verify_error", "verify_checks",
         "write32_us", "write32_bytes",
         "read32_us", "read32_bytes",
         "memset_us", "memset_bytes",
@@ -1171,7 +1177,8 @@ def la_pack_bench(args):
 
 def psram_bench(args):
     dev = find_device(INTERFACE_DAP, claim=False, configure=False)
-    result = ctrl_psram_bench(dev, args.buffer_bytes, args.iterations)
+    result = ctrl_psram_bench(dev, args.buffer_bytes, args.iterations,
+                              args.dma_burst, args.verify)
     print("psram-bench:", result)
     print(
         "memory:",
@@ -1182,6 +1189,9 @@ def psram_bench(args):
         f"dma_error=0x{result.get('dma_error', 0):08x}",
         f"dma_chunk_bytes={result.get('dma_chunk_bytes')}",
         f"dma_psram_chunk_bytes={result.get('dma_psram_chunk_bytes')}",
+        f"dma_burst_size={result.get('dma_burst_size')}",
+        f"verify_error=0x{result.get('verify_error', 0):08x}",
+        f"verify_checks={result.get('verify_checks')}",
         f"checksum=0x{result.get('checksum', 0):08x}",
     )
     print(
@@ -2281,6 +2291,10 @@ def main():
                         help="alias for --sample-rate-hz")
     parser.add_argument("--buffer-bytes", type=int, default=4 * 1024 * 1024,
                         help="buffer size for la-bench-raw-mem copy/direct modes")
+    parser.add_argument("--dma-burst", type=int, choices=(16, 32, 64), default=32,
+                        help="GDMA burst size for psram-bench")
+    parser.add_argument("--verify", action="store_true",
+                        help="verify psram-bench DMA copy results after timed transfers")
     parser.add_argument("--payload-bytes", type=int, default=8 * 1024 * 1024,
                         help="direct PSRAM payload size for la-bench-gpio-trigger capture mode")
     parser.add_argument("--target-bytes", type=lambda value: int(value, 0), default=0,
