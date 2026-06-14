@@ -42,6 +42,7 @@
 #define HBPROBE_REQ_USB_DEBUG_STATUS 0x12
 #define HBPROBE_REQ_PSRAM_BENCH 0x13
 #define HBPROBE_REQ_PSRAM_REG_DUMP 0x14
+#define HBPROBE_REQ_PSRAM_BENCH_CONFIG 0x15
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -154,6 +155,38 @@ typedef struct __attribute__((packed)) {
     uint32_t dma_burst_size;
     uint32_t verify_error;
     uint32_t verify_checks;
+    uint32_t bench_chunk_bytes;
+    uint32_t dma_transfer_bytes;
+    uint32_t alignment_bytes;
+    uint32_t page_cross_requested;
+    uint32_t src_offset_bytes;
+    uint32_t dst_offset_bytes;
+    uint32_t src_addr_low;
+    uint32_t dst_addr_low;
+    uint32_t src_cross_2k_count;
+    uint32_t dst_cross_2k_count;
+    uint32_t transfer_count;
+    uint32_t dma_outstanding;
+    uint32_t dma_async_error;
+    uint32_t dma_async_submit_count;
+    uint32_t dma_async_complete_count;
+    uint32_t dma_async_max_inflight;
+    uint32_t axi_dma_misc_conf;
+    uint32_t axi_dma_weight_en;
+    uint32_t axi_dma_arb_timeout;
+    uint32_t axi_dma_in_conf0_ch0;
+    uint32_t axi_dma_in_conf0_ch1;
+    uint32_t axi_dma_in_conf0_ch2;
+    uint32_t axi_dma_out_conf0_ch0;
+    uint32_t axi_dma_out_conf0_ch1;
+    uint32_t axi_dma_out_conf0_ch2;
+    uint32_t axi_dma_in_pri_ch0;
+    uint32_t axi_dma_in_pri_ch1;
+    uint32_t axi_dma_in_pri_ch2;
+    uint32_t axi_dma_out_pri_ch0;
+    uint32_t axi_dma_out_pri_ch1;
+    uint32_t axi_dma_out_pri_ch2;
+    uint32_t hp_system_core_bus_cache;
     uint64_t write32_us;
     uint64_t write32_bytes;
     uint64_t read32_us;
@@ -176,6 +209,8 @@ typedef struct __attribute__((packed)) {
     uint64_t memcpy_internal_to_internal_bytes;
     uint64_t dma_internal_to_internal_us;
     uint64_t dma_internal_to_internal_bytes;
+    uint64_t dma_async_psram_to_psram_us;
+    uint64_t dma_async_psram_to_psram_bytes;
 } hbprobe_psram_bench_result_t;
 
 #define HBPROBE_PSRAM_BENCH_MAGIC 0x48504250u
