@@ -43,6 +43,8 @@
 #define HBPROBE_REQ_PSRAM_BENCH 0x13
 #define HBPROBE_REQ_PSRAM_REG_DUMP 0x14
 #define HBPROBE_REQ_PSRAM_BENCH_CONFIG 0x15
+#define HBPROBE_REQ_PSRAM_DMA_RING_BENCH 0x16
+#define HBPROBE_REQ_PSRAM_DMA2D_BENCH 0x17
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -214,6 +216,60 @@ typedef struct __attribute__((packed)) {
 } hbprobe_psram_bench_result_t;
 
 #define HBPROBE_PSRAM_BENCH_MAGIC 0x48504250u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t direction;
+    uint32_t buffer_bytes;
+    uint32_t iterations;
+    uint32_t descriptor_payload_bytes;
+    uint32_t data_burst_bytes;
+    uint32_t descriptor_burst_enabled;
+    uint32_t link_items_in_psram;
+    uint32_t priority;
+    uint32_t weight;
+    uint32_t setup_error;
+    uint32_t dma_error;
+    uint32_t alloc_error;
+    uint32_t verify_error;
+    uint32_t verify_checks;
+    uint32_t tx_node_count;
+    uint32_t rx_node_count;
+    uint32_t tx_int_alignment;
+    uint32_t tx_ext_alignment;
+    uint32_t rx_int_alignment;
+    uint32_t rx_ext_alignment;
+    uint32_t internal_chunk_bytes;
+    uint32_t psram_free_before;
+    uint32_t psram_largest_before;
+    uint32_t psram_free_after;
+    uint32_t psram_largest_after;
+    uint32_t internal_free_before;
+    uint32_t internal_largest_before;
+    uint32_t src_addr_low;
+    uint32_t dst_addr_low;
+    uint32_t completed;
+    uint32_t timeout;
+    uint32_t axi_dma_misc_conf;
+    uint32_t axi_dma_weight_en;
+    uint32_t axi_dma_arb_timeout;
+    uint32_t axi_dma_in_conf0_ch0;
+    uint32_t axi_dma_out_conf0_ch0;
+    uint32_t axi_dma_in_pri_ch0;
+    uint32_t axi_dma_out_pri_ch0;
+    uint32_t hp_system_tcm_ram_wrr_config;
+    uint64_t setup_us;
+    uint64_t pre_sync_us;
+    uint64_t active_us;
+    uint64_t post_sync_us;
+    uint64_t verify_us;
+    uint64_t bytes;
+    uint64_t external_payload_bytes;
+} hbprobe_psram_dma_ring_bench_result_t;
+
+#define HBPROBE_PSRAM_DMA_RING_BENCH_MAGIC 0x48504452u
+#define HBPROBE_PSRAM_DMA2D_BENCH_MAGIC 0x48504432u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

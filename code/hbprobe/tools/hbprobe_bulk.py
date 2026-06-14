@@ -49,6 +49,8 @@ REQ_USB_DEBUG_STATUS = 0x12
 REQ_PSRAM_BENCH = 0x13
 REQ_PSRAM_REG_DUMP = 0x14
 REQ_PSRAM_BENCH_CONFIG = 0x15
+REQ_PSRAM_DMA_RING_BENCH = 0x16
+REQ_PSRAM_DMA2D_BENCH = 0x17
 REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
@@ -148,6 +150,9 @@ LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
+PSRAM_DMA_RING_BENCH_FMT = "<IHH" + ("I" * 38) + ("Q" * 7)
+PSRAM_DMA_RING_BENCH_MAGIC = 0x48504452
+PSRAM_DMA2D_BENCH_MAGIC = 0x48504432
 PSRAM_REG_DUMP_FMT = "<IHH" + ("I" * 67)
 PSRAM_REG_DUMP_MAGIC = 0x48505244
 LA_STREAM_SAFE_BYTES_PER_SEC = 20 * 1024 * 1024
@@ -312,6 +317,68 @@ def ctrl_psram_bench(dev, buffer_bytes, iterations, dma_burst, verify,
         "memcpy_internal_to_internal_us", "memcpy_internal_to_internal_bytes",
         "dma_internal_to_internal_us", "dma_internal_to_internal_bytes",
         "dma_async_psram_to_psram_us", "dma_async_psram_to_psram_bytes",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_psram_dma_ring_bench(dev, buffer_bytes, iterations, verify,
+                              direction, descriptor_bytes, data_burst,
+                              descriptor_burst, link_in_psram, priority,
+                              weight, request=REQ_PSRAM_DMA_RING_BENCH,
+                              magic=PSRAM_DMA_RING_BENCH_MAGIC):
+    direction_map = {
+        "p2p": 0,
+        "psram-to-psram": 0,
+        "write": 1,
+        "internal-to-psram": 1,
+        "read": 2,
+        "psram-to-internal": 2,
+    }
+    if direction not in direction_map:
+        raise ValueError("mode must be p2p, write, or read for psram-dma-ring-bench")
+    if data_burst not in (16, 32, 64, 128):
+        raise ValueError("data burst must be 16, 32, 64, or 128")
+    if descriptor_bytes not in (0, 4095, 8192, 16384, 32768, 65536):
+        raise ValueError("descriptor bytes must be 0, 4095, 8192, 16384, 32768, or 65536")
+
+    ctrl_psram_bench_config(dev, 7, direction_map[direction])
+    ctrl_psram_bench_config(
+        dev, 8, 65535 if descriptor_bytes == 65536 else descriptor_bytes)
+    ctrl_psram_bench_config(dev, 9, data_burst)
+    ctrl_psram_bench_config(dev, 10, 1 if descriptor_burst else 0)
+    ctrl_psram_bench_config(dev, 11, 1 if link_in_psram else 0)
+    ctrl_psram_bench_config(dev, 12, priority)
+    ctrl_psram_bench_config(dev, 13, weight)
+
+    buffer_kib = max(64, int(buffer_bytes) // 1024)
+    if buffer_kib > 0xFFFF:
+        buffer_kib = 0xFFFF
+    index = iterations & 0xFF
+    if verify:
+        index |= 0x8000
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, request,
+                                  buffer_kib & 0xFFFF, index & 0xFFFF,
+                                  struct.calcsize(PSRAM_DMA_RING_BENCH_FMT),
+                                  timeout=30000))
+    values = struct.unpack(PSRAM_DMA_RING_BENCH_FMT, raw)
+    if values[0] != magic:
+        raise RuntimeError("bad PSRAM DMA benchmark magic")
+    keys = (
+        "magic", "version", "direction", "buffer_bytes", "iterations",
+        "descriptor_payload_bytes", "data_burst_bytes",
+        "descriptor_burst_enabled", "link_items_in_psram", "priority",
+        "weight", "setup_error", "dma_error", "alloc_error",
+        "verify_error", "verify_checks", "tx_node_count", "rx_node_count",
+        "tx_int_alignment", "tx_ext_alignment", "rx_int_alignment",
+        "rx_ext_alignment", "internal_chunk_bytes", "psram_free_before",
+        "psram_largest_before", "psram_free_after", "psram_largest_after",
+        "internal_free_before", "internal_largest_before", "src_addr_low",
+        "dst_addr_low", "completed", "timeout", "axi_dma_misc_conf",
+        "axi_dma_weight_en", "axi_dma_arb_timeout", "axi_dma_in_conf0_ch0",
+        "axi_dma_out_conf0_ch0", "axi_dma_in_pri_ch0",
+        "axi_dma_out_pri_ch0", "hp_system_tcm_ram_wrr_config",
+        "setup_us", "pre_sync_us", "active_us", "post_sync_us",
+        "verify_us", "bytes", "external_payload_bytes",
     )
     return dict(zip(keys, values))
 
@@ -1337,6 +1404,96 @@ def psram_bench(args):
             f"{name}: bytes={total} elapsed_us={elapsed_us} "
             f"rate={rate3(bps)}"
         )
+
+
+def psram_dma_common_bench(args, engine):
+    dev = find_device(INTERFACE_DAP, claim=False, configure=False)
+    descriptor_bytes = 0 if args.ring_whole_buffer else (
+        args.ring_descriptor_bytes or args.dma_transfer_bytes)
+    mode = "p2p" if args.mode == "dedicated" else args.mode
+    request = REQ_PSRAM_DMA2D_BENCH if engine == "dma2d" else REQ_PSRAM_DMA_RING_BENCH
+    magic = PSRAM_DMA2D_BENCH_MAGIC if engine == "dma2d" else PSRAM_DMA_RING_BENCH_MAGIC
+    result = ctrl_psram_dma_ring_bench(
+        dev, args.buffer_bytes, args.iterations, args.verify, mode,
+        descriptor_bytes, args.dma_burst, True, not args.link_in_internal,
+        args.priority, args.weight, request=request, magic=magic)
+    print(f"psram-{engine}-bench:", result)
+    print(
+        "config:",
+        f"engine={engine}",
+        f"direction={result.get('direction')}",
+        f"buffer_bytes={result.get('buffer_bytes')}",
+        f"descriptor_payload={result.get('descriptor_payload_bytes')}",
+        f"data_burst={result.get('data_burst_bytes')}",
+        f"descriptor_burst={result.get('descriptor_burst_enabled')}",
+        f"link_items_in_psram={result.get('link_items_in_psram')}",
+        f"priority={result.get('priority')}",
+        f"weight={result.get('weight')}",
+    )
+    print(
+        "status:",
+        f"setup_error=0x{result.get('setup_error', 0):08x}",
+        f"dma_error=0x{result.get('dma_error', 0):08x}",
+        f"alloc_error=0x{result.get('alloc_error', 0):08x}",
+        f"verify_error=0x{result.get('verify_error', 0):08x}",
+        f"verify_checks={result.get('verify_checks')}",
+        f"completed={result.get('completed')}",
+        f"timeout={result.get('timeout')}",
+    )
+    print(
+        "memory:",
+        f"tx_nodes={result.get('tx_node_count')}",
+        f"rx_nodes={result.get('rx_node_count')}",
+        f"tx_align={result.get('tx_int_alignment')}/{result.get('tx_ext_alignment')}",
+        f"rx_align={result.get('rx_int_alignment')}/{result.get('rx_ext_alignment')}",
+        f"internal_chunk={result.get('internal_chunk_bytes')}",
+        f"src=0x{result.get('src_addr_low', 0):08x}",
+        f"dst=0x{result.get('dst_addr_low', 0):08x}",
+    )
+    print(
+        "heap:",
+        f"psram_free/largest_before={result.get('psram_free_before')}/"
+        f"{result.get('psram_largest_before')}",
+        f"psram_free/largest_after={result.get('psram_free_after')}/"
+        f"{result.get('psram_largest_after')}",
+        f"internal_free/largest_before={result.get('internal_free_before')}/"
+        f"{result.get('internal_largest_before')}",
+    )
+    print(
+        "axi-dma-regs:",
+        f"misc=0x{result.get('axi_dma_misc_conf', 0):08x}",
+        f"weight_en=0x{result.get('axi_dma_weight_en', 0):08x}",
+        f"arb_timeout=0x{result.get('axi_dma_arb_timeout', 0):08x}",
+        f"in_conf0=0x{result.get('axi_dma_in_conf0_ch0', 0):08x}",
+        f"out_conf0=0x{result.get('axi_dma_out_conf0_ch0', 0):08x}",
+        f"in_pri=0x{result.get('axi_dma_in_pri_ch0', 0):08x}",
+        f"out_pri=0x{result.get('axi_dma_out_pri_ch0', 0):08x}",
+        f"tcm_wrr=0x{result.get('hp_system_tcm_ram_wrr_config', 0):08x}",
+    )
+    for label, bytes_key in (
+        ("copy_output_active", "bytes"),
+        ("external_payload_active", "external_payload_bytes"),
+    ):
+        total = int(result.get(bytes_key) or 0)
+        elapsed_us = int(result.get("active_us") or 0)
+        if total and elapsed_us:
+            bps = (total * 1_000_000) // elapsed_us
+            print(f"{label}: bytes={total} active_us={elapsed_us} rate={rate3(bps)}")
+    for label, us_key in (
+        ("setup", "setup_us"),
+        ("pre_sync", "pre_sync_us"),
+        ("post_sync", "post_sync_us"),
+        ("verify", "verify_us"),
+    ):
+        print(f"{label}: {result.get(us_key)} us")
+
+
+def psram_dma_ring_bench(args):
+    psram_dma_common_bench(args, "dma-ring")
+
+
+def psram_dma2d_bench(args):
+    psram_dma_common_bench(args, "dma2d")
 
 
 def bps_from_result(result, bytes_key, us_key):
@@ -2521,7 +2678,8 @@ def main():
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
-        "usb-debug-status", "psram-bench", "psram-bench-matrix", "psram-reg-dump",
+        "usb-debug-status", "psram-bench", "psram-bench-matrix", "psram-dma-ring-bench", "psram-dma2d-bench",
+        "psram-reg-dump",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
@@ -2562,6 +2720,11 @@ def main():
     parser.add_argument("--dma-transfer-bytes", "--descriptor-size", dest="dma_transfer_bytes",
                         type=int, choices=(2048, 4095, 8192), default=4095,
                         help="single DMA request size for psram-bench")
+    parser.add_argument("--ring-descriptor-bytes", type=int,
+                        choices=(4095, 8192, 16384, 32768, 65536),
+                        help="logical payload bytes per mounted buffer for psram-dma-ring-bench")
+    parser.add_argument("--ring-whole-buffer", action="store_true",
+                        help="mount the full psram-dma-ring-bench buffer in one GDMA mount call")
     parser.add_argument("--alignment-bytes", "--alignment", dest="alignment_bytes",
                         type=int, choices=(64, 256, 2048), default=64,
                         help="PSRAM buffer alignment for psram-bench")
@@ -2575,6 +2738,12 @@ def main():
                         help="limit psram-bench-matrix to the first N points")
     parser.add_argument("--verify", action="store_true",
                         help="verify psram-bench DMA copy results after timed transfers")
+    parser.add_argument("--link-in-internal", action="store_true",
+                        help="allocate psram-dma-ring-bench link items in internal DMA memory")
+    parser.add_argument("--priority", type=int, default=5,
+                        help="GDMA priority for psram-dma-ring-bench")
+    parser.add_argument("--weight", type=int, default=0,
+                        help="GDMA arbitration weight for psram-dma-ring-bench")
     parser.add_argument("--payload-bytes", type=int, default=8 * 1024 * 1024,
                         help="direct PSRAM payload size for la-bench-gpio-trigger capture mode")
     parser.add_argument("--target-bytes", type=lambda value: int(value, 0), default=0,
@@ -2698,6 +2867,12 @@ def main():
         return
     if args.direction == "psram-bench-matrix":
         psram_bench_matrix(args)
+        return
+    if args.direction == "psram-dma-ring-bench":
+        psram_dma_ring_bench(args)
+        return
+    if args.direction == "psram-dma2d-bench":
+        psram_dma2d_bench(args)
         return
     if args.direction == "psram-reg-dump":
         psram_reg_dump(args)

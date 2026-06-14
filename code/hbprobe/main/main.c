@@ -13,12 +13,17 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ldo_regulator.h"
+#include "esp_memory_utils.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
+#include "esp_private/gdma.h"
+#include "esp_private/gdma_link.h"
+#include "esp_private/dma2d.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hal/gpio_ll.h"
+#include "hal/dma2d_types.h"
 #include "DAP_queue.h"
 #include "hbprobe_dap.h"
 #include "hbprobe_la.h"
@@ -26,8 +31,10 @@
 #include "hbprobe_usb.h"
 #include "soc/gpio_struct.h"
 #include "soc/axi_dma_struct.h"
+#include "soc/dma2d_channel.h"
 #include "soc/hp_sys_clkrst_reg.h"
 #include "soc/hp_system_struct.h"
+#include "soc/soc_caps.h"
 #include "soc/rtc.h"
 #include "soc/spi1_mem_s_reg.h"
 #include "soc/spi_mem_c_reg.h"
@@ -80,6 +87,16 @@ static const char *TAG = "hbprobe";
 #define HBPROBE_PSRAM_BENCH_VERIFY_INTERNAL_TO_PSRAM BIT(1)
 #define HBPROBE_PSRAM_BENCH_VERIFY_PSRAM_TO_PSRAM BIT(2)
 #define HBPROBE_PSRAM_BENCH_VERIFY_INTERNAL_TO_INTERNAL BIT(3)
+#define HBPROBE_PSRAM_DMA_RING_DEFAULT_DESCRIPTOR_BYTES 32768U
+#define HBPROBE_PSRAM_DMA_RING_DEFAULT_BURST_BYTES 128U
+#define HBPROBE_PSRAM_DMA_RING_DEFAULT_PRIORITY 5U
+#define HBPROBE_PSRAM_DMA_RING_DEFAULT_WEIGHT 0U
+#define HBPROBE_PSRAM_DMA_RING_TIMEOUT_MS 5000U
+#define HBPROBE_PSRAM_DMA_RING_MAX_INTERNAL_CHUNK_BYTES (128U * 1024U)
+#define HBPROBE_PSRAM_DMA_RING_MIN_INTERNAL_CHUNK_BYTES (4U * 1024U)
+#define HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM 0U
+#define HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM 1U
+#define HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL 2U
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -121,6 +138,12 @@ static uint32_t s_psram_bench_alignment_bytes = HBPROBE_PSRAM_BENCH_DEFAULT_ALIG
 static uint32_t s_psram_bench_dma_outstanding = HBPROBE_PSRAM_BENCH_DEFAULT_OUTSTANDING;
 static uint32_t s_psram_bench_dma_burst_size = HBPROBE_PSRAM_BENCH_DEFAULT_DMA_BURST_SIZE;
 static bool s_psram_bench_page_cross = false;
+static uint32_t s_psram_dma_ring_direction = HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM;
+static uint32_t s_psram_dma_ring_descriptor_bytes = HBPROBE_PSRAM_DMA_RING_DEFAULT_DESCRIPTOR_BYTES;
+static uint32_t s_psram_dma_ring_data_burst_bytes = HBPROBE_PSRAM_DMA_RING_DEFAULT_BURST_BYTES;
+static bool s_psram_dma_ring_link_in_psram = true;
+static uint32_t s_psram_dma_ring_priority = HBPROBE_PSRAM_DMA_RING_DEFAULT_PRIORITY;
+static uint32_t s_psram_dma_ring_weight = HBPROBE_PSRAM_DMA_RING_DEFAULT_WEIGHT;
 static volatile bool s_dap_response_idle = true;
 static esp_ldo_channel_handle_t s_ldo_vo4;
 
@@ -914,6 +937,883 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
         (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
 
+typedef struct {
+    SemaphoreHandle_t done_sem;
+    volatile uint32_t completed;
+} hbprobe_psram_dma_ring_ctx_t;
+
+static IRAM_ATTR bool hbprobe_psram_dma_ring_rx_done_cb(gdma_channel_handle_t dma_chan,
+                                                        gdma_event_data_t *event_data,
+                                                        void *user_data)
+{
+    (void)dma_chan;
+    (void)event_data;
+    hbprobe_psram_dma_ring_ctx_t *ctx = (hbprobe_psram_dma_ring_ctx_t *)user_data;
+    BaseType_t high_task_wakeup = pdFALSE;
+    ctx->completed++;
+    xSemaphoreGiveFromISR(ctx->done_sem, &high_task_wakeup);
+    return high_task_wakeup == pdTRUE;
+}
+
+static uint32_t hbprobe_psram_dma_ring_normalize_direction(uint32_t direction)
+{
+    if (direction > HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL) {
+        return HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM;
+    }
+    return direction;
+}
+
+static uint32_t hbprobe_psram_dma_ring_normalize_descriptor_bytes(uint32_t bytes)
+{
+    static const uint32_t valid[] = {
+        4095U, 8192U, 16384U, 32768U, 65536U,
+    };
+    if (bytes == 0U) {
+        return 0U;
+    }
+    for (size_t i = 0; i < sizeof(valid) / sizeof(valid[0]); i++) {
+        if (bytes <= valid[i]) {
+            return valid[i];
+        }
+    }
+    return valid[sizeof(valid) / sizeof(valid[0]) - 1U];
+}
+
+static uint32_t hbprobe_psram_dma_ring_max_payload_for_alignment(uint32_t alignment)
+{
+    if (alignment == 0U) {
+        alignment = 1U;
+    }
+    uint32_t max_payload = 4095U & ~(alignment - 1U);
+    return max_payload ? max_payload : 4095U;
+}
+
+static uint32_t hbprobe_psram_dma_ring_count_nodes(uint32_t total_bytes, uint32_t logical_chunk,
+                                                   uint32_t alignment)
+{
+    const uint32_t max_payload = hbprobe_psram_dma_ring_max_payload_for_alignment(alignment);
+    uint32_t nodes = 0;
+    if (logical_chunk == 0U) {
+        logical_chunk = total_bytes;
+    }
+    for (uint32_t off = 0; off < total_bytes; off += logical_chunk) {
+        uint32_t len = total_bytes - off;
+        if (len > logical_chunk) {
+            len = logical_chunk;
+        }
+        nodes += (len + max_payload - 1U) / max_payload;
+    }
+    return nodes ? nodes : 1U;
+}
+
+static esp_err_t hbprobe_psram_dma_ring_mount(gdma_link_list_handle_t list,
+                                              uint8_t *linear_buffer,
+                                              uint8_t *repeat_buffer,
+                                              uint32_t repeat_buffer_bytes,
+                                              uint32_t total_bytes,
+                                              uint32_t logical_chunk,
+                                              uint32_t alignment,
+                                              bool mark_eof,
+                                              uint32_t *mounted_nodes)
+{
+    int start_index = 0;
+    int end_index = -1;
+    uint32_t nodes = 0;
+    if (logical_chunk == 0U) {
+        logical_chunk = total_bytes;
+    }
+    for (uint32_t off = 0; off < total_bytes; off += logical_chunk) {
+        uint32_t len = total_bytes - off;
+        if (len > logical_chunk) {
+            len = logical_chunk;
+        }
+        uint8_t *buffer = linear_buffer ? linear_buffer + off : repeat_buffer;
+        if (!linear_buffer && repeat_buffer_bytes && len > repeat_buffer_bytes) {
+            len = repeat_buffer_bytes;
+        }
+        const bool final = (off + len) >= total_bytes;
+        gdma_buffer_mount_config_t config = {
+            .buffer = buffer,
+            .buffer_alignment = alignment,
+            .length = len,
+            .flags = {
+                .mark_eof = mark_eof && final,
+                .mark_final = final ? GDMA_FINAL_LINK_TO_NULL : GDMA_FINAL_LINK_TO_DEFAULT,
+            },
+        };
+        esp_err_t ret = gdma_link_mount_buffers(list, start_index, &config, 1, &end_index);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+        nodes += hbprobe_psram_dma_ring_count_nodes(len, len, alignment);
+        start_index = end_index + 1;
+    }
+    if (mounted_nodes) {
+        *mounted_nodes = nodes;
+    }
+    return ESP_OK;
+}
+
+static void hbprobe_psram_dma_ring_reset_owners(gdma_link_list_handle_t list, uint32_t nodes)
+{
+    for (uint32_t i = 0; i < nodes; i++) {
+        gdma_link_set_owner(list, (int)i, GDMA_LLI_OWNER_DMA);
+    }
+}
+
+static void hbprobe_psram_dma_ring_bench(uint32_t buffer_bytes, uint32_t iterations, bool verify,
+                                         hbprobe_psram_dma_ring_bench_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic = HBPROBE_PSRAM_DMA_RING_BENCH_MAGIC;
+    out->version = 1;
+    out->direction = (uint16_t)hbprobe_psram_dma_ring_normalize_direction(s_psram_dma_ring_direction);
+    out->buffer_bytes = hbprobe_psram_bench_limit_buffer_bytes(buffer_bytes);
+    out->iterations = iterations ? iterations : 1U;
+    if (out->iterations > 1U) {
+        out->iterations = 1U;
+    }
+    out->descriptor_payload_bytes =
+        hbprobe_psram_dma_ring_normalize_descriptor_bytes(s_psram_dma_ring_descriptor_bytes);
+    out->data_burst_bytes = hbprobe_psram_bench_normalize_dma_burst(s_psram_dma_ring_data_burst_bytes);
+    out->descriptor_burst_enabled = 1U;
+    out->link_items_in_psram = s_psram_dma_ring_link_in_psram ? 1U : 0U;
+    out->priority = s_psram_dma_ring_priority > 5U ? 5U : s_psram_dma_ring_priority;
+    out->weight = s_psram_dma_ring_weight;
+
+    out->psram_free_before = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->psram_largest_before =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->internal_free_before =
+        (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    out->internal_largest_before =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+    const uint32_t psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    const uint32_t internal_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    uint8_t *psram_a = NULL;
+    uint8_t *psram_b = NULL;
+    uint8_t *internal = NULL;
+    gdma_channel_handle_t tx_chan = NULL;
+    gdma_channel_handle_t rx_chan = NULL;
+    gdma_link_list_handle_t tx_link = NULL;
+    gdma_link_list_handle_t rx_link = NULL;
+    hbprobe_psram_dma_ring_ctx_t ctx = {0};
+
+    int64_t setup_start = esp_timer_get_time();
+
+    psram_a = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, out->buffer_bytes, psram_caps);
+    if (!psram_a) {
+        out->alloc_error = 1U;
+        goto done;
+    }
+    if (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM ||
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM) {
+        psram_b = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, out->buffer_bytes, psram_caps);
+        if (!psram_b) {
+            out->alloc_error = 2U;
+            goto done;
+        }
+    }
+
+    uint32_t internal_chunk = HBPROBE_PSRAM_DMA_RING_MAX_INTERNAL_CHUNK_BYTES;
+    if (internal_chunk > out->internal_largest_before) {
+        internal_chunk = out->internal_largest_before & ~(CACHE_SYNC_LINE_SIZE - 1U);
+    }
+    if (out->descriptor_payload_bytes != 0U && internal_chunk > out->descriptor_payload_bytes) {
+        internal_chunk = out->descriptor_payload_bytes;
+    }
+    while (internal_chunk >= HBPROBE_PSRAM_DMA_RING_MIN_INTERNAL_CHUNK_BYTES) {
+        internal = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, internal_chunk, internal_caps);
+        if (internal) {
+            break;
+        }
+        internal_chunk >>= 1;
+        internal_chunk &= ~(CACHE_SYNC_LINE_SIZE - 1U);
+    }
+    if (!internal) {
+        out->alloc_error |= 4U;
+        goto done;
+    }
+    out->internal_chunk_bytes = internal_chunk;
+    out->src_addr_low = (uint32_t)(uintptr_t)psram_a;
+    out->dst_addr_low = (uint32_t)(uintptr_t)(psram_b ? psram_b : internal);
+
+    for (uint32_t i = 0; i < internal_chunk; i++) {
+        internal[i] = (uint8_t)(0x5aU ^ i);
+    }
+    for (uint32_t i = 0; i < out->buffer_bytes; i++) {
+        psram_a[i] = (uint8_t)(0xa5U ^ i);
+    }
+    if (psram_b) {
+        memset(psram_b, 0, out->buffer_bytes);
+    }
+
+    gdma_channel_alloc_config_t chan_config = {
+        .intr_priority = 0,
+        .flags = {
+            .isr_cache_safe = 1,
+        },
+    };
+#if SOC_HAS(AXI_GDMA)
+    esp_err_t ret = gdma_new_axi_channel(&chan_config, &tx_chan, &rx_chan);
+#else
+    esp_err_t ret = ESP_ERR_NOT_SUPPORTED;
+#endif
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+    gdma_reset(tx_chan);
+    gdma_reset(rx_chan);
+    gdma_strategy_config_t strategy = {
+        .owner_check = true,
+        .auto_update_desc = true,
+        .eof_till_data_popped = true,
+    };
+    gdma_apply_strategy(tx_chan, &strategy);
+    gdma_apply_strategy(rx_chan, &strategy);
+    gdma_transfer_config_t transfer_cfg = {
+        .max_data_burst_size = out->data_burst_bytes,
+        .access_ext_mem = true,
+    };
+    ret = gdma_config_transfer(tx_chan, &transfer_cfg);
+    if (ret == ESP_OK) {
+        ret = gdma_config_transfer(rx_chan, &transfer_cfg);
+    }
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+    size_t tx_int_alignment = 0;
+    size_t tx_ext_alignment = 0;
+    size_t rx_int_alignment = 0;
+    size_t rx_ext_alignment = 0;
+    gdma_get_alignment_constraints(tx_chan, &tx_int_alignment, &tx_ext_alignment);
+    gdma_get_alignment_constraints(rx_chan, &rx_int_alignment, &rx_ext_alignment);
+    out->tx_int_alignment = (uint32_t)tx_int_alignment;
+    out->tx_ext_alignment = (uint32_t)tx_ext_alignment;
+    out->rx_int_alignment = (uint32_t)rx_int_alignment;
+    out->rx_ext_alignment = (uint32_t)rx_ext_alignment;
+    if (out->priority) {
+        gdma_set_priority(tx_chan, out->priority);
+        gdma_set_priority(rx_chan, out->priority);
+    }
+#if SOC_GDMA_SUPPORT_WEIGHTED_ARBITRATION
+    if (out->weight) {
+        gdma_set_weight(tx_chan, out->weight);
+        gdma_set_weight(rx_chan, out->weight);
+    }
+#endif
+
+    gdma_trigger_t m2m_trigger = GDMA_MAKE_TRIGGER(GDMA_TRIG_PERIPH_M2M, 0);
+    uint32_t free_m2m_id_mask = 0;
+    ret = gdma_get_free_m2m_trig_id_mask(tx_chan, &free_m2m_id_mask);
+    if (ret == ESP_OK && free_m2m_id_mask == 0U) {
+        ret = ESP_ERR_NOT_FOUND;
+    }
+    if (ret == ESP_OK) {
+        m2m_trigger.instance_id = __builtin_ctz(free_m2m_id_mask);
+        ret = gdma_connect(rx_chan, m2m_trigger);
+    }
+    if (ret == ESP_OK) {
+        ret = gdma_connect(tx_chan, m2m_trigger);
+    }
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+    ctx.done_sem = xSemaphoreCreateBinary();
+    if (!ctx.done_sem) {
+        out->setup_error = ESP_ERR_NO_MEM;
+        goto done;
+    }
+    gdma_rx_event_callbacks_t rx_cbs = {
+        .on_recv_eof = hbprobe_psram_dma_ring_rx_done_cb,
+    };
+    ret = gdma_register_rx_event_callbacks(rx_chan, &rx_cbs, &ctx);
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+
+    const bool link_in_psram = s_psram_dma_ring_link_in_psram;
+    const uint32_t tx_alignment =
+        (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM) ?
+        out->tx_int_alignment : out->tx_ext_alignment;
+    const uint32_t rx_alignment =
+        (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL) ?
+        out->rx_int_alignment : out->rx_ext_alignment;
+    const bool tx_repeated_internal =
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM;
+    const bool rx_repeated_internal =
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL;
+    const uint32_t tx_logical_chunk = tx_repeated_internal ?
+        internal_chunk : out->descriptor_payload_bytes;
+    const uint32_t rx_logical_chunk = rx_repeated_internal ?
+        internal_chunk : out->descriptor_payload_bytes;
+    out->tx_node_count = hbprobe_psram_dma_ring_count_nodes(out->buffer_bytes,
+                                                            tx_logical_chunk,
+                                                            tx_alignment);
+    out->rx_node_count = hbprobe_psram_dma_ring_count_nodes(out->buffer_bytes,
+                                                            rx_logical_chunk,
+                                                            rx_alignment);
+    gdma_link_list_config_t tx_link_config = {
+        .num_items = out->tx_node_count,
+        .item_alignment = 8,
+        .flags = {
+            .items_in_ext_mem = link_in_psram,
+            .check_owner = true,
+        },
+    };
+    gdma_link_list_config_t rx_link_config = {
+        .num_items = out->rx_node_count,
+        .item_alignment = 8,
+        .flags = {
+            .items_in_ext_mem = link_in_psram,
+            .check_owner = true,
+        },
+    };
+    ret = gdma_new_link_list(&tx_link_config, &tx_link);
+    if (ret == ESP_OK) {
+        ret = gdma_new_link_list(&rx_link_config, &rx_link);
+    }
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+
+    uint8_t *tx_linear = tx_repeated_internal ? NULL : psram_a;
+    uint8_t *tx_repeat = tx_repeated_internal ? internal : NULL;
+    uint8_t *rx_linear = NULL;
+    uint8_t *rx_repeat = NULL;
+    if (rx_repeated_internal) {
+        rx_repeat = internal;
+    } else {
+        rx_linear = (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM) ?
+            psram_b : psram_b;
+    }
+    uint32_t mounted_tx_nodes = 0;
+    uint32_t mounted_rx_nodes = 0;
+    ret = hbprobe_psram_dma_ring_mount(tx_link, tx_linear, tx_repeat, internal_chunk,
+                                       out->buffer_bytes, tx_logical_chunk,
+                                       tx_alignment, true, &mounted_tx_nodes);
+    if (ret == ESP_OK) {
+        ret = hbprobe_psram_dma_ring_mount(rx_link, rx_linear, rx_repeat, internal_chunk,
+                                           out->buffer_bytes, rx_logical_chunk,
+                                           rx_alignment, true, &mounted_rx_nodes);
+    }
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+    out->tx_node_count = mounted_tx_nodes;
+    out->rx_node_count = mounted_rx_nodes;
+
+    out->axi_dma_misc_conf = AXI_DMA.misc_conf.val;
+    out->axi_dma_weight_en = AXI_DMA.weight_en.val;
+    out->axi_dma_arb_timeout = AXI_DMA.arb_timeout.val;
+    out->axi_dma_in_conf0_ch0 = AXI_DMA.in[0].conf.in_conf0.val;
+    out->axi_dma_out_conf0_ch0 = AXI_DMA.out[0].conf.out_conf0.val;
+    out->axi_dma_in_pri_ch0 = AXI_DMA.in[0].conf.in_pri.val;
+    out->axi_dma_out_pri_ch0 = AXI_DMA.out[0].conf.out_pri.val;
+    out->hp_system_tcm_ram_wrr_config = HP_SYSTEM.tcm_ram_wrr_config.val;
+
+    int64_t setup_done = esp_timer_get_time();
+    out->setup_us = hbprobe_elapsed_us(setup_start, setup_done);
+
+    int64_t sync0 = esp_timer_get_time();
+    if (tx_repeated_internal) {
+        esp_cache_msync(internal, internal_chunk, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    } else {
+        esp_cache_msync(psram_a, out->buffer_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    }
+    if (!rx_repeated_internal && psram_b) {
+        esp_cache_msync(psram_b, out->buffer_bytes,
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    } else if (rx_repeated_internal) {
+        esp_cache_msync(internal, internal_chunk,
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    }
+    int64_t sync1 = esp_timer_get_time();
+    out->pre_sync_us = hbprobe_elapsed_us(sync0, sync1);
+
+    hbprobe_psram_dma_ring_reset_owners(tx_link, out->tx_node_count);
+    hbprobe_psram_dma_ring_reset_owners(rx_link, out->rx_node_count);
+    int64_t active0 = esp_timer_get_time();
+    ret = gdma_start(rx_chan, gdma_link_get_head_addr(rx_link));
+    if (ret == ESP_OK) {
+        ret = gdma_start(tx_chan, gdma_link_get_head_addr(tx_link));
+    }
+    if (ret != ESP_OK) {
+        out->dma_error = (uint32_t)ret;
+        goto done;
+    }
+    if (xSemaphoreTake(ctx.done_sem, pdMS_TO_TICKS(HBPROBE_PSRAM_DMA_RING_TIMEOUT_MS)) != pdTRUE) {
+        out->timeout = 1U;
+        out->dma_error = ESP_ERR_TIMEOUT;
+    }
+    int64_t active1 = esp_timer_get_time();
+    out->active_us = hbprobe_elapsed_us(active0, active1);
+    out->completed = ctx.completed;
+    gdma_stop(tx_chan);
+    gdma_stop(rx_chan);
+
+    int64_t post0 = esp_timer_get_time();
+    if (rx_repeated_internal) {
+        esp_cache_msync(internal, internal_chunk, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    } else if (psram_b) {
+        esp_cache_msync(psram_b, out->buffer_bytes, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    }
+    int64_t post1 = esp_timer_get_time();
+    out->post_sync_us = hbprobe_elapsed_us(post0, post1);
+    out->bytes = out->buffer_bytes;
+    out->external_payload_bytes =
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM ?
+        (uint64_t)out->buffer_bytes * 2ULL : out->buffer_bytes;
+
+    if (verify && out->dma_error == 0U) {
+        int64_t verify0 = esp_timer_get_time();
+        out->verify_checks = 1U;
+        if (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM) {
+            if (memcmp(psram_b, psram_a, out->buffer_bytes) != 0) {
+                out->verify_error = 1U;
+            }
+        } else if (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM) {
+            for (uint32_t off = 0; off < out->buffer_bytes; off += internal_chunk) {
+                uint32_t len = out->buffer_bytes - off;
+                if (len > internal_chunk) {
+                    len = internal_chunk;
+                }
+                if (memcmp(psram_b + off, internal, len) != 0) {
+                    out->verify_error = 2U;
+                    break;
+                }
+            }
+        } else {
+            uint32_t last_off = out->buffer_bytes > internal_chunk ?
+                out->buffer_bytes - internal_chunk : 0U;
+            uint32_t len = out->buffer_bytes - last_off;
+            if (memcmp(internal, psram_a + last_off, len) != 0) {
+                out->verify_error = 3U;
+            }
+        }
+        int64_t verify1 = esp_timer_get_time();
+        out->verify_us = hbprobe_elapsed_us(verify0, verify1);
+    }
+
+done:
+    if (ctx.done_sem) {
+        vSemaphoreDelete(ctx.done_sem);
+    }
+    if (tx_link) {
+        gdma_del_link_list(tx_link);
+    }
+    if (rx_link) {
+        gdma_del_link_list(rx_link);
+    }
+    if (tx_chan) {
+        gdma_disconnect(tx_chan);
+        gdma_del_channel(tx_chan);
+    }
+    if (rx_chan) {
+        gdma_disconnect(rx_chan);
+        gdma_del_channel(rx_chan);
+    }
+    heap_caps_free(internal);
+    heap_caps_free(psram_b);
+    heap_caps_free(psram_a);
+    out->psram_free_after = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->psram_largest_after =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+typedef struct {
+    SemaphoreHandle_t done_sem;
+    volatile uint32_t completed;
+} hbprobe_psram_dma2d_ctx_t;
+
+typedef struct {
+    intptr_t tx_desc_base_addr;
+    intptr_t rx_desc_base_addr;
+    dma2d_transfer_ability_t ability;
+    hbprobe_psram_dma2d_ctx_t *ctx;
+} hbprobe_psram_dma2d_m2m_config_t;
+
+typedef struct {
+    hbprobe_psram_dma2d_m2m_config_t config;
+    dma2d_trans_config_t transaction;
+    uint32_t transaction_placeholder;
+} hbprobe_psram_dma2d_transaction_t;
+
+static IRAM_ATTR bool hbprobe_psram_dma2d_done_cb(dma2d_channel_handle_t dma2d_chan,
+                                                  dma2d_event_data_t *event_data,
+                                                  void *user_data)
+{
+    (void)dma2d_chan;
+    (void)event_data;
+    hbprobe_psram_dma2d_transaction_t *transaction =
+        (hbprobe_psram_dma2d_transaction_t *)user_data;
+    hbprobe_psram_dma2d_ctx_t *ctx = transaction->config.ctx;
+    BaseType_t high_task_wakeup = pdFALSE;
+    ctx->completed++;
+    xSemaphoreGiveFromISR(ctx->done_sem, &high_task_wakeup);
+    return high_task_wakeup == pdTRUE;
+}
+
+static bool hbprobe_psram_dma2d_on_picked(uint32_t channel_num,
+                                          const dma2d_trans_channel_info_t *dma2d_chans,
+                                          void *user_config)
+{
+    if (channel_num != 2U || !dma2d_chans || !user_config) {
+        return false;
+    }
+    hbprobe_psram_dma2d_transaction_t *transaction =
+        (hbprobe_psram_dma2d_transaction_t *)user_config;
+    dma2d_channel_handle_t tx_chan = NULL;
+    dma2d_channel_handle_t rx_chan = NULL;
+    for (uint32_t i = 0; i < channel_num; i++) {
+        if (dma2d_chans[i].dir == DMA2D_CHANNEL_DIRECTION_TX) {
+            tx_chan = dma2d_chans[i].chan;
+        } else {
+            rx_chan = dma2d_chans[i].chan;
+        }
+    }
+    if (!tx_chan || !rx_chan) {
+        return false;
+    }
+
+    dma2d_trigger_t trigger = {
+        .periph = DMA2D_TRIG_PERIPH_M2M,
+        .periph_sel_id = SOC_DMA2D_TRIG_PERIPH_M2M_TX,
+    };
+    dma2d_connect(tx_chan, &trigger);
+    trigger.periph_sel_id = SOC_DMA2D_TRIG_PERIPH_M2M_RX;
+    dma2d_connect(rx_chan, &trigger);
+
+    dma2d_set_transfer_ability(tx_chan, &transaction->config.ability);
+    dma2d_set_transfer_ability(rx_chan, &transaction->config.ability);
+
+    dma2d_rx_event_callbacks_t rx_callbacks = {
+        .on_recv_eof = hbprobe_psram_dma2d_done_cb,
+    };
+    dma2d_register_rx_event_callbacks(rx_chan, &rx_callbacks, transaction);
+    dma2d_set_desc_addr(tx_chan, transaction->config.tx_desc_base_addr);
+    dma2d_set_desc_addr(rx_chan, transaction->config.rx_desc_base_addr);
+    dma2d_start(tx_chan);
+    dma2d_start(rx_chan);
+    return false;
+}
+
+static dma2d_descriptor_t *hbprobe_psram_dma2d_desc_at(uint8_t *base, uint32_t index)
+{
+    return (dma2d_descriptor_t *)(base + (index * CACHE_SYNC_LINE_SIZE));
+}
+
+static void hbprobe_psram_dma2d_init_desc(dma2d_descriptor_t *desc,
+                                          dma2d_descriptor_t *next,
+                                          void *buffer,
+                                          uint32_t length,
+                                          bool tx_eof)
+{
+    memset(desc, 0, sizeof(*desc));
+    desc->vb_size = length & 0x3FFFU;
+    desc->hb_length = length & 0x3FFFU;
+    desc->va_size = (length >> 14) & 0x3FFFU;
+    desc->ha_length = (length >> 14) & 0x3FFFU;
+    desc->owner = DMA2D_DESCRIPTOR_BUFFER_OWNER_DMA;
+    desc->suc_eof = tx_eof ? 1U : 0U;
+    desc->dma2d_en = 0U;
+    desc->mode = DMA2D_DESCRIPTOR_BLOCK_RW_MODE_SINGLE;
+    desc->buffer = buffer;
+    desc->next = next;
+}
+
+static uint32_t hbprobe_psram_dma2d_node_count(uint32_t total_bytes, uint32_t logical_chunk)
+{
+    if (logical_chunk == 0U || logical_chunk > total_bytes) {
+        logical_chunk = total_bytes;
+    }
+    return (total_bytes + logical_chunk - 1U) / logical_chunk;
+}
+
+static void hbprobe_psram_dma2d_mount(uint8_t *desc_base,
+                                      uint8_t *linear_buffer,
+                                      uint8_t *repeat_buffer,
+                                      uint32_t total_bytes,
+                                      uint32_t logical_chunk,
+                                      bool tx_desc,
+                                      uint32_t node_count)
+{
+    if (logical_chunk == 0U || logical_chunk > total_bytes) {
+        logical_chunk = total_bytes;
+    }
+    for (uint32_t i = 0, off = 0; i < node_count; i++, off += logical_chunk) {
+        uint32_t len = total_bytes - off;
+        if (len > logical_chunk) {
+            len = logical_chunk;
+        }
+        uint8_t *buffer = linear_buffer ? linear_buffer + off : repeat_buffer;
+        dma2d_descriptor_t *desc = hbprobe_psram_dma2d_desc_at(desc_base, i);
+        dma2d_descriptor_t *next = (i + 1U) < node_count ?
+            hbprobe_psram_dma2d_desc_at(desc_base, i + 1U) : NULL;
+        hbprobe_psram_dma2d_init_desc(desc, next, buffer, len,
+                                      tx_desc && ((i + 1U) == node_count));
+    }
+}
+
+static void hbprobe_psram_dma2d_bench(uint32_t buffer_bytes, uint32_t iterations, bool verify,
+                                      hbprobe_psram_dma_ring_bench_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic = HBPROBE_PSRAM_DMA2D_BENCH_MAGIC;
+    out->version = 1;
+    out->direction = (uint16_t)hbprobe_psram_dma_ring_normalize_direction(s_psram_dma_ring_direction);
+    out->buffer_bytes = hbprobe_psram_bench_limit_buffer_bytes(buffer_bytes);
+    out->iterations = iterations ? iterations : 1U;
+    if (out->iterations > 1U) {
+        out->iterations = 1U;
+    }
+    out->data_burst_bytes = hbprobe_psram_bench_normalize_dma_burst(s_psram_dma_ring_data_burst_bytes);
+    out->descriptor_burst_enabled = 1U;
+    out->link_items_in_psram = 0U;
+    out->priority = 0U;
+    out->weight = 0U;
+    out->psram_free_before = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->psram_largest_before =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->internal_free_before =
+        (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    out->internal_largest_before =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+    const uint32_t psram_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    const uint32_t internal_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+    uint8_t *psram_a = NULL;
+    uint8_t *psram_b = NULL;
+    uint8_t *internal = NULL;
+    uint8_t *tx_desc_base = NULL;
+    uint8_t *rx_desc_base = NULL;
+    dma2d_pool_handle_t pool = NULL;
+    hbprobe_psram_dma2d_transaction_t *transaction = NULL;
+    hbprobe_psram_dma2d_ctx_t ctx = {0};
+
+    int64_t setup_start = esp_timer_get_time();
+
+    psram_a = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, out->buffer_bytes, psram_caps);
+    if (!psram_a) {
+        out->alloc_error = 1U;
+        goto done;
+    }
+    if (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM ||
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM) {
+        psram_b = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, out->buffer_bytes, psram_caps);
+        if (!psram_b) {
+            out->alloc_error = 2U;
+            goto done;
+        }
+    }
+
+    uint32_t internal_chunk = HBPROBE_PSRAM_DMA_RING_MAX_INTERNAL_CHUNK_BYTES;
+    if (internal_chunk > out->internal_largest_before) {
+        internal_chunk = out->internal_largest_before & ~(CACHE_SYNC_LINE_SIZE - 1U);
+    }
+    while (internal_chunk >= HBPROBE_PSRAM_DMA_RING_MIN_INTERNAL_CHUNK_BYTES) {
+        internal = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, internal_chunk, internal_caps);
+        if (internal) {
+            break;
+        }
+        internal_chunk >>= 1;
+        internal_chunk &= ~(CACHE_SYNC_LINE_SIZE - 1U);
+    }
+    if (!internal) {
+        out->alloc_error |= 4U;
+        goto done;
+    }
+    out->internal_chunk_bytes = internal_chunk;
+
+    const bool tx_repeated_internal =
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM;
+    const bool rx_repeated_internal =
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL;
+    const uint32_t tx_logical_chunk = tx_repeated_internal ? internal_chunk : out->buffer_bytes;
+    const uint32_t rx_logical_chunk = rx_repeated_internal ? internal_chunk : out->buffer_bytes;
+    out->descriptor_payload_bytes = tx_logical_chunk;
+    out->tx_node_count = hbprobe_psram_dma2d_node_count(out->buffer_bytes, tx_logical_chunk);
+    out->rx_node_count = hbprobe_psram_dma2d_node_count(out->buffer_bytes, rx_logical_chunk);
+
+    tx_desc_base = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE,
+                                           out->tx_node_count * CACHE_SYNC_LINE_SIZE,
+                                           internal_caps);
+    rx_desc_base = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE,
+                                           out->rx_node_count * CACHE_SYNC_LINE_SIZE,
+                                           internal_caps);
+    if (!tx_desc_base || !rx_desc_base) {
+        out->alloc_error |= 8U;
+        goto done;
+    }
+
+    out->src_addr_low = (uint32_t)(uintptr_t)psram_a;
+    out->dst_addr_low = (uint32_t)(uintptr_t)(psram_b ? psram_b : internal);
+    for (uint32_t i = 0; i < internal_chunk; i++) {
+        internal[i] = (uint8_t)(0x5aU ^ i);
+    }
+    for (uint32_t i = 0; i < out->buffer_bytes; i++) {
+        psram_a[i] = (uint8_t)(0xa5U ^ i);
+    }
+    if (psram_b) {
+        memset(psram_b, 0, out->buffer_bytes);
+    }
+
+    uint8_t *tx_linear = tx_repeated_internal ? NULL : psram_a;
+    uint8_t *tx_repeat = tx_repeated_internal ? internal : NULL;
+    uint8_t *rx_linear = NULL;
+    uint8_t *rx_repeat = NULL;
+    if (rx_repeated_internal) {
+        rx_repeat = internal;
+    } else {
+        rx_linear = psram_b;
+    }
+    hbprobe_psram_dma2d_mount(tx_desc_base, tx_linear, tx_repeat, out->buffer_bytes,
+                              tx_logical_chunk, true, out->tx_node_count);
+    hbprobe_psram_dma2d_mount(rx_desc_base, rx_linear, rx_repeat, out->buffer_bytes,
+                              rx_logical_chunk, false, out->rx_node_count);
+
+    dma2d_pool_config_t pool_config = {
+        .pool_id = 0,
+        .intr_priority = 0,
+    };
+    esp_err_t ret = dma2d_acquire_pool(&pool_config, &pool);
+    if (ret != ESP_OK) {
+        out->setup_error = (uint32_t)ret;
+        goto done;
+    }
+    ctx.done_sem = xSemaphoreCreateBinary();
+    if (!ctx.done_sem) {
+        out->setup_error = ESP_ERR_NO_MEM;
+        goto done;
+    }
+    transaction = heap_caps_calloc(1, sizeof(*transaction) + SIZEOF_DMA2D_TRANS_T, internal_caps);
+    if (!transaction) {
+        out->setup_error = ESP_ERR_NO_MEM;
+        goto done;
+    }
+    transaction->config.tx_desc_base_addr = (intptr_t)tx_desc_base;
+    transaction->config.rx_desc_base_addr = (intptr_t)rx_desc_base;
+    transaction->config.ability = (dma2d_transfer_ability_t) {
+        .desc_burst_en = true,
+        .data_burst_length = out->data_burst_bytes,
+        .access_ext_mem = true,
+        .mb_size = DMA2D_MACRO_BLOCK_SIZE_NONE,
+    };
+    transaction->config.ctx = &ctx;
+    transaction->transaction = (dma2d_trans_config_t) {
+        .tx_channel_num = 1,
+        .rx_channel_num = 1,
+        .channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
+        .on_job_picked = hbprobe_psram_dma2d_on_picked,
+        .user_config = transaction,
+    };
+
+    int64_t setup_done = esp_timer_get_time();
+    out->setup_us = hbprobe_elapsed_us(setup_start, setup_done);
+
+    int64_t sync0 = esp_timer_get_time();
+    if (tx_repeated_internal) {
+        esp_cache_msync(internal, internal_chunk, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    } else {
+        esp_cache_msync(psram_a, out->buffer_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    }
+    if (!rx_repeated_internal && psram_b) {
+        esp_cache_msync(psram_b, out->buffer_bytes,
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    } else if (rx_repeated_internal) {
+        esp_cache_msync(internal, internal_chunk,
+                        ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    }
+    esp_cache_msync(tx_desc_base, out->tx_node_count * CACHE_SYNC_LINE_SIZE,
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    esp_cache_msync(rx_desc_base, out->rx_node_count * CACHE_SYNC_LINE_SIZE,
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    int64_t sync1 = esp_timer_get_time();
+    out->pre_sync_us = hbprobe_elapsed_us(sync0, sync1);
+
+    int64_t active0 = esp_timer_get_time();
+    ret = dma2d_enqueue(pool, &transaction->transaction,
+                        (dma2d_trans_t *)&transaction->transaction_placeholder);
+    if (ret != ESP_OK) {
+        out->dma_error = (uint32_t)ret;
+        goto done;
+    }
+    if (xSemaphoreTake(ctx.done_sem, pdMS_TO_TICKS(HBPROBE_PSRAM_DMA_RING_TIMEOUT_MS)) != pdTRUE) {
+        out->timeout = 1U;
+        out->dma_error = ESP_ERR_TIMEOUT;
+    }
+    int64_t active1 = esp_timer_get_time();
+    out->active_us = hbprobe_elapsed_us(active0, active1);
+    out->completed = ctx.completed;
+
+    int64_t post0 = esp_timer_get_time();
+    if (rx_repeated_internal) {
+        esp_cache_msync(internal, internal_chunk, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    } else if (psram_b) {
+        esp_cache_msync(psram_b, out->buffer_bytes, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    }
+    int64_t post1 = esp_timer_get_time();
+    out->post_sync_us = hbprobe_elapsed_us(post0, post1);
+    out->bytes = out->buffer_bytes;
+    out->external_payload_bytes =
+        out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM ?
+        (uint64_t)out->buffer_bytes * 2ULL : out->buffer_bytes;
+
+    if (verify && out->dma_error == 0U) {
+        int64_t verify0 = esp_timer_get_time();
+        out->verify_checks = 1U;
+        if (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM) {
+            if (memcmp(psram_b, psram_a, out->buffer_bytes) != 0) {
+                out->verify_error = 1U;
+            }
+        } else if (out->direction == HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM) {
+            for (uint32_t off = 0; off < out->buffer_bytes; off += internal_chunk) {
+                uint32_t len = out->buffer_bytes - off;
+                if (len > internal_chunk) {
+                    len = internal_chunk;
+                }
+                if (memcmp(psram_b + off, internal, len) != 0) {
+                    out->verify_error = 2U;
+                    break;
+                }
+            }
+        } else {
+            uint32_t last_off = out->buffer_bytes > internal_chunk ?
+                out->buffer_bytes - internal_chunk : 0U;
+            uint32_t len = out->buffer_bytes - last_off;
+            if (memcmp(internal, psram_a + last_off, len) != 0) {
+                out->verify_error = 3U;
+            }
+        }
+        int64_t verify1 = esp_timer_get_time();
+        out->verify_us = hbprobe_elapsed_us(verify0, verify1);
+    }
+
+done:
+    if (pool) {
+        dma2d_release_pool(pool);
+    }
+    heap_caps_free(transaction);
+    if (ctx.done_sem) {
+        vSemaphoreDelete(ctx.done_sem);
+    }
+    heap_caps_free(rx_desc_base);
+    heap_caps_free(tx_desc_base);
+    heap_caps_free(internal);
+    heap_caps_free(psram_b);
+    heap_caps_free(psram_a);
+    out->psram_free_after = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->psram_largest_after =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
 static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
 {
     if (loops == 0U) {
@@ -1379,10 +2279,55 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         case 6:
             s_psram_bench_dma_burst_size = request->wIndex;
             break;
+        case 7:
+            s_psram_dma_ring_direction = request->wIndex;
+            break;
+        case 8:
+            s_psram_dma_ring_descriptor_bytes = request->wIndex;
+            break;
+        case 9:
+            s_psram_dma_ring_data_burst_bytes = request->wIndex;
+            break;
+        case 10:
+            /* GDMA config_transfer() enables descriptor burst unconditionally. */
+            break;
+        case 11:
+            s_psram_dma_ring_link_in_psram = request->wIndex != 0U;
+            break;
+        case 12:
+            s_psram_dma_ring_priority = request->wIndex;
+            break;
+        case 13:
+            s_psram_dma_ring_weight = request->wIndex;
+            break;
         default:
             return false;
         }
         return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_PSRAM_DMA_RING_BENCH: {
+        static hbprobe_psram_dma_ring_bench_result_t result;
+        uint32_t buffer_bytes = (uint32_t)request->wValue * 1024U;
+        if (buffer_bytes == 0U) {
+            buffer_bytes = 8U * 1024U * 1024U;
+        }
+        const uint32_t iterations = request->wIndex & 0x00FFU;
+        const bool verify = (request->wIndex & 0x8000U) != 0U;
+        hbprobe_psram_dma_ring_bench(buffer_bytes, iterations, verify, &result);
+        return tud_control_xfer(rhport, request, &result, sizeof(result));
+    }
+
+    case HBPROBE_REQ_PSRAM_DMA2D_BENCH: {
+        static hbprobe_psram_dma_ring_bench_result_t result;
+        uint32_t buffer_bytes = (uint32_t)request->wValue * 1024U;
+        if (buffer_bytes == 0U) {
+            buffer_bytes = 8U * 1024U * 1024U;
+        }
+        const uint32_t iterations = request->wIndex & 0x00FFU;
+        const bool verify = (request->wIndex & 0x8000U) != 0U;
+        hbprobe_psram_dma2d_bench(buffer_bytes, iterations, verify, &result);
+        return tud_control_xfer(rhport, request, &result, sizeof(result));
+    }
 
     case HBPROBE_REQ_PSRAM_REG_DUMP: {
         static hbprobe_psram_reg_dump_t dump;
