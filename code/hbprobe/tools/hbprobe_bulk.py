@@ -993,6 +993,17 @@ def la_bench_rx(args):
     )
 
 
+def la_rx_start(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_bench_rx_start(dev, "count", args.sample_rate_hz)
+    status = ctrl_la_status(dev)
+    print("la-rx-start:", status)
+    print(
+        f"PARLIO RX count-only started: sample_rate={args.sample_rate_hz} "
+        f"rx_clk_gpio=26 stop_with='la-stop' or 'la-bench-rx --mode count --seconds 0'"
+    )
+
+
 def la_bench_raw_mem(args):
     if args.mode not in ("count", "copy-psram", "direct-internal-dma", "direct-psram-dma"):
         raise SystemExit(
@@ -1603,7 +1614,8 @@ def main():
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
-        "la-start", "la-stop", "la-status", "la-reset", "la-capture", "la-capture-pattern", "la-pack-bench",
+        "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
+        "la-capture", "la-capture-pattern", "la-pack-bench",
         "la-bench-rx", "la-bench-raw-mem",
         "la-debug-reorder",
         "la-debug-pattern",
@@ -1721,6 +1733,9 @@ def main():
         return
     if args.direction == "la-bench-rx":
         la_bench_rx(args)
+        return
+    if args.direction == "la-rx-start":
+        la_rx_start(args)
         return
     if args.direction == "la-bench-raw-mem":
         la_bench_raw_mem(args)

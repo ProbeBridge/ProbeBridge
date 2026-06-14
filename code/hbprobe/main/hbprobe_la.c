@@ -17,6 +17,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_private/esp_clk.h"
+#include "esp_rom_gpio.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
 #include "esp_rom_sys.h"
@@ -28,6 +29,7 @@
 #include "hal/bitscrambler_peri_select.h"
 #include "hal/dedic_gpio_cpu_ll.h"
 #include "soc/gpio_struct.h"
+#include "soc/gpio_sig_map.h"
 #include "soc/soc_caps.h"
 #include "tusb.h"
 #include "device/usbd_pvt.h"
@@ -49,6 +51,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_USB_AGGREGATE_MAX_FRAMES 8U
 #define HBPROBE_LA_USB_AGGREGATE_WAIT_TICKS pdMS_TO_TICKS(2)
 #define HBPROBE_LA_USB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
+#define HBPROBE_LA_RX_CLK_OUT_GPIO GPIO_NUM_26
 #define HBPROBE_LA_AUTO_RAW_SAFE_BYTES_PER_SEC (20U * 1024U * 1024U)
 #define HBPROBE_LA_COMP_RLE_QUEUE_ATTEMPT_THRESHOLD_PCT 50U
 #define HBPROBE_LA_COMP_QUEUE_FORCE_THRESHOLD_PCT 75U
@@ -656,6 +659,23 @@ static hbprobe_la_comp_policy_t hbprobe_la_select_comp_policy(void)
 }
 
 static void hbprobe_la_stop_bitscrambler(void);
+
+static void hbprobe_la_force_rx_clk_output(void)
+{
+    const gpio_num_t clk_gpio = HBPROBE_LA_RX_CLK_OUT_GPIO;
+    if (clk_gpio < 0) {
+        return;
+    }
+
+    gpio_reset_pin(clk_gpio);
+    gpio_set_pull_mode(clk_gpio, GPIO_FLOATING);
+    gpio_set_drive_capability(clk_gpio, GPIO_DRIVE_CAP_3);
+    esp_rom_gpio_connect_out_signal(clk_gpio,
+                                    PARLIO_RX_CLK_PAD_OUT_IDX,
+                                    false, false);
+    GPIO.func_out_sel_cfg[clk_gpio].oen_sel = 1;
+    GPIO.enable_w1ts.val = BIT(clk_gpio);
+}
 static esp_err_t hbprobe_la_alloc_debug_buffers(size_t payload_bytes);
 
 static void hbprobe_la_put_u16(uint8_t *dst, uint16_t value)
@@ -2275,7 +2295,7 @@ static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz,
         .ext_clk_freq_hz = 0,
         .exp_clk_freq_hz = sample_rate_hz,
         .clk_in_gpio_num = GPIO_NUM_NC,
-        .clk_out_gpio_num = GPIO_NUM_NC,
+        .clk_out_gpio_num = HBPROBE_LA_RX_CLK_OUT_GPIO,
         .valid_gpio_num = GPIO_NUM_NC,
         .flags = {
             .free_clk = 1,
@@ -2290,6 +2310,8 @@ static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz,
     }
 
     ESP_GOTO_ON_ERROR(parlio_new_rx_unit(&rx_cfg, &s_rx_unit), err, TAG, "new PARLIO RX unit failed");
+    ESP_GOTO_ON_ERROR(gpio_output_enable(HBPROBE_LA_RX_CLK_OUT_GPIO), err,
+                      TAG, "enable PARLIO RX clock GPIO failed");
 
     parlio_rx_soft_delimiter_config_t delimiter_cfg = {
         .sample_edge = PARLIO_SAMPLE_EDGE_POS,
@@ -2440,6 +2462,7 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         hbprobe_la_destroy_parlio();
         return ret;
     }
+    hbprobe_la_force_rx_clk_output();
 
     ESP_LOGI(TAG, "LA stream started: %" PRIu32 " Hz, mask=0x%08" PRIx32,
              s_sample_rate_hz, s_channel_mask);
@@ -2665,6 +2688,7 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         }
         s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_STARTED;
     }
+    hbprobe_la_force_rx_clk_output();
 
     ESP_LOGI(TAG, "LA RX benchmark started: mode=%" PRIu32 ", %" PRIu32
              " Hz, rx_bytes=%" PRIu32,
