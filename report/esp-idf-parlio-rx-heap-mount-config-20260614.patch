@@ -1,0 +1,27 @@
+diff --git a/components/esp_driver_parlio/src/parlio_rx.c b/components/esp_driver_parlio/src/parlio_rx.c
+index 4bc92783a3..d89124caf3 100644
+--- a/components/esp_driver_parlio/src/parlio_rx.c
++++ b/components/esp_driver_parlio/src/parlio_rx.c
+@@ -146,7 +146,13 @@ size_t parlio_rx_mount_transaction_buffer(parlio_rx_unit_handle_t rx_unit, parli
+     }
+     rx_unit->node_num = required_node_num;
+ 
+-    gdma_buffer_mount_config_t mount_config[required_node_num] = {};
++    gdma_buffer_mount_config_t *mount_config = heap_caps_calloc(required_node_num,
++                                                                sizeof(gdma_buffer_mount_config_t),
++                                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
++    if (mount_config == NULL) {
++        ESP_LOGE(TAG, "no memory for RX DMA mount config");
++        return 0;
++    }
+     /* Mount head buffer */
+     if (head_node_num) {
+         mount_config[0].buffer = trans->aligned_payload.buf.head.aligned_buffer;
+@@ -190,6 +196,7 @@ size_t parlio_rx_mount_transaction_buffer(parlio_rx_unit_handle_t rx_unit, parli
+     gdma_link_mount_buffers(rx_unit->dma_link, 0, mount_config, required_node_num, NULL);
+     /* Reset the current DMA node */
+     rx_unit->curr_node_id = 0;
++    free(mount_config);
+ 
+     return offset;
+ }
