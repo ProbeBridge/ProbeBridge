@@ -79,6 +79,8 @@
 #define HBPROBE_REQ_LA_GPIO_TRIGGER_STOP             0x4F
 #define HBPROBE_REQ_LA_GPIO_TRIGGER_SET_POST_BYTES   0x50
 #define HBPROBE_REQ_LA_RAW_MEM_RELEASE               0x51
+#define HBPROBE_REQ_LA_RLE_BENCH_CONFIG              0x52
+#define HBPROBE_REQ_LA_RLE_BENCH                     0x53
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -592,6 +594,64 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_pack_bench_info_t;
 
 #define HBPROBE_LA_PACK_BENCH_MAGIC 0x4C41504Bu
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t layout;
+    uint32_t scenario;
+    uint32_t iterations;
+    uint32_t sample_rate_hz;
+    uint32_t spi_clock_hz;
+    uint32_t active_channels;
+    uint32_t spi_lane_count;
+    uint32_t spi_burst_bytes;
+    uint32_t spi_gap_bits;
+    uint32_t raw_len;
+    uint32_t group_bytes;
+    uint32_t samples_per_group;
+    uint32_t sample_count;
+    uint32_t bit_scrambler_input_bytes_per_sec;
+    uint32_t active_raw_payload_bytes_per_sec;
+    uint32_t block_interval_us;
+    uint32_t block_rate_x1000;
+    uint32_t raw_frame_len;
+    uint32_t rle_frame_len;
+    uint32_t rle_payload_len;
+    uint32_t raw_payload_len;
+    uint32_t compression_ratio_x1000;
+    uint32_t encoded_bytes_per_sec;
+    uint32_t rle_avg_us;
+    uint32_t rle_max_us;
+    uint32_t psram_write_avg_us;
+    uint32_t psram_write_max_us;
+    uint32_t total_avg_us;
+    uint32_t total_max_us;
+    uint32_t realtime_margin_x1000;
+    uint32_t realtime_pass;
+    uint32_t psram_buffer_bytes;
+    uint32_t psram_bytes_written;
+    uint32_t psram_write_wraps;
+    uint32_t psram_checksum;
+    uint32_t internal_alloc_bytes;
+    uint32_t psram_alloc_ok;
+    uint32_t useful_channel_count;
+    uint32_t raw_fallback_channel_count;
+    uint32_t useful_channel_mask;
+    uint32_t raw_fallback_channel_mask;
+    uint32_t total_run_count;
+    uint32_t min_channel_runs;
+    uint32_t max_channel_runs;
+    uint32_t ch0_cs_runs;
+    uint32_t ch1_sck_runs;
+    uint32_t ch2_mosi_runs;
+    uint32_t ch3_miso_runs;
+    uint32_t channel_raw_len;
+    uint32_t generation_us;
+    uint32_t last_error;
+} hbprobe_la_rle_bench_info_t;
+
+#define HBPROBE_LA_RLE_BENCH_MAGIC 0x4C415242u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

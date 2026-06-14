@@ -85,6 +85,8 @@ REQ_LA_GPIO_TRIGGER_START = 0x4E
 REQ_LA_GPIO_TRIGGER_STOP = 0x4F
 REQ_LA_GPIO_TRIGGER_SET_POST_BYTES = 0x50
 REQ_LA_RAW_MEM_RELEASE = 0x51
+REQ_LA_RLE_BENCH_CONFIG = 0x52
+REQ_LA_RLE_BENCH = 0x53
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -127,6 +129,15 @@ LA_PACK_PATTERNS = {
     "walking": 4,
 }
 
+LA_RLE_LAYOUTS = {
+    "16x4": 1,
+    "8x8": 2,
+}
+
+LA_RLE_SCENARIOS = {
+    "spi-dense": 1,
+}
+
 CTRL_OUT = 0x40
 CTRL_IN = 0xC0
 
@@ -148,6 +159,8 @@ LA_STATUS_FMT = (
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
+LA_RLE_BENCH_FMT = "<" + ("I" * 53)
+LA_RLE_BENCH_MAGIC = 0x4C415242
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
 PSRAM_DMA_RING_BENCH_FMT = "<IHH" + ("I" * 38) + ("Q" * 7)
@@ -689,6 +702,43 @@ def ctrl_la_pack_bench(dev, pattern, iterations):
         "direct_avg_us", "direct_max_us",
         "lut_avg_us", "lut_max_us",
         "direct_speedup_x1000", "lut_speedup_x1000", "last_error",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_la_rle_bench_config(dev, selector, value):
+    if value < 0 or value > 0x0FFFFFFF:
+        raise ValueError("RLE bench config value out of range")
+    w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
+    w_index = int(value) & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RLE_BENCH_CONFIG, w_value, w_index, None)
+
+
+def ctrl_la_rle_bench(dev, layout, scenario, timeout_ms=None):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_RLE_BENCH,
+                                  layout & 0xFFFF, scenario & 0xFFFF,
+                                  struct.calcsize(LA_RLE_BENCH_FMT),
+                                  timeout_ms))
+    values = struct.unpack(LA_RLE_BENCH_FMT, raw)
+    if values[0] != LA_RLE_BENCH_MAGIC:
+        raise RuntimeError("bad LA RLE benchmark magic")
+    keys = (
+        "magic", "version", "layout", "scenario", "iterations",
+        "sample_rate_hz", "spi_clock_hz", "active_channels", "spi_lane_count",
+        "spi_burst_bytes", "spi_gap_bits", "raw_len", "group_bytes",
+        "samples_per_group", "sample_count", "bit_scrambler_input_bytes_per_sec",
+        "active_raw_payload_bytes_per_sec", "block_interval_us", "block_rate_x1000",
+        "raw_frame_len", "rle_frame_len", "rle_payload_len", "raw_payload_len",
+        "compression_ratio_x1000", "encoded_bytes_per_sec", "rle_avg_us",
+        "rle_max_us", "psram_write_avg_us", "psram_write_max_us",
+        "total_avg_us", "total_max_us", "realtime_margin_x1000", "realtime_pass",
+        "psram_buffer_bytes", "psram_bytes_written", "psram_write_wraps",
+        "psram_checksum", "internal_alloc_bytes", "psram_alloc_ok",
+        "useful_channel_count", "raw_fallback_channel_count",
+        "useful_channel_mask", "raw_fallback_channel_mask", "total_run_count",
+        "min_channel_runs", "max_channel_runs", "ch0_cs_runs", "ch1_sck_runs",
+        "ch2_mosi_runs", "ch3_miso_runs", "channel_raw_len",
+        "generation_us", "last_error",
     )
     return dict(zip(keys, values))
 
@@ -1307,6 +1357,65 @@ def la_pack_bench(args):
             f"lut={info['lut_avg_us']}/{info['lut_max_us']}us "
             f"speedup direct={info['direct_speedup_x1000'] / 1000:.2f}x "
             f"lut={info['lut_speedup_x1000'] / 1000:.2f}x"
+    )
+
+
+def la_rle_bench(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    layout = LA_RLE_LAYOUTS[args.rle_layout]
+    scenario = LA_RLE_SCENARIOS[args.rle_scenario]
+    ctrl_la_rle_bench_config(dev, 1, args.sample_rate_hz)
+    ctrl_la_rle_bench_config(dev, 2, args.spi_clock_hz)
+    ctrl_la_rle_bench_config(dev, 3, args.active_channels)
+    ctrl_la_rle_bench_config(dev, 4, args.iterations)
+    ctrl_la_rle_bench_config(dev, 5, args.spi_burst_bytes)
+    ctrl_la_rle_bench_config(dev, 6, args.spi_gap_bits)
+    ctrl_la_rle_bench_config(dev, 7, args.psram_buffer_bytes)
+    info = ctrl_la_rle_bench(dev, layout, scenario, max(args.timeout_ms, 10000))
+    print("la-rle-bench:", info)
+    if info["last_error"] != 0:
+        return
+
+    print(
+        f"layout={args.rle_layout} scenario={args.rle_scenario} "
+        f"sample_rate={hz3(info['sample_rate_hz'])} spi_clock={hz3(info['spi_clock_hz'])} "
+        f"active_channels={info['active_channels']} lanes={info['spi_lane_count']} "
+        f"burst={info['spi_burst_bytes']}B gap={info['spi_gap_bits']}bits"
+    )
+    print(
+        f"block raw_len={info['raw_len']} sample_count={info['sample_count']} "
+        f"interval={info['block_interval_us']}us block_rate={info['block_rate_x1000'] / 1000:.3f}/s "
+        f"channel_raw_len={info['channel_raw_len']}"
+    )
+    print(
+        f"input={rate3(info['bit_scrambler_input_bytes_per_sec'])} "
+        f"active_raw_payload={rate3(info['active_raw_payload_bytes_per_sec'])} "
+        f"encoded={rate3(info['encoded_bytes_per_sec'])}"
+    )
+    print(
+        f"frame raw={info['raw_frame_len']}B rle={info['rle_frame_len']}B "
+        f"payload raw={info['raw_payload_len']}B rle={info['rle_payload_len']}B "
+        f"ratio={info['compression_ratio_x1000'] / 1000:.3f}x"
+    )
+    print(
+        f"time rle={info['rle_avg_us']}/{info['rle_max_us']}us "
+        f"psram_write={info['psram_write_avg_us']}/{info['psram_write_max_us']}us "
+        f"total={info['total_avg_us']}/{info['total_max_us']}us "
+        f"margin={info['realtime_margin_x1000'] / 1000:.3f}x pass={info['realtime_pass']}"
+    )
+    print(
+        f"channels rle={info['useful_channel_count']} mask=0x{info['useful_channel_mask']:04x} "
+        f"raw_fallback={info['raw_fallback_channel_count']} mask=0x{info['raw_fallback_channel_mask']:04x} "
+        f"runs min/avg/max={info['min_channel_runs']}/"
+        f"{(info['total_run_count'] / max(1, info['active_channels'])):.1f}/"
+        f"{info['max_channel_runs']} "
+        f"ch0(cs)={info['ch0_cs_runs']} ch1(sck)={info['ch1_sck_runs']} "
+        f"ch2(mosi)={info['ch2_mosi_runs']} ch3(miso)={info['ch3_miso_runs']}"
+    )
+    print(
+        f"psram buffer={info['psram_buffer_bytes']}B written={info['psram_bytes_written']}B "
+        f"wraps={info['psram_write_wraps']} checksum=0x{info['psram_checksum']:08x} "
+        f"internal_alloc={info['internal_alloc_bytes']}B generation={info['generation_us']}us"
     )
 
 
@@ -2684,7 +2793,7 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
-        "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench",
+        "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench", "la-rle-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
         "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
         "la-debug-reorder",
@@ -2806,6 +2915,20 @@ def main():
                         help="GPIO26..29 pattern update frequency for la-pattern-start/la-debug-pattern")
     parser.add_argument("--pack-pattern", choices=sorted(LA_PACK_PATTERNS), default="random",
                         help="synthetic raw block pattern for la-pack-bench")
+    parser.add_argument("--rle-layout", choices=sorted(LA_RLE_LAYOUTS), default="16x4",
+                        help="synthetic BitScrambler layout model for la-rle-bench")
+    parser.add_argument("--rle-scenario", choices=sorted(LA_RLE_SCENARIOS), default="spi-dense",
+                        help="synthetic protocol waveform for la-rle-bench")
+    parser.add_argument("--active-channels", type=int, default=16,
+                        help="active channel count for la-rle-bench")
+    parser.add_argument("--spi-clock-hz", type=int, default=10_000_000,
+                        help="synthetic SPI clock for la-rle-bench")
+    parser.add_argument("--spi-burst-bytes", type=int, default=64,
+                        help="SPI bytes per CS-low burst for la-rle-bench")
+    parser.add_argument("--spi-gap-bits", type=int, default=8,
+                        help="CS-high gap in SPI bit times for la-rle-bench")
+    parser.add_argument("--psram-buffer-bytes", type=int, default=1024 * 1024,
+                        help="PSRAM ring size for la-rle-bench encoded output")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
                         help="delay after starting pattern before LA debug capture")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
@@ -2861,6 +2984,9 @@ def main():
         return
     if args.direction == "la-pack-bench":
         la_pack_bench(args)
+        return
+    if args.direction == "la-rle-bench":
+        la_rle_bench(args)
         return
     if args.direction == "psram-bench":
         psram_bench(args)
