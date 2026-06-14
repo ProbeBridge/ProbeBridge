@@ -147,6 +147,9 @@ typedef struct __attribute__((packed)) {
     uint32_t internal_chunk_bytes;
     uint32_t alloc_error;
     uint32_t checksum;
+    uint32_t dma_error;
+    uint32_t dma_chunk_bytes;
+    uint32_t dma_psram_chunk_bytes;
     uint64_t write32_us;
     uint64_t write32_bytes;
     uint64_t read32_us;
@@ -159,6 +162,16 @@ typedef struct __attribute__((packed)) {
     uint64_t memcpy_internal_to_psram_bytes;
     uint64_t memcpy_psram_to_psram_us;
     uint64_t memcpy_psram_to_psram_bytes;
+    uint64_t dma_psram_to_internal_us;
+    uint64_t dma_psram_to_internal_bytes;
+    uint64_t dma_internal_to_psram_us;
+    uint64_t dma_internal_to_psram_bytes;
+    uint64_t dma_psram_to_psram_us;
+    uint64_t dma_psram_to_psram_bytes;
+    uint64_t memcpy_internal_to_internal_us;
+    uint64_t memcpy_internal_to_internal_bytes;
+    uint64_t dma_internal_to_internal_us;
+    uint64_t dma_internal_to_internal_bytes;
 } hbprobe_psram_bench_result_t;
 
 #define HBPROBE_PSRAM_BENCH_MAGIC 0x48504250u

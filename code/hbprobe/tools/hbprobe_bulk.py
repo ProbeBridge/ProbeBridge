@@ -144,7 +144,7 @@ LA_STATUS_FMT = (
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
-PSRAM_BENCH_FMT = "<IHH" + ("I" * 11) + ("Q" * 12)
+PSRAM_BENCH_FMT = "<IHH" + ("I" * 14) + ("Q" * 22)
 PSRAM_BENCH_MAGIC = 0x48504250
 LA_STREAM_SAFE_BYTES_PER_SEC = 20 * 1024 * 1024
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
@@ -262,12 +262,18 @@ def ctrl_psram_bench(dev, buffer_bytes, iterations):
         "psram_free_after", "psram_largest_after",
         "internal_free_before", "internal_largest_before",
         "internal_chunk_bytes", "alloc_error", "checksum",
+        "dma_error", "dma_chunk_bytes", "dma_psram_chunk_bytes",
         "write32_us", "write32_bytes",
         "read32_us", "read32_bytes",
         "memset_us", "memset_bytes",
         "memcpy_psram_to_internal_us", "memcpy_psram_to_internal_bytes",
         "memcpy_internal_to_psram_us", "memcpy_internal_to_psram_bytes",
         "memcpy_psram_to_psram_us", "memcpy_psram_to_psram_bytes",
+        "dma_psram_to_internal_us", "dma_psram_to_internal_bytes",
+        "dma_internal_to_psram_us", "dma_internal_to_psram_bytes",
+        "dma_psram_to_psram_us", "dma_psram_to_psram_bytes",
+        "memcpy_internal_to_internal_us", "memcpy_internal_to_internal_bytes",
+        "dma_internal_to_internal_us", "dma_internal_to_internal_bytes",
     )
     return dict(zip(keys, values))
 
@@ -1173,6 +1179,9 @@ def psram_bench(args):
         f"iterations={result.get('iterations')}",
         f"internal_chunk_bytes={result.get('internal_chunk_bytes')}",
         f"alloc_error=0x{result.get('alloc_error', 0):08x}",
+        f"dma_error=0x{result.get('dma_error', 0):08x}",
+        f"dma_chunk_bytes={result.get('dma_chunk_bytes')}",
+        f"dma_psram_chunk_bytes={result.get('dma_psram_chunk_bytes')}",
         f"checksum=0x{result.get('checksum', 0):08x}",
     )
     print(
@@ -1191,6 +1200,11 @@ def psram_bench(args):
         ("memcpy_psram_to_internal", "memcpy_psram_to_internal_bytes", "memcpy_psram_to_internal_us"),
         ("memcpy_internal_to_psram", "memcpy_internal_to_psram_bytes", "memcpy_internal_to_psram_us"),
         ("memcpy_psram_to_psram", "memcpy_psram_to_psram_bytes", "memcpy_psram_to_psram_us"),
+        ("memcpy_internal_to_internal", "memcpy_internal_to_internal_bytes", "memcpy_internal_to_internal_us"),
+        ("dma_psram_to_internal", "dma_psram_to_internal_bytes", "dma_psram_to_internal_us"),
+        ("dma_internal_to_psram", "dma_internal_to_psram_bytes", "dma_internal_to_psram_us"),
+        ("dma_psram_to_psram", "dma_psram_to_psram_bytes", "dma_psram_to_psram_us"),
+        ("dma_internal_to_internal", "dma_internal_to_internal_bytes", "dma_internal_to_internal_us"),
     )
     for name, bytes_key, us_key in tests:
         total = int(result.get(bytes_key) or 0)
