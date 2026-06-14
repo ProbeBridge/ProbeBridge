@@ -9,6 +9,7 @@
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_check.h"
+#include "esp_clk_tree.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ldo_regulator.h"
@@ -23,6 +24,11 @@
 #include "hbprobe_profile.h"
 #include "hbprobe_usb.h"
 #include "soc/gpio_struct.h"
+#include "soc/hp_sys_clkrst_reg.h"
+#include "soc/rtc.h"
+#include "soc/spi1_mem_s_reg.h"
+#include "soc/spi_mem_c_reg.h"
+#include "soc/spi_mem_s_reg.h"
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "tusb.h"
@@ -107,6 +113,190 @@ static esp_ldo_channel_handle_t s_ldo_vo4;
 static uint64_t hbprobe_elapsed_us(int64_t start_us, int64_t end_us)
 {
     return end_us > start_us ? (uint64_t)(end_us - start_us) : 1U;
+}
+
+static uint32_t hbprobe_clk_freq_hz(soc_module_clk_t clk_src)
+{
+    uint32_t freq_hz = 0;
+    if (esp_clk_tree_src_get_freq_hz(clk_src, ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
+                                     &freq_hz) != ESP_OK) {
+        return 0;
+    }
+    return freq_hz;
+}
+
+static uint32_t hbprobe_clk_source_hz(uint32_t src_sel)
+{
+    switch (src_sel & 0x3U) {
+    case 0:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_XTAL);
+    case 1:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_MPLL);
+    case 2:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_SPLL);
+    case 3:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_CPLL);
+    default:
+        return 0;
+    }
+}
+
+static uint32_t hbprobe_flash_clk_source_hz(uint32_t src_sel)
+{
+    switch (src_sel & 0x3U) {
+    case 0:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_XTAL);
+    case 1:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_SPLL);
+    case 2:
+        return hbprobe_clk_freq_hz(SOC_MOD_CLK_CPLL);
+    default:
+        return 0;
+    }
+}
+
+static uint32_t hbprobe_decode_mspi2_bus_div(uint32_t clock_reg)
+{
+    if (clock_reg & SPI_MEM_S_SCLK_EQU_SYSCLK) {
+        return 1;
+    }
+    return ((clock_reg >> SPI_MEM_S_SCLKCNT_N_S) & SPI_MEM_S_SCLKCNT_N_V) + 1U;
+}
+
+static uint32_t hbprobe_decode_mspi3_bus_div(uint32_t clock_reg)
+{
+    if (clock_reg & SPI1_MEM_S_CLK_EQU_SYSCLK) {
+        return 1;
+    }
+    return ((clock_reg >> SPI1_MEM_S_CLKCNT_N_S) & SPI1_MEM_S_CLKCNT_N_V) + 1U;
+}
+
+static uint32_t hbprobe_decode_flash_bus_div(uint32_t clock_reg)
+{
+    if (clock_reg & SPI_MEM_C_CLK_EQU_SYSCLK) {
+        return 1;
+    }
+    return ((clock_reg >> SPI_MEM_C_CLKCNT_N_S) & SPI_MEM_C_CLKCNT_N_V) + 1U;
+}
+
+static void hbprobe_psram_reg_dump(hbprobe_psram_reg_dump_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic = HBPROBE_PSRAM_REG_DUMP_MAGIC;
+    out->version = 1;
+
+    out->sdk_cpu_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
+#if CONFIG_SPIRAM
+    out->sdk_spiram_enabled = 1;
+#endif
+#if CONFIG_SPIRAM_MODE_HEX
+    out->sdk_spiram_mode_hex = 1;
+#endif
+#if CONFIG_SPIRAM_USE_8LINE_MODE
+    out->sdk_spiram_use_8line = 1;
+#endif
+    out->sdk_spiram_speed_mhz = CONFIG_SPIRAM_SPEED;
+    out->sdk_flash_freq_mhz = CONFIG_ESPTOOLPY_FLASHFREQ_VAL;
+#if CONFIG_FLASHMODE_DIO
+    out->sdk_flashmode_dio = 1;
+#endif
+#if CONFIG_FLASHMODE_QIO
+    out->sdk_flashmode_qio = 1;
+#endif
+    out->sdk_cache_l2_size = CONFIG_CACHE_L2_CACHE_SIZE;
+    out->sdk_cache_line_size = CONFIG_CACHE_L2_CACHE_LINE_SIZE;
+
+    rtc_cpu_freq_config_t cpu_cfg = {};
+    rtc_clk_cpu_freq_get_config(&cpu_cfg);
+    out->runtime_cpu_hz = cpu_cfg.freq_mhz * 1000000U;
+    out->runtime_xtal_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_XTAL);
+    out->runtime_apb_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_APB);
+    out->runtime_cpll_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_CPLL);
+    out->runtime_spll_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_SPLL);
+    out->runtime_mpll_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_MPLL);
+
+    out->hp_peri_clk_ctrl00 = REG_READ(HP_SYS_CLKRST_PERI_CLK_CTRL00_REG);
+    out->hp_soc_clk_ctrl0 = REG_READ(HP_SYS_CLKRST_SOC_CLK_CTRL0_REG);
+    out->hp_root_clk_ctrl0 = REG_READ(HP_SYS_CLKRST_ROOT_CLK_CTRL0_REG);
+    out->hp_root_clk_ctrl1 = REG_READ(HP_SYS_CLKRST_ROOT_CLK_CTRL1_REG);
+    out->hp_cpu_clk_status0 = REG_READ(HP_SYS_CLKRST_CPU_CLK_STATUS0_REG);
+
+    out->psram_clk_src_sel = (out->hp_peri_clk_ctrl00 >> HP_SYS_CLKRST_REG_PSRAM_CLK_SRC_SEL_S) &
+                             HP_SYS_CLKRST_REG_PSRAM_CLK_SRC_SEL_V;
+    out->psram_core_div_reg = (out->hp_peri_clk_ctrl00 >> HP_SYS_CLKRST_REG_PSRAM_CORE_CLK_DIV_NUM_S) &
+                              HP_SYS_CLKRST_REG_PSRAM_CORE_CLK_DIV_NUM_V;
+    out->psram_core_div = out->psram_core_div_reg + 1U;
+    out->psram_src_hz = hbprobe_clk_source_hz(out->psram_clk_src_sel);
+    out->psram_core_hz = out->psram_core_div ? out->psram_src_hz / out->psram_core_div : 0U;
+
+    out->mspi2_sram_clk_reg = REG_READ(SPI_MEM_S_SRAM_CLK_REG);
+    out->mspi2_bus_div = hbprobe_decode_mspi2_bus_div(out->mspi2_sram_clk_reg);
+    out->mspi2_bus_hz = out->mspi2_bus_div ? out->psram_core_hz / out->mspi2_bus_div : 0U;
+    out->mspi3_clock_reg = REG_READ(SPI1_MEM_S_CLOCK_REG);
+    out->mspi3_bus_div = hbprobe_decode_mspi3_bus_div(out->mspi3_clock_reg);
+    out->mspi3_bus_hz = out->mspi3_bus_div ? out->psram_core_hz / out->mspi3_bus_div : 0U;
+
+    out->mspi2_cache_sctrl = REG_READ(SPI_MEM_S_CACHE_SCTRL_REG);
+    out->mspi2_sram_cmd = REG_READ(SPI_MEM_S_SRAM_CMD_REG);
+    out->mspi2_sram_drd_cmd = REG_READ(SPI_MEM_S_SRAM_DRD_CMD_REG);
+    out->mspi2_sram_dwr_cmd = REG_READ(SPI_MEM_S_SRAM_DWR_CMD_REG);
+    out->mspi2_smem_ddr = REG_READ(SPI_MEM_S_SMEM_DDR_REG);
+    out->mspi2_ctrl1 = REG_READ(SPI_MEM_S_CTRL1_REG);
+    out->mspi2_cache_fctrl = REG_READ(SPI_MEM_S_CACHE_FCTRL_REG);
+    out->mspi2_smem_ac = REG_READ(SPI_MEM_S_SMEM_AC_REG);
+    out->mspi2_timing_cali = REG_READ(SPI_MEM_S_TIMING_CALI_REG);
+    out->mspi2_smem_timing_cali = REG_READ(SPI_MEM_S_SMEM_TIMING_CALI_REG);
+    out->mspi2_int_st = REG_READ(SPI_MEM_S_INT_ST_REG);
+
+    out->psram_axi_req_en = (out->mspi2_cache_fctrl & SPI_MEM_S_AXI_REQ_EN) ? 1U : 0U;
+    out->psram_ar_splice_en = (out->mspi2_ctrl1 & SPI_MEM_S_AR_SPLICE_EN) ? 1U : 0U;
+    out->psram_aw_splice_en = (out->mspi2_ctrl1 & SPI_MEM_S_AW_SPLICE_EN) ? 1U : 0U;
+    out->psram_ddr_en = (out->mspi2_smem_ddr & SPI_MEM_S_SMEM_DDR_EN) ? 1U : 0U;
+    out->psram_oct_cmd_addr_en = ((out->mspi2_sram_cmd & SPI_MEM_S_SCMD_OCT) != 0U) ? 1U : 0U;
+    out->psram_hex_data_en = ((out->mspi2_sram_cmd & SPI_MEM_S_SDIN_HEX) &&
+                              (out->mspi2_sram_cmd & SPI_MEM_S_SDOUT_HEX)) ? 1U : 0U;
+    out->psram_rd_dummy_cycles = ((out->mspi2_cache_sctrl >> SPI_MEM_S_SRAM_RDUMMY_CYCLELEN_S) &
+                                  SPI_MEM_S_SRAM_RDUMMY_CYCLELEN_V) + 1U;
+    out->psram_wr_dummy_cycles = ((out->mspi2_cache_sctrl >> SPI_MEM_S_SRAM_WDUMMY_CYCLELEN_S) &
+                                  SPI_MEM_S_SRAM_WDUMMY_CYCLELEN_V) + 1U;
+    out->psram_addr_bits = ((out->mspi2_cache_sctrl >> SPI_MEM_S_SRAM_ADDR_BITLEN_S) &
+                            SPI_MEM_S_SRAM_ADDR_BITLEN_V) + 1U;
+    out->psram_rd_cmd_bits = ((out->mspi2_sram_drd_cmd >> SPI_MEM_S_CACHE_SRAM_USR_RD_CMD_BITLEN_S) &
+                              SPI_MEM_S_CACHE_SRAM_USR_RD_CMD_BITLEN_V) + 1U;
+    out->psram_wr_cmd_bits = ((out->mspi2_sram_dwr_cmd >> SPI_MEM_S_CACHE_SRAM_USR_WR_CMD_BITLEN_S) &
+                              SPI_MEM_S_CACHE_SRAM_USR_WR_CMD_BITLEN_V) + 1U;
+    out->psram_rd_cmd_value = (out->mspi2_sram_drd_cmd >> SPI_MEM_S_CACHE_SRAM_USR_RD_CMD_VALUE_S) &
+                              SPI_MEM_S_CACHE_SRAM_USR_RD_CMD_VALUE_V;
+    out->psram_wr_cmd_value = (out->mspi2_sram_dwr_cmd >> SPI_MEM_S_CACHE_SRAM_USR_WR_CMD_VALUE_S) &
+                              SPI_MEM_S_CACHE_SRAM_USR_WR_CMD_VALUE_V;
+    uint32_t psram_error_mask = SPI_MEM_S_ECC_ERR_INT_ST | SPI_MEM_S_PMS_REJECT_INT_ST |
+        SPI_MEM_S_AXI_RADDR_ERR_INT_ST | SPI_MEM_S_AXI_WR_FLASH_ERR_INT_ST |
+        SPI_MEM_S_AXI_WADDR_ERR_INT_ST | SPI_MEM_S_DQS0_AFIFO_OVF_INT_ST |
+        SPI_MEM_S_DQS1_AFIFO_OVF_INT_ST | SPI_MEM_S_BUS_FIFO1_UDF_INT_ST |
+        SPI_MEM_S_BUS_FIFO0_UDF_INT_ST;
+#ifdef SPI_MEM_S_RX_TRANS_OVF_INT_ST
+    psram_error_mask |= SPI_MEM_S_RX_TRANS_OVF_INT_ST;
+#endif
+#ifdef SPI_MEM_S_TX_TRANS_UDF_INT_ST
+    psram_error_mask |= SPI_MEM_S_TX_TRANS_UDF_INT_ST;
+#endif
+    out->psram_error_int_bits = out->mspi2_int_st & psram_error_mask;
+
+    out->flash_clk_src_sel = (out->hp_peri_clk_ctrl00 >> HP_SYS_CLKRST_REG_FLASH_CLK_SRC_SEL_S) &
+                             HP_SYS_CLKRST_REG_FLASH_CLK_SRC_SEL_V;
+    out->flash_core_div_reg = (out->hp_peri_clk_ctrl00 >> HP_SYS_CLKRST_REG_FLASH_CORE_CLK_DIV_NUM_S) &
+                              HP_SYS_CLKRST_REG_FLASH_CORE_CLK_DIV_NUM_V;
+    out->flash_core_div = out->flash_core_div_reg + 1U;
+    out->flash_src_hz = hbprobe_flash_clk_source_hz(out->flash_clk_src_sel);
+    out->flash_core_hz = out->flash_core_div ? out->flash_src_hz / out->flash_core_div : 0U;
+    out->flash_clock_reg = REG_READ(SPI_MEM_C_CLOCK_REG);
+    out->flash_bus_div = hbprobe_decode_flash_bus_div(out->flash_clock_reg);
+    out->flash_bus_hz = out->flash_bus_div ? out->flash_core_hz / out->flash_bus_div : 0U;
+    out->flash_ctrl_reg = REG_READ(SPI_MEM_C_CTRL_REG);
+    out->flash_mode_bits = out->flash_ctrl_reg &
+        (SPI_MEM_C_FREAD_DUAL | SPI_MEM_C_FREAD_QUAD | SPI_MEM_C_FREAD_DIO |
+         SPI_MEM_C_FREAD_QIO | SPI_MEM_C_FCMD_OCT | SPI_MEM_C_FADDR_OCT |
+         SPI_MEM_C_FDIN_OCT | SPI_MEM_C_FDOUT_OCT | SPI_MEM_C_FASTRD_MODE);
 }
 
 static uint32_t hbprobe_psram_bench_limit_buffer_bytes(uint32_t requested)
@@ -913,6 +1103,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         const bool verify = (request->wIndex & 0x8000U) != 0U;
         hbprobe_psram_bench(buffer_bytes, iterations, dma_burst_size, verify, &result);
         return tud_control_xfer(rhport, request, &result, sizeof(result));
+    }
+
+    case HBPROBE_REQ_PSRAM_REG_DUMP: {
+        static hbprobe_psram_reg_dump_t dump;
+        hbprobe_psram_reg_dump(&dump);
+        return tud_control_xfer(rhport, request, &dump, sizeof(dump));
     }
 
     case HBPROBE_REQ_GET_SWD_SPI_STATUS: {

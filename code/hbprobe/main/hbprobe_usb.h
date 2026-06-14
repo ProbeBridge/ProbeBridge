@@ -41,6 +41,7 @@
 #define HBPROBE_REQ_BOOT_ROM_EP0 0x11
 #define HBPROBE_REQ_USB_DEBUG_STATUS 0x12
 #define HBPROBE_REQ_PSRAM_BENCH 0x13
+#define HBPROBE_REQ_PSRAM_REG_DUMP 0x14
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -178,6 +179,81 @@ typedef struct __attribute__((packed)) {
 } hbprobe_psram_bench_result_t;
 
 #define HBPROBE_PSRAM_BENCH_MAGIC 0x48504250u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t sdk_cpu_mhz;
+    uint32_t sdk_spiram_enabled;
+    uint32_t sdk_spiram_mode_hex;
+    uint32_t sdk_spiram_use_8line;
+    uint32_t sdk_spiram_speed_mhz;
+    uint32_t sdk_flash_freq_mhz;
+    uint32_t sdk_flashmode_dio;
+    uint32_t sdk_flashmode_qio;
+    uint32_t sdk_cache_l2_size;
+    uint32_t sdk_cache_line_size;
+    uint32_t runtime_cpu_hz;
+    uint32_t runtime_xtal_hz;
+    uint32_t runtime_apb_hz;
+    uint32_t runtime_cpll_hz;
+    uint32_t runtime_spll_hz;
+    uint32_t runtime_mpll_hz;
+    uint32_t hp_peri_clk_ctrl00;
+    uint32_t hp_soc_clk_ctrl0;
+    uint32_t hp_root_clk_ctrl0;
+    uint32_t hp_root_clk_ctrl1;
+    uint32_t hp_cpu_clk_status0;
+    uint32_t psram_clk_src_sel;
+    uint32_t psram_core_div_reg;
+    uint32_t psram_core_div;
+    uint32_t psram_src_hz;
+    uint32_t psram_core_hz;
+    uint32_t mspi2_sram_clk_reg;
+    uint32_t mspi2_bus_div;
+    uint32_t mspi2_bus_hz;
+    uint32_t mspi3_clock_reg;
+    uint32_t mspi3_bus_div;
+    uint32_t mspi3_bus_hz;
+    uint32_t mspi2_cache_sctrl;
+    uint32_t mspi2_sram_cmd;
+    uint32_t mspi2_sram_drd_cmd;
+    uint32_t mspi2_sram_dwr_cmd;
+    uint32_t mspi2_smem_ddr;
+    uint32_t mspi2_ctrl1;
+    uint32_t mspi2_cache_fctrl;
+    uint32_t mspi2_smem_ac;
+    uint32_t mspi2_timing_cali;
+    uint32_t mspi2_smem_timing_cali;
+    uint32_t mspi2_int_st;
+    uint32_t psram_axi_req_en;
+    uint32_t psram_ar_splice_en;
+    uint32_t psram_aw_splice_en;
+    uint32_t psram_ddr_en;
+    uint32_t psram_oct_cmd_addr_en;
+    uint32_t psram_hex_data_en;
+    uint32_t psram_rd_dummy_cycles;
+    uint32_t psram_wr_dummy_cycles;
+    uint32_t psram_addr_bits;
+    uint32_t psram_rd_cmd_bits;
+    uint32_t psram_wr_cmd_bits;
+    uint32_t psram_rd_cmd_value;
+    uint32_t psram_wr_cmd_value;
+    uint32_t psram_error_int_bits;
+    uint32_t flash_clk_src_sel;
+    uint32_t flash_core_div_reg;
+    uint32_t flash_core_div;
+    uint32_t flash_src_hz;
+    uint32_t flash_core_hz;
+    uint32_t flash_clock_reg;
+    uint32_t flash_bus_div;
+    uint32_t flash_bus_hz;
+    uint32_t flash_ctrl_reg;
+    uint32_t flash_mode_bits;
+} hbprobe_psram_reg_dump_t;
+
+#define HBPROBE_PSRAM_REG_DUMP_MAGIC 0x48505244u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

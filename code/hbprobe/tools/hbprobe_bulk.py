@@ -47,6 +47,7 @@ REQ_GPIO_PIN_READ = 0x10
 REQ_BOOT_ROM_EP0 = 0x11
 REQ_USB_DEBUG_STATUS = 0x12
 REQ_PSRAM_BENCH = 0x13
+REQ_PSRAM_REG_DUMP = 0x14
 REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
@@ -146,6 +147,8 @@ LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 17) + ("Q" * 22)
 PSRAM_BENCH_MAGIC = 0x48504250
+PSRAM_REG_DUMP_FMT = "<IHH" + ("I" * 67)
+PSRAM_REG_DUMP_MAGIC = 0x48505244
 LA_STREAM_SAFE_BYTES_PER_SEC = 20 * 1024 * 1024
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
@@ -280,6 +283,42 @@ def ctrl_psram_bench(dev, buffer_bytes, iterations, dma_burst, verify):
         "dma_psram_to_psram_us", "dma_psram_to_psram_bytes",
         "memcpy_internal_to_internal_us", "memcpy_internal_to_internal_bytes",
         "dma_internal_to_internal_us", "dma_internal_to_internal_bytes",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_psram_reg_dump(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_PSRAM_REG_DUMP, 0, 0,
+                                  struct.calcsize(PSRAM_REG_DUMP_FMT),
+                                  timeout=5000))
+    values = struct.unpack(PSRAM_REG_DUMP_FMT, raw)
+    if values[0] != PSRAM_REG_DUMP_MAGIC:
+        raise RuntimeError("bad PSRAM register dump magic")
+    keys = (
+        "magic", "version", "reserved",
+        "sdk_cpu_mhz", "sdk_spiram_enabled", "sdk_spiram_mode_hex",
+        "sdk_spiram_use_8line", "sdk_spiram_speed_mhz", "sdk_flash_freq_mhz",
+        "sdk_flashmode_dio", "sdk_flashmode_qio", "sdk_cache_l2_size",
+        "sdk_cache_line_size", "runtime_cpu_hz", "runtime_xtal_hz",
+        "runtime_apb_hz", "runtime_cpll_hz", "runtime_spll_hz",
+        "runtime_mpll_hz", "hp_peri_clk_ctrl00", "hp_soc_clk_ctrl0",
+        "hp_root_clk_ctrl0", "hp_root_clk_ctrl1", "hp_cpu_clk_status0",
+        "psram_clk_src_sel", "psram_core_div_reg", "psram_core_div",
+        "psram_src_hz", "psram_core_hz", "mspi2_sram_clk_reg",
+        "mspi2_bus_div", "mspi2_bus_hz", "mspi3_clock_reg",
+        "mspi3_bus_div", "mspi3_bus_hz", "mspi2_cache_sctrl",
+        "mspi2_sram_cmd", "mspi2_sram_drd_cmd", "mspi2_sram_dwr_cmd",
+        "mspi2_smem_ddr", "mspi2_ctrl1", "mspi2_cache_fctrl",
+        "mspi2_smem_ac", "mspi2_timing_cali", "mspi2_smem_timing_cali",
+        "mspi2_int_st", "psram_axi_req_en", "psram_ar_splice_en",
+        "psram_aw_splice_en", "psram_ddr_en", "psram_oct_cmd_addr_en",
+        "psram_hex_data_en", "psram_rd_dummy_cycles", "psram_wr_dummy_cycles",
+        "psram_addr_bits", "psram_rd_cmd_bits", "psram_wr_cmd_bits",
+        "psram_rd_cmd_value", "psram_wr_cmd_value", "psram_error_int_bits",
+        "flash_clk_src_sel", "flash_core_div_reg", "flash_core_div",
+        "flash_src_hz", "flash_core_hz", "flash_clock_reg",
+        "flash_bus_div", "flash_bus_hz", "flash_ctrl_reg",
+        "flash_mode_bits",
     )
     return dict(zip(keys, values))
 
@@ -1229,6 +1268,83 @@ def psram_bench(args):
         )
 
 
+def psram_reg_dump(args):
+    dev = find_device(INTERFACE_DAP, claim=False, configure=False)
+    info = ctrl_psram_reg_dump(dev)
+    print("psram-reg-dump:", info)
+    print(
+        "sdk:",
+        f"cpu={info['sdk_cpu_mhz']}MHz",
+        f"spiram_enabled={info['sdk_spiram_enabled']}",
+        f"spiram_hex={info['sdk_spiram_mode_hex']}",
+        f"spiram_8line={info['sdk_spiram_use_8line']}",
+        f"spiram_speed={info['sdk_spiram_speed_mhz']}MHz",
+        f"flash={info['sdk_flash_freq_mhz']}MHz",
+        f"flash_dio={info['sdk_flashmode_dio']}",
+        f"flash_qio={info['sdk_flashmode_qio']}",
+        f"l2={info['sdk_cache_l2_size']}B",
+        f"line={info['sdk_cache_line_size']}B",
+    )
+    print(
+        "runtime:",
+        f"cpu={hz3(info['runtime_cpu_hz'])}",
+        f"xtal={hz3(info['runtime_xtal_hz'])}",
+        f"apb={hz3(info['runtime_apb_hz'])}",
+        f"cpll={hz3(info['runtime_cpll_hz'])}",
+        f"spll={hz3(info['runtime_spll_hz'])}",
+        f"mpll={hz3(info['runtime_mpll_hz'])}",
+    )
+    print(
+        "psram:",
+        f"src_sel={info['psram_clk_src_sel']}",
+        f"src={hz3(info['psram_src_hz'])}",
+        f"core_div={info['psram_core_div']}",
+        f"core={hz3(info['psram_core_hz'])}",
+        f"mspi2_bus_div={info['mspi2_bus_div']}",
+        f"mspi2_bus={hz3(info['mspi2_bus_hz'])}",
+        f"mspi3_bus_div={info['mspi3_bus_div']}",
+        f"mspi3_bus={hz3(info['mspi3_bus_hz'])}",
+    )
+    print(
+        "psram-mode:",
+        f"axi={info['psram_axi_req_en']}",
+        f"rd_splice={info['psram_ar_splice_en']}",
+        f"wr_splice={info['psram_aw_splice_en']}",
+        f"ddr={info['psram_ddr_en']}",
+        f"oct_cmd_addr={info['psram_oct_cmd_addr_en']}",
+        f"hex_data={info['psram_hex_data_en']}",
+        f"addr_bits={info['psram_addr_bits']}",
+        f"rd_dummy={info['psram_rd_dummy_cycles']}",
+        f"wr_dummy={info['psram_wr_dummy_cycles']}",
+        f"rd_cmd_bits={info['psram_rd_cmd_bits']}",
+        f"wr_cmd_bits={info['psram_wr_cmd_bits']}",
+        f"rd_cmd=0x{info['psram_rd_cmd_value']:04x}",
+        f"wr_cmd=0x{info['psram_wr_cmd_value']:04x}",
+        f"err_int=0x{info['psram_error_int_bits']:08x}",
+    )
+    print(
+        "flash:",
+        f"src_sel={info['flash_clk_src_sel']}",
+        f"src={hz3(info['flash_src_hz'])}",
+        f"core_div={info['flash_core_div']}",
+        f"core={hz3(info['flash_core_hz'])}",
+        f"bus_div={info['flash_bus_div']}",
+        f"bus={hz3(info['flash_bus_hz'])}",
+        f"mode_bits=0x{info['flash_mode_bits']:08x}",
+    )
+    print(
+        "raw-regs:",
+        f"hp_peri=0x{info['hp_peri_clk_ctrl00']:08x}",
+        f"mspi2_clk=0x{info['mspi2_sram_clk_reg']:08x}",
+        f"mspi3_clk=0x{info['mspi3_clock_reg']:08x}",
+        f"cache_sctrl=0x{info['mspi2_cache_sctrl']:08x}",
+        f"sram_cmd=0x{info['mspi2_sram_cmd']:08x}",
+        f"smem_ddr=0x{info['mspi2_smem_ddr']:08x}",
+        f"flash_clock=0x{info['flash_clock_reg']:08x}",
+        f"flash_ctrl=0x{info['flash_ctrl_reg']:08x}",
+    )
+
+
 def la_bench_rx(args):
     if args.mode not in ("count", "memcpy"):
         raise SystemExit("la-bench-rx requires --mode count or --mode memcpy")
@@ -2010,6 +2126,11 @@ def rate3(value):
     return f"{value} B/s, {value / 1_000_000:.3f} MB/s, {value / 1_048_576:.3f} MiB/s"
 
 
+def hz3(value):
+    value = int(value or 0)
+    return f"{value} Hz, {value / 1_000_000:.3f} MHz"
+
+
 def test_out_ep(interface, ep_out, label, seconds, chunk_size, timeout_ms):
     dev = find_device(interface)
     ctrl_reset(dev)
@@ -2258,7 +2379,7 @@ def main():
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
-        "usb-debug-status", "psram-bench",
+        "usb-debug-status", "psram-bench", "psram-reg-dump",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
@@ -2415,6 +2536,9 @@ def main():
         return
     if args.direction == "psram-bench":
         psram_bench(args)
+        return
+    if args.direction == "psram-reg-dump":
+        psram_reg_dump(args)
         return
     if args.direction == "la-bench-rx":
         la_bench_rx(args)
