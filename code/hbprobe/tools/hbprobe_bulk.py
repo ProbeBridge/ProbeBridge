@@ -2158,12 +2158,14 @@ def la_word_rle_bench(args):
     word_paths = {
         "channel-major-direct": 0,
         "cpu-deinterleave-bs": 1,
-    "dma2d-4bpp-gather": 2,
-    "dma2d-pair-gather": 3,
-    "group-word-direct": 4,
-    "group-word-direct-dual": 5,
-    "group-word-direct-dual-entropy": 6,
-}
+        "dma2d-4bpp-gather": 2,
+        "dma2d-pair-gather": 3,
+        "group-word-direct": 4,
+        "group-word-direct-dual": 5,
+        "group-word-direct-dual-entropy": 6,
+        "pair-word-direct": 7,
+        "pair-word-direct-dual-entropy": 8,
+    }
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
     ctrl_la_word_rle_bench_config(dev, 2, args.word_iterations)
@@ -2204,17 +2206,21 @@ def la_word_rle_bench(args):
         f"channel_bytes={info['channel_bytes']} word_bytes={info['word_bytes']} "
         f"words/ch={info['word_count_per_channel']} total_words={info['total_words']}"
     )
+    logical_lanes = info["rle_channel_count"] + info["raw_channel_count"]
+    if logical_lanes == 0:
+        logical_lanes = info["active_channels"]
     print(
         f"words zero={info['all_zero_words']} one={info['all_one_words']} "
         f"mixed={info['mixed_words']} word_changes={info['word_change_count']} "
         f"runs min/avg/max={info['min_channel_runs']}/"
-        f"{info['total_run_count'] / max(1, info['active_channels']):.1f}/"
+        f"{info['total_run_count'] / max(1, logical_lanes):.1f}/"
         f"{info['max_channel_runs']} "
         f"ch0={info['ch0_runs']} ch1={info['ch1_runs']} "
         f"ch2={info['ch2_runs']} ch3={info['ch3_runs']}"
     )
     print(
-        f"channels rle={info['rle_channel_count']} mask=0x{info['rle_channel_mask']:04x} "
+        f"{'pairs' if args.word_path.startswith('pair-word') else 'channels'} "
+        f"rle={info['rle_channel_count']} mask=0x{info['rle_channel_mask']:04x} "
         f"raw={info['raw_channel_count']} mask=0x{info['raw_channel_mask']:04x} "
         f"payload raw={info['raw_payload_len']}B rle_est={info['rle_payload_len']}B "
         f"ratio={info['compression_ratio_x1000'] / 1000:.3f}x"
@@ -3082,7 +3088,9 @@ def main():
                         choices=("channel-major-direct", "cpu-deinterleave-bs",
                                  "dma2d-4bpp-gather", "dma2d-pair-gather",
                                  "group-word-direct", "group-word-direct-dual",
-                                 "group-word-direct-dual-entropy"),
+                                 "group-word-direct-dual-entropy",
+                                 "pair-word-direct",
+                                 "pair-word-direct-dual-entropy"),
                         default="channel-major-direct",
                         help="word-RLE benchmark path")
     parser.add_argument("--skip-capture", action="store_true",

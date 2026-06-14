@@ -120,6 +120,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT 4U
 #define HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT_DUAL 5U
 #define HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT_DUAL_ENTROPY 6U
+#define HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT 7U
+#define HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT_DUAL_ENTROPY 8U
 #define HBPROBE_LA_WORD_RLE_ENTROPY_SAMPLE_WORDS 8U
 #define HBPROBE_LA_WORD_RLE_DMA2D_DESC_COUNT HBPROBE_LA_CHANNEL_COUNT
 #define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
@@ -2965,7 +2967,7 @@ static esp_err_t hbprobe_la_word_rle_bench_config(uint32_t selector, uint32_t va
         s_rle_bench_spi_gap_bits = value;
         return ESP_OK;
     case 9:
-        if (value > HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT_DUAL_ENTROPY) {
+        if (value > HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT_DUAL_ENTROPY) {
             return ESP_ERR_INVALID_ARG;
         }
         s_word_rle_bench_path = value;
@@ -3273,6 +3275,10 @@ typedef struct {
     volatile bool stop;
 } hbprobe_la_word_rle_dual_ctx_t;
 
+static void hbprobe_la_word_rle_scan_16x4_pair_u64_fast_range(
+    const uint8_t *raw, uint32_t group_count, uint32_t pair_begin, uint32_t pair_end,
+    uint32_t pair_mask, hbprobe_la_word_rle_channel_stats_t *stats);
+
 static void hbprobe_la_word_rle_dual_worker(void *arg)
 {
     hbprobe_la_word_rle_dual_ctx_t *ctx = (hbprobe_la_word_rle_dual_ctx_t *)arg;
@@ -3313,6 +3319,61 @@ static esp_err_t hbprobe_la_word_rle_scan_16x4_group_u64_dual(
     ctx1->stats = stats;
     ctx1->owner = owner;
     ctx1->channel_mask = channel_mask;
+
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    xTaskNotifyGive(worker0);
+    xTaskNotifyGive(worker1);
+    uint32_t done = 0;
+    while (done < 2U) {
+        uint32_t count = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        if (count == 0U) {
+            return ESP_ERR_TIMEOUT;
+        }
+        done += count;
+    }
+    return ESP_OK;
+}
+
+static void hbprobe_la_word_rle_pair_dual_worker(void *arg)
+{
+    hbprobe_la_word_rle_dual_ctx_t *ctx = (hbprobe_la_word_rle_dual_ctx_t *)arg;
+    for (;;) {
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (ctx->stop) {
+            if (ctx->owner != NULL) {
+                xTaskNotifyGive(ctx->owner);
+            }
+            vTaskDelete(NULL);
+        }
+        hbprobe_la_word_rle_scan_16x4_pair_u64_fast_range(
+            ctx->raw, ctx->group_count, ctx->pair_begin, ctx->pair_end,
+            ctx->channel_mask, ctx->stats);
+        xTaskNotifyGive(ctx->owner);
+    }
+}
+
+static esp_err_t hbprobe_la_word_rle_scan_16x4_pair_u64_dual(
+    const uint8_t *raw, uint32_t group_count,
+    uint32_t pair_mask, hbprobe_la_word_rle_channel_stats_t *stats,
+    TaskHandle_t worker0, TaskHandle_t worker1,
+    hbprobe_la_word_rle_dual_ctx_t *ctx0,
+    hbprobe_la_word_rle_dual_ctx_t *ctx1)
+{
+    TaskHandle_t owner = xTaskGetCurrentTaskHandle();
+    ctx0->raw = raw;
+    ctx0->group_count = group_count;
+    ctx0->pair_begin = 0U;
+    ctx0->pair_end = 4U;
+    ctx0->stats = stats;
+    ctx0->owner = owner;
+    ctx0->channel_mask = pair_mask;
+    ctx1->raw = raw;
+    ctx1->group_count = group_count;
+    ctx1->pair_begin = 4U;
+    ctx1->pair_end = 8U;
+    ctx1->stats = stats;
+    ctx1->owner = owner;
+    ctx1->channel_mask = pair_mask;
 
     (void)ulTaskNotifyTake(pdTRUE, 0);
     xTaskNotifyGive(worker0);
@@ -3651,6 +3712,111 @@ static HBPROBE_LA_HOT_ATTR void hbprobe_la_word_rle_scan_16x4_group_words(
             }
         }
     }
+}
+
+static HBPROBE_LA_HOT_ATTR void hbprobe_la_word_rle_scan_16x4_pair_words(
+    const uint8_t *raw, uint32_t group_count, uint32_t word_bits,
+    uint32_t active_pairs, uint32_t pair_mask,
+    hbprobe_la_word_rle_channel_stats_t *stats)
+{
+    if (active_pairs > HBPROBE_LA_CHANNEL_COUNT / 2U) {
+        active_pairs = HBPROBE_LA_CHANNEL_COUNT / 2U;
+    }
+    const uint32_t groups_per_word = word_bits / 8U;
+    if (groups_per_word == 0U) {
+        return;
+    }
+    const uint32_t word_count = group_count / groups_per_word;
+    const uint64_t all_one_mask = word_bits == 64U ?
+        UINT64_MAX : ((1ULL << word_bits) - 1ULL);
+
+    for (uint32_t pair = 0; pair < active_pairs; pair++) {
+        if ((pair_mask & (1UL << pair)) == 0U) {
+            continue;
+        }
+        hbprobe_la_word_rle_channel_stats_t *pair_stats = &stats[pair];
+        for (uint32_t word = 0; word < word_count; word++) {
+            const uint8_t *src = raw + word * groups_per_word * 8U + pair;
+            uint64_t value = 0;
+            for (uint32_t group = 0; group < groups_per_word; group++) {
+                value |= (uint64_t)src[group * 8U] << (group * 8U);
+            }
+            hbprobe_la_word_rle_feed(pair_stats, value, all_one_mask);
+        }
+    }
+}
+
+static HBPROBE_LA_HOT_ATTR void hbprobe_la_word_rle_scan_16x4_pair_u64_fast_range(
+    const uint8_t *raw, uint32_t group_count, uint32_t pair_begin, uint32_t pair_end,
+    uint32_t pair_mask, hbprobe_la_word_rle_channel_stats_t *stats)
+{
+    const uint32_t word_count = group_count / 8U;
+    if (pair_end > HBPROBE_LA_CHANNEL_COUNT / 2U) {
+        pair_end = HBPROBE_LA_CHANNEL_COUNT / 2U;
+    }
+    if (pair_begin >= pair_end) {
+        return;
+    }
+
+    for (uint32_t word = 0; word < word_count; word++) {
+        const uint8_t *base = raw + word * 64U;
+        for (uint32_t pair = pair_begin; pair < pair_end; pair++) {
+            if ((pair_mask & (1UL << pair)) == 0U) {
+                continue;
+            }
+            const uint8_t *p = base + pair;
+            const uint64_t value =
+                (uint64_t)p[0U] |
+                ((uint64_t)p[8U] << 8U) |
+                ((uint64_t)p[16U] << 16U) |
+                ((uint64_t)p[24U] << 24U) |
+                ((uint64_t)p[32U] << 32U) |
+                ((uint64_t)p[40U] << 40U) |
+                ((uint64_t)p[48U] << 48U) |
+                ((uint64_t)p[56U] << 56U);
+            hbprobe_la_word_rle_feed(&stats[pair], value, UINT64_MAX);
+        }
+    }
+}
+
+static HBPROBE_LA_HOT_ATTR uint32_t hbprobe_la_word_rle_estimate_16x4_pair_u64_mask(
+    const uint8_t *raw, uint32_t group_count, uint32_t active_pairs)
+{
+    if (active_pairs > HBPROBE_LA_CHANNEL_COUNT / 2U) {
+        active_pairs = HBPROBE_LA_CHANNEL_COUNT / 2U;
+    }
+    uint32_t sample_groups = HBPROBE_LA_WORD_RLE_ENTROPY_SAMPLE_WORDS * 8U;
+    if (sample_groups > group_count) {
+        sample_groups = group_count;
+    }
+    sample_groups &= ~7U;
+    if (sample_groups == 0U) {
+        return active_pairs >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
+            0xFFU : ((1UL << active_pairs) - 1UL);
+    }
+
+    hbprobe_la_word_rle_channel_stats_t stats[HBPROBE_LA_CHANNEL_COUNT / 2U];
+    memset(stats, 0, sizeof(stats));
+    for (uint32_t pair = 0; pair < active_pairs; pair++) {
+        stats[pair].word_bytes = 8U;
+    }
+    const uint32_t all_pairs_mask = active_pairs >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
+        0xFFU : ((1UL << active_pairs) - 1UL);
+    hbprobe_la_word_rle_scan_16x4_pair_words(raw, sample_groups, 64U,
+                                             active_pairs, all_pairs_mask, stats);
+    for (uint32_t pair = 0; pair < active_pairs; pair++) {
+        hbprobe_la_word_rle_finalize(&stats[pair]);
+    }
+
+    const uint32_t sample_words = sample_groups / 8U;
+    const uint32_t raw_threshold = (sample_words * 3U + 3U) / 4U;
+    uint32_t rle_mask = 0U;
+    for (uint32_t pair = 0; pair < active_pairs; pair++) {
+        if (stats[pair].run_count <= raw_threshold) {
+            rle_mask |= (1UL << pair);
+        }
+    }
+    return rle_mask;
 }
 
 static uint32_t hbprobe_la_word_rle_alignment_bytes(uint32_t layout, uint32_t word_bits)
@@ -4897,6 +5063,11 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
     info->word_path = s_word_rle_bench_path;
     info->transform_match = 1U;
     info->transform_mismatch_index = UINT32_MAX;
+    const bool request_pair =
+        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT ||
+        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT_DUAL_ENTROPY;
+    const bool request_pair_dual =
+        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT_DUAL_ENTROPY;
 
     if (s_active) {
         info->last_error = (uint32_t)ESP_ERR_INVALID_STATE;
@@ -4939,7 +5110,9 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
 
     const uint32_t group_count = bytes_scanned / 8U;
     const uint32_t sample_count = group_count * info->samples_per_group;
-    const uint32_t channel_bytes = group_count / 2U;
+    const uint32_t active_pairs = (info->active_channels + 1U) / 2U;
+    const uint32_t logical_lane_count = request_pair ? active_pairs : info->active_channels;
+    const uint32_t channel_bytes = request_pair ? group_count : group_count / 2U;
     const uint32_t word_count_per_channel = channel_bytes / word_bytes;
 
     uint8_t *raw = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
@@ -4966,6 +5139,9 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
         s_word_rle_bench_word_bits == 64U &&
         info->active_channels == HBPROBE_LA_CHANNEL_COUNT &&
         (group_count % 16U) == 0U;
+    const bool can_use_pair_u64_fast =
+        s_word_rle_bench_word_bits == 64U &&
+        (group_count % 8U) == 0U;
     TaskHandle_t worker0 = NULL;
     TaskHandle_t worker1 = NULL;
     hbprobe_la_word_rle_dual_ctx_t ctx0 = {0};
@@ -4977,15 +5153,22 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
         info->last_error = (uint32_t)ESP_ERR_INVALID_ARG;
         return ESP_ERR_INVALID_ARG;
     }
-    if (request_dual) {
+    if (request_pair_dual && !can_use_pair_u64_fast) {
+        heap_caps_free(raw);
+        info->last_error = (uint32_t)ESP_ERR_INVALID_ARG;
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (request_dual || request_pair_dual) {
         TaskHandle_t owner = xTaskGetCurrentTaskHandle();
         ctx0.owner = owner;
         ctx1.owner = owner;
-        BaseType_t ok0 = xTaskCreatePinnedToCore(hbprobe_la_word_rle_dual_worker,
+        TaskFunction_t worker_fn = request_pair_dual ?
+            hbprobe_la_word_rle_pair_dual_worker : hbprobe_la_word_rle_dual_worker;
+        BaseType_t ok0 = xTaskCreatePinnedToCore(worker_fn,
                                                  "la_rle0", 4096, &ctx0,
                                                  configMAX_PRIORITIES - 3,
                                                  &worker0, 0);
-        BaseType_t ok1 = xTaskCreatePinnedToCore(hbprobe_la_word_rle_dual_worker,
+        BaseType_t ok1 = xTaskCreatePinnedToCore(worker_fn,
                                                  "la_rle1", 4096, &ctx1,
                                                  configMAX_PRIORITIES - 3,
                                                  &worker1, 1);
@@ -5018,16 +5201,16 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
         current.channel_bytes = channel_bytes;
         current.word_bytes = word_bytes;
         current.word_count_per_channel = word_count_per_channel;
-        current.total_words = word_count_per_channel * current.active_channels;
+        current.total_words = word_count_per_channel * logical_lane_count;
         current.min_channel_runs = UINT32_MAX;
         current.raw_payload_len =
-            current.active_channels * (HBPROBE_LA_CHANNEL_HEADER_SIZE + channel_bytes);
+            logical_lane_count * (HBPROBE_LA_CHANNEL_HEADER_SIZE + channel_bytes);
         current.internal_chunk_bytes = bytes_scanned;
 
         hbprobe_la_word_rle_channel_stats_t stats[HBPROBE_LA_CHANNEL_COUNT];
         memset(stats, 0, sizeof(stats));
-        for (uint32_t ch = 0; ch < current.active_channels; ch++) {
-            stats[ch].word_bytes = word_bytes;
+        for (uint32_t lane = 0; lane < logical_lane_count; lane++) {
+            stats[lane].word_bytes = word_bytes;
         }
 
         const bool use_u64_fast =
@@ -5035,7 +5218,40 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
         uint32_t rle_mask = current.active_channels >= HBPROBE_LA_CHANNEL_COUNT ?
             HBPROBE_LA_DEFAULT_CHANNEL_MASK : ((1UL << current.active_channels) - 1UL);
         const int64_t scan_start = esp_timer_get_time();
-        if (request_dual) {
+        if (request_pair) {
+            uint32_t pair_rle_mask = logical_lane_count >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
+                0xFFU : ((1UL << logical_lane_count) - 1UL);
+            if (s_word_rle_bench_word_bits == 64U) {
+                pair_rle_mask = hbprobe_la_word_rle_estimate_16x4_pair_u64_mask(
+                    raw, group_count, logical_lane_count);
+            }
+            for (uint32_t lane = 0; lane < logical_lane_count; lane++) {
+                if ((pair_rle_mask & (1UL << lane)) == 0U) {
+                    stats[lane].rle_len = channel_bytes;
+                }
+            }
+            if (request_pair_dual) {
+                ret = hbprobe_la_word_rle_scan_16x4_pair_u64_dual(
+                    raw, group_count, pair_rle_mask, stats,
+                    worker0, worker1, &ctx0, &ctx1);
+                if (ret != ESP_OK) {
+                    current.last_error = (uint32_t)ret;
+                }
+            } else if (can_use_pair_u64_fast) {
+                hbprobe_la_word_rle_scan_16x4_pair_u64_fast_range(
+                    raw, group_count, 0U, logical_lane_count,
+                    pair_rle_mask, stats);
+            } else {
+                hbprobe_la_word_rle_scan_16x4_pair_words(
+                    raw, group_count, s_word_rle_bench_word_bits,
+                    logical_lane_count, pair_rle_mask, stats);
+            }
+            for (uint32_t lane = 0; lane < logical_lane_count; lane++) {
+                if ((pair_rle_mask & (1UL << lane)) != 0U) {
+                    hbprobe_la_word_rle_finalize(&stats[lane]);
+                }
+            }
+        } else if (request_dual) {
             if (request_entropy) {
                 rle_mask = hbprobe_la_word_rle_estimate_16x4_u64_mask(
                     raw, group_count, current.active_channels);
@@ -5066,33 +5282,33 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
             break;
         }
 
-        for (uint32_t ch = 0; ch < current.active_channels; ch++) {
-            current.all_zero_words += stats[ch].all_zero_words;
-            current.all_one_words += stats[ch].all_one_words;
-            current.mixed_words += stats[ch].mixed_words;
-            current.total_run_count += stats[ch].run_count;
-            if (stats[ch].run_count < current.min_channel_runs) {
-                current.min_channel_runs = stats[ch].run_count;
+        for (uint32_t lane = 0; lane < logical_lane_count; lane++) {
+            current.all_zero_words += stats[lane].all_zero_words;
+            current.all_one_words += stats[lane].all_one_words;
+            current.mixed_words += stats[lane].mixed_words;
+            current.total_run_count += stats[lane].run_count;
+            if (stats[lane].run_count < current.min_channel_runs) {
+                current.min_channel_runs = stats[lane].run_count;
             }
-            if (stats[ch].run_count > current.max_channel_runs) {
-                current.max_channel_runs = stats[ch].run_count;
+            if (stats[lane].run_count > current.max_channel_runs) {
+                current.max_channel_runs = stats[lane].run_count;
             }
-            if (ch == 0U) {
-                current.ch0_runs = stats[ch].run_count;
-            } else if (ch == 1U) {
-                current.ch1_runs = stats[ch].run_count;
-            } else if (ch == 2U) {
-                current.ch2_runs = stats[ch].run_count;
-            } else if (ch == 3U) {
-                current.ch3_runs = stats[ch].run_count;
+            if (lane == 0U) {
+                current.ch0_runs = stats[lane].run_count;
+            } else if (lane == 1U) {
+                current.ch1_runs = stats[lane].run_count;
+            } else if (lane == 2U) {
+                current.ch2_runs = stats[lane].run_count;
+            } else if (lane == 3U) {
+                current.ch3_runs = stats[lane].run_count;
             }
-            if (stats[ch].rle_len < channel_bytes) {
+            if (stats[lane].rle_len < channel_bytes) {
                 current.rle_channel_count++;
-                current.rle_channel_mask |= (1UL << ch);
-                current.rle_payload_len += HBPROBE_LA_CHANNEL_HEADER_SIZE + stats[ch].rle_len;
+                current.rle_channel_mask |= (1UL << lane);
+                current.rle_payload_len += HBPROBE_LA_CHANNEL_HEADER_SIZE + stats[lane].rle_len;
             } else {
                 current.raw_channel_count++;
-                current.raw_channel_mask |= (1UL << ch);
+                current.raw_channel_mask |= (1UL << lane);
                 current.rle_payload_len += HBPROBE_LA_CHANNEL_HEADER_SIZE + channel_bytes;
             }
         }
@@ -5112,7 +5328,7 @@ static esp_err_t hbprobe_la_run_word_rle_group_word_bench(
         last = current;
     }
 
-    if (request_dual) {
+    if (request_dual || request_pair_dual) {
         ctx0.stop = true;
         ctx1.stop = true;
         (void)ulTaskNotifyTake(pdTRUE, 0);
@@ -5159,7 +5375,9 @@ static esp_err_t hbprobe_la_run_word_rle_bench(hbprobe_la_word_rle_bench_info_t 
 {
     if (s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT ||
         s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT_DUAL ||
-        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT_DUAL_ENTROPY) {
+        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_GROUP_WORD_DIRECT_DUAL_ENTROPY ||
+        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT ||
+        s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_PAIR_WORD_DIRECT_DUAL_ENTROPY) {
         return hbprobe_la_run_word_rle_group_word_bench(info);
     }
     if (s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_DMA2D_PAIR_GATHER) {
