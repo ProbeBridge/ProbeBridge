@@ -73,6 +73,9 @@ REQ_LA_RAW_MEM_DIRECT_INTERNAL_START = 0x47
 REQ_LA_RAW_MEM_DIRECT_PSRAM_START = 0x48
 REQ_LA_RAW_MEM_SET_DIRECT_BUFFER = 0x49
 REQ_LA_RAW_MEM_SET_SETUP_ONLY = 0x4A
+REQ_LA_PATTERN_CLOCK_START = 0x4B
+REQ_LA_PATTERN_CLOCK_STOP = 0x4C
+REQ_LA_RAW_MEM_READ = 0x4D
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -402,6 +405,30 @@ def ctrl_la_raw_mem_start(dev, mode, sample_rate_hz, timeout_ms=None):
 
 def ctrl_la_raw_mem_stop(dev):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_STOP, 0, 0, None)
+
+
+def ctrl_la_pattern_clock_start(dev, base_hz=20_000_000):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PATTERN_CLOCK_START,
+                      (base_hz >> 16) & 0xFFFF,
+                      base_hz & 0xFFFF, None)
+
+
+def ctrl_la_pattern_clock_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PATTERN_CLOCK_STOP, 0, 0, None)
+
+
+def ctrl_la_raw_mem_read(dev, offset, length, chunk_size=1024):
+    out = bytearray()
+    while len(out) < length:
+        chunk = min(chunk_size, length - len(out))
+        pos = offset + len(out)
+        data = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_RAW_MEM_READ,
+                                       (pos >> 16) & 0xFFFF,
+                                       pos & 0xFFFF, chunk))
+        if not data:
+            break
+        out.extend(data)
+    return bytes(out)
 
 
 def ctrl_la_pack_bench(dev, pattern, iterations):
@@ -1000,8 +1027,128 @@ def la_rx_start(args):
     print("la-rx-start:", status)
     print(
         f"PARLIO RX count-only started: sample_rate={args.sample_rate_hz} "
-        f"rx_clk_gpio=26 stop_with='la-stop' or 'la-bench-rx --mode count --seconds 0'"
+        f"rx_clk_gpio=23 stop_with='la-stop' or 'la-bench-rx --mode count --seconds 0'"
     )
+
+
+def la_pattern_clock_start(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_pattern_clock_start(dev, args.base_hz)
+    print(
+        "pattern clocks started: "
+        "GPIO26=20MHz GPIO27=10MHz GPIO28=5MHz GPIO29=2.5MHz"
+    )
+
+
+def la_pattern_clock_stop(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_pattern_clock_stop(dev)
+    print("pattern clocks stopped")
+
+
+def decode_group_major_channels(raw, channel_count=4):
+    sample_count = (len(raw) // 8) * 4
+    channels = [[0] * sample_count for _ in range(channel_count)]
+    sample_index = 0
+    for off in range(0, sample_count * 2, 8):
+        group = raw[off:off + 8]
+        for sample in range(4):
+            if channel_count > 0:
+                channels[0][sample_index + sample] = (group[0] >> sample) & 1
+            if channel_count > 1:
+                channels[1][sample_index + sample] = (group[0] >> (4 + sample)) & 1
+            if channel_count > 2:
+                channels[2][sample_index + sample] = (group[1] >> sample) & 1
+            if channel_count > 3:
+                channels[3][sample_index + sample] = (group[1] >> (4 + sample)) & 1
+        sample_index += 4
+    return channels
+
+
+def validate_square_channel(samples, half_period):
+    if not samples:
+        return {"errors": 0, "samples": 0, "error_pct": 100.0, "phase": 0, "invert": 0}
+    best = None
+    period = half_period * 2
+    for phase in range(period):
+        for invert in (0, 1):
+            errors = 0
+            for i, bit in enumerate(samples):
+                expected = (((i + phase) // half_period) & 1) ^ invert
+                errors += bit != expected
+            if best is None or errors < best["errors"]:
+                best = {
+                    "errors": errors,
+                    "samples": len(samples),
+                    "error_pct": (errors * 100.0) / len(samples),
+                    "phase": phase,
+                    "invert": invert,
+                }
+    return best
+
+
+def validate_raw_pattern(raw):
+    channels = decode_group_major_channels(raw, 4)
+    expected = [
+        ("GPIO26->LA0", 1, 20_000_000),
+        ("GPIO27->LA1", 2, 10_000_000),
+        ("GPIO28->LA2", 4, 5_000_000),
+        ("GPIO29->LA3", 8, 2_500_000),
+    ]
+    results = []
+    for idx, (name, half_period, freq) in enumerate(expected):
+        result = validate_square_channel(channels[idx], half_period)
+        result.update({"name": name, "half_period": half_period, "freq_hz": freq})
+        results.append(result)
+    return results
+
+
+def la_raw_pattern_verify(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    target_bytes = args.target_bytes or 512 * 1024
+    read_bytes = args.read_bytes or 64 * 1024
+    ctrl_la_pattern_clock_start(dev, args.base_hz)
+    status = {}
+    raw = b""
+    try:
+        ctrl_la_raw_mem_set_target(dev, target_bytes, True)
+        ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
+        ctrl_la_raw_mem_set_direct_buffer(dev, args.buffer_bytes)
+        ctrl_la_raw_mem_set_setup_only(dev, False)
+        ctrl_la_raw_mem_start(dev, "direct-psram-dma", args.sample_rate_hz, args.timeout_ms)
+        deadline = time.monotonic() + max(args.seconds, 1.0)
+        status = ctrl_la_status(dev)
+        while not status.get("raw_mem_capture_done") and time.monotonic() < deadline:
+            time.sleep(0.01)
+            status = ctrl_la_status(dev)
+        if not status.get("raw_mem_capture_done") and status.get("active"):
+            ctrl_la_raw_mem_stop(dev)
+            status = ctrl_la_status(dev)
+        available = min(
+            int(status.get("raw_mem_bytes_observed") or 0),
+            int(status.get("raw_mem_payload_size") or 0),
+            int(read_bytes),
+        )
+        available &= ~7
+        raw = ctrl_la_raw_mem_read(dev, 0, available, args.control_chunk_size)
+    finally:
+        ctrl_la_pattern_clock_stop(dev)
+
+    results = validate_raw_pattern(raw)
+    passed = all(item["error_pct"] <= args.max_error_pct for item in results)
+    print("la-raw-pattern-status:", status)
+    print(
+        f"raw_read_bytes={len(raw)} samples={(len(raw) // 8) * 4} "
+        f"pass={int(passed)} max_error_pct={args.max_error_pct}"
+    )
+    for item in results:
+        print(
+            f"{item['name']} freq={item['freq_hz']} half_period={item['half_period']} "
+            f"errors={item['errors']}/{item['samples']} "
+            f"error_pct={item['error_pct']:.3f} phase={item['phase']} invert={item['invert']}"
+        )
+    if not passed:
+        raise SystemExit(2)
 
 
 def la_bench_raw_mem(args):
@@ -1617,6 +1764,7 @@ def main():
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-pack-bench",
         "la-bench-rx", "la-bench-raw-mem",
+        "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
         "la-debug-reorder",
         "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
@@ -1649,6 +1797,12 @@ def main():
     parser.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
                         default=4096,
                         help="PARLIO receive size for la-bench-raw-mem only")
+    parser.add_argument("--base-hz", type=int, default=20_000_000,
+                        help="base frequency for LA pattern clock output on GPIO26")
+    parser.add_argument("--read-bytes", type=int, default=64 * 1024,
+                        help="bytes to read back from raw memory for validation")
+    parser.add_argument("--max-error-pct", type=float, default=5.0,
+                        help="maximum per-channel validation error percentage")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
                         help="control transfer chunk size for LA debug capture readback")
     parser.add_argument("--raw-output",
@@ -1739,6 +1893,15 @@ def main():
         return
     if args.direction == "la-bench-raw-mem":
         la_bench_raw_mem(args)
+        return
+    if args.direction == "la-pattern-clock-start":
+        la_pattern_clock_start(args)
+        return
+    if args.direction == "la-pattern-clock-stop":
+        la_pattern_clock_stop(args)
+        return
+    if args.direction == "la-raw-pattern-verify":
+        la_raw_pattern_verify(args)
         return
     if args.direction == "usb-debug-status":
         dev = find_device(claim=False, configure=False)

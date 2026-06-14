@@ -8,6 +8,7 @@
 #include "driver/gpio.h"
 #include "driver/bitscrambler.h"
 #include "driver/dedic_gpio.h"
+#include "driver/ledc.h"
 #include "driver/parlio_rx.h"
 #include "hbprobe_dedicated_io.h"
 #include "hbprobe_dap.h"
@@ -51,7 +52,9 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_USB_AGGREGATE_MAX_FRAMES 8U
 #define HBPROBE_LA_USB_AGGREGATE_WAIT_TICKS pdMS_TO_TICKS(2)
 #define HBPROBE_LA_USB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
-#define HBPROBE_LA_RX_CLK_OUT_GPIO GPIO_NUM_26
+#define HBPROBE_LA_RX_CLK_OUT_GPIO GPIO_NUM_23
+#define HBPROBE_LA_PATTERN_CLOCK_COUNT 4U
+#define HBPROBE_LA_PATTERN_CLOCK_BASE_HZ (20U * 1000U * 1000U)
 #define HBPROBE_LA_AUTO_RAW_SAFE_BYTES_PER_SEC (20U * 1024U * 1024U)
 #define HBPROBE_LA_COMP_RLE_QUEUE_ATTEMPT_THRESHOLD_PCT 50U
 #define HBPROBE_LA_COMP_QUEUE_FORCE_THRESHOLD_PCT 75U
@@ -271,6 +274,14 @@ static const gpio_num_t s_la_loopback_gpios[4] = {
     GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_28, GPIO_NUM_29,
 };
 
+static const ledc_timer_t s_pattern_clock_timers[HBPROBE_LA_PATTERN_CLOCK_COUNT] = {
+    LEDC_TIMER_0, LEDC_TIMER_1, LEDC_TIMER_2, LEDC_TIMER_3,
+};
+
+static const ledc_channel_t s_pattern_clock_channels[HBPROBE_LA_PATTERN_CLOCK_COUNT] = {
+    LEDC_CHANNEL_0, LEDC_CHANNEL_1, LEDC_CHANNEL_2, LEDC_CHANNEL_3,
+};
+
 static QueueHandle_t s_raw_free_q;
 static QueueHandle_t s_raw_ready_q;
 static QueueHandle_t s_comp_free_q;
@@ -322,6 +333,8 @@ static uint32_t s_pattern_frequency_hz;
 static uint32_t s_pattern_value_mask;
 static uint32_t s_pattern_step;
 static bool s_pattern_enabled;
+static bool s_pattern_clock_enabled;
+static uint32_t s_pattern_clock_base_hz;
 static dedic_gpio_bundle_handle_t s_pattern_dedicated_bundle;
 static uint32_t s_pattern_dedicated_out_mask;
 static uint32_t s_pattern_dedicated_out_offset;
@@ -368,9 +381,11 @@ static uint32_t s_raw_mem_receive_call_result;
 static volatile uint32_t s_raw_mem_first_callback_seen;
 static uint32_t s_raw_mem_est_descriptor_count;
 static uint32_t s_raw_mem_est_descriptor_max_len;
+static uint8_t s_raw_mem_read_bounce[1024];
 
 static esp_err_t hbprobe_la_stop(void);
 static void hbprobe_la_raw_mem_stop_task(void *arg);
+static esp_err_t hbprobe_la_pattern_stop(void);
 
 static bool hbprobe_la_raw_mem_rx_bytes_valid(uint32_t rx_bytes)
 {
@@ -405,6 +420,20 @@ static void hbprobe_la_raw_mem_setup_reset(void)
     s_raw_mem_first_callback_seen = 0;
     s_raw_mem_est_descriptor_count = 0;
     s_raw_mem_est_descriptor_max_len = 0;
+}
+
+static void hbprobe_la_raw_mem_release_capture_buffers(void)
+{
+    heap_caps_free(s_raw_mem_buffer);
+    s_raw_mem_buffer = NULL;
+    s_raw_mem_buffer_bytes = 0;
+    s_raw_mem_write_offset = 0;
+
+    heap_caps_free(s_raw_mem_direct_payload);
+    s_raw_mem_direct_payload = NULL;
+    s_raw_mem_direct_payload_bytes = 0;
+    s_raw_mem_direct_payload_caps = 0;
+    s_raw_mem_last_edata_addr = 0;
 }
 
 static void hbprobe_la_raw_mem_setup_error(esp_err_t err, uint32_t line)
@@ -2124,6 +2153,12 @@ static esp_err_t hbprobe_la_raw_mem_set_buffer(uint32_t buffer_bytes)
         s_raw_mem_requested_buffer_bytes = 0;
         return ESP_OK;
     }
+    heap_caps_free(s_raw_mem_direct_payload);
+    s_raw_mem_direct_payload = NULL;
+    s_raw_mem_direct_payload_bytes = 0;
+    s_raw_mem_direct_payload_caps = 0;
+    s_raw_mem_last_edata_addr = 0;
+
     buffer_bytes = (buffer_bytes + HBPROBE_LA_CACHE_LINE_SIZE - 1U) &
                    ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
     if (s_raw_mem_buffer != NULL && s_raw_mem_buffer_bytes == buffer_bytes) {
@@ -2147,6 +2182,40 @@ static esp_err_t hbprobe_la_raw_mem_set_buffer(uint32_t buffer_bytes)
              " caps=SPIRAM|8BIT align=%u",
              s_raw_mem_buffer, s_raw_mem_buffer_bytes, HBPROBE_LA_CACHE_LINE_SIZE);
     return ESP_OK;
+}
+
+static const uint8_t *hbprobe_la_raw_mem_read_ptr(uint32_t offset, uint32_t *length)
+{
+    const uint8_t *base = NULL;
+    uint64_t valid_len = 0;
+    uint32_t capacity = 0;
+
+    if (s_raw_mem_direct_payload != NULL && s_raw_mem_direct_payload_bytes > 0U) {
+        base = s_raw_mem_direct_payload;
+        capacity = s_raw_mem_direct_payload_bytes;
+        valid_len = s_counters.raw_mem_bytes_observed;
+        if (valid_len == 0U || valid_len > capacity) {
+            valid_len = capacity;
+        }
+    } else if (s_raw_mem_buffer != NULL && s_raw_mem_buffer_bytes > 0U) {
+        base = s_raw_mem_buffer;
+        capacity = s_raw_mem_buffer_bytes;
+        valid_len = s_counters.raw_mem_bytes_captured;
+        if (valid_len == 0U || valid_len > capacity) {
+            valid_len = capacity;
+        }
+    }
+
+    if (base == NULL || offset >= valid_len) {
+        *length = 0;
+        return NULL;
+    }
+
+    uint64_t available = valid_len - offset;
+    if (*length > available) {
+        *length = (uint32_t)available;
+    }
+    return base + offset;
 }
 
 static esp_err_t hbprobe_la_raw_mem_set_direct_buffer(uint32_t buffer_bytes)
@@ -2192,6 +2261,11 @@ static esp_err_t hbprobe_la_raw_mem_alloc_direct_payload(hbprobe_la_bench_mode_t
         s_raw_mem_psram_largest_before =
             heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
+    heap_caps_free(s_raw_mem_buffer);
+    s_raw_mem_buffer = NULL;
+    s_raw_mem_buffer_bytes = 0;
+    s_raw_mem_write_offset = 0;
+
     heap_caps_free(s_raw_mem_direct_payload);
     s_raw_mem_direct_payload = NULL;
     s_raw_mem_direct_payload_bytes = 0;
@@ -2403,6 +2477,7 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         return ESP_ERR_INVALID_STATE;
     }
 
+    hbprobe_la_raw_mem_release_capture_buffers();
     hbprobe_la_raw_mem_setup_reset();
     ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)), TAG, "wait USB idle failed");
     ESP_RETURN_ON_ERROR(hbprobe_la_alloc_buffers(), TAG, "alloc LA buffers failed");
@@ -2489,6 +2564,9 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
                               mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM ||
                               hbprobe_la_bench_mode_is_raw_mem_direct(mode);
     const bool raw_mem_direct_mode = hbprobe_la_bench_mode_is_raw_mem_direct(mode);
+    if (!raw_mem_mode || mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY) {
+        hbprobe_la_raw_mem_release_capture_buffers();
+    }
     if (raw_mem_direct_mode) {
         hbprobe_la_raw_mem_setup_reset();
     } else {
@@ -2749,17 +2827,7 @@ static esp_err_t hbprobe_la_stop(void)
                     hbprobe_la_checksum32(s_raw_mem_direct_payload, checksum_len);
             }
         }
-        if (stopping_bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) {
-            heap_caps_free(s_raw_mem_buffer);
-            s_raw_mem_buffer = NULL;
-            s_raw_mem_buffer_bytes = 0;
-            s_raw_mem_write_offset = 0;
-        }
         if (hbprobe_la_bench_mode_is_raw_mem_direct(stopping_bench_mode)) {
-            heap_caps_free(s_raw_mem_direct_payload);
-            s_raw_mem_direct_payload = NULL;
-            s_raw_mem_direct_payload_bytes = 0;
-            s_raw_mem_direct_payload_caps = 0;
             s_raw_mem_last_edata_addr = 0;
             s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_STOP_DONE;
         }
@@ -2916,7 +2984,7 @@ static esp_err_t hbprobe_la_pattern_stop(void);
 
 static esp_err_t hbprobe_la_loopback_set(bool enabled, uint32_t value_mask)
 {
-    if (enabled && s_pattern_enabled) {
+    if (enabled && (s_pattern_enabled || s_pattern_clock_enabled)) {
         esp_err_t stop_ret = hbprobe_la_pattern_stop();
         if (stop_ret != ESP_OK) {
             return stop_ret;
@@ -2977,6 +3045,65 @@ static void hbprobe_la_loopback_get_info(hbprobe_la_loopback_info_t *info)
     info->gpio1 = s_la_loopback_gpios[1];
     info->gpio2 = s_la_loopback_gpios[2];
     info->gpio3 = s_la_loopback_gpios[3];
+}
+
+static void hbprobe_la_pattern_clock_stop(void)
+{
+    for (uint32_t i = 0; i < HBPROBE_LA_PATTERN_CLOCK_COUNT; i++) {
+        (void)ledc_stop(LEDC_LOW_SPEED_MODE, s_pattern_clock_channels[i], 0);
+    }
+    s_pattern_clock_enabled = false;
+    s_pattern_clock_base_hz = 0;
+}
+
+static esp_err_t hbprobe_la_pattern_clock_start(uint32_t base_hz)
+{
+    if (base_hz == 0U) {
+        base_hz = HBPROBE_LA_PATTERN_CLOCK_BASE_HZ;
+    }
+    if (base_hz != HBPROBE_LA_PATTERN_CLOCK_BASE_HZ) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    (void)hbprobe_la_pattern_stop();
+    hbprobe_swd_io_mode_set(HBPROBE_SWD_IO_GPIO_ONLY, 0);
+
+    esp_err_t ret = ESP_OK;
+    for (uint32_t i = 0; i < HBPROBE_LA_PATTERN_CLOCK_COUNT; i++) {
+        uint32_t freq_hz = base_hz >> i;
+        ledc_timer_config_t timer_cfg = {
+            .speed_mode = LEDC_LOW_SPEED_MODE,
+            .duty_resolution = LEDC_TIMER_1_BIT,
+            .timer_num = s_pattern_clock_timers[i],
+            .freq_hz = freq_hz,
+            .clk_cfg = LEDC_USE_PLL_DIV_CLK,
+        };
+        ret = ledc_timer_config(&timer_cfg);
+        if (ret != ESP_OK) {
+            hbprobe_la_pattern_clock_stop();
+            return ret;
+        }
+
+        ledc_channel_config_t chan_cfg = {
+            .gpio_num = s_la_loopback_gpios[i],
+            .speed_mode = LEDC_LOW_SPEED_MODE,
+            .channel = s_pattern_clock_channels[i],
+            .timer_sel = s_pattern_clock_timers[i],
+            .duty = 1,
+            .hpoint = 0,
+            .sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD,
+        };
+        ret = ledc_channel_config(&chan_cfg);
+        if (ret != ESP_OK) {
+            hbprobe_la_pattern_clock_stop();
+            return ret;
+        }
+        (void)gpio_set_drive_capability(s_la_loopback_gpios[i], GPIO_DRIVE_CAP_3);
+    }
+
+    s_pattern_clock_enabled = true;
+    s_pattern_clock_base_hz = base_hz;
+    return ESP_OK;
 }
 
 static void hbprobe_la_pattern_drive(uint32_t value_mask)
@@ -3110,6 +3237,8 @@ static esp_err_t hbprobe_la_pattern_dedicated_try_init(void)
 
 static esp_err_t hbprobe_la_pattern_stop(void)
 {
+    hbprobe_la_pattern_clock_stop();
+
     if (s_pattern_timer != NULL) {
         (void)esp_timer_stop(s_pattern_timer);
     }
@@ -3617,6 +3746,34 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         esp_err_t ret = hbprobe_la_raw_mem_set_setup_only(request->wValue != 0U);
         s_counters.last_error = (uint32_t)ret;
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_PATTERN_CLOCK_START: {
+        uint32_t base_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_pattern_clock_start(base_hz);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_PATTERN_CLOCK_STOP: {
+        hbprobe_la_pattern_clock_stop();
+        return tud_control_status(rhport, request);
+    }
+
+    case HBPROBE_REQ_LA_RAW_MEM_READ: {
+        if (s_active) {
+            return false;
+        }
+        uint32_t offset = ((uint32_t)request->wValue << 16) | request->wIndex;
+        uint32_t length = request->wLength;
+        if (length > sizeof(s_raw_mem_read_bounce)) {
+            length = sizeof(s_raw_mem_read_bounce);
+        }
+        const uint8_t *src = hbprobe_la_raw_mem_read_ptr(offset, &length);
+        if (length > 0U && src != NULL) {
+            memcpy(s_raw_mem_read_bounce, src, length);
+        }
+        return tud_control_xfer(rhport, request, s_raw_mem_read_bounce, (uint16_t)length);
     }
 
     case HBPROBE_REQ_LA_RAW_MEM_COUNT_START: {
