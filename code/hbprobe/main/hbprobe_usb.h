@@ -649,6 +649,16 @@ typedef struct __attribute__((packed)) {
     uint32_t channel_raw_len;
     uint32_t generation_us;
     uint32_t last_error;
+    uint32_t codec_impl;
+    uint32_t entropy_sample_units;
+    uint32_t entropy_raw_channel_count;
+    uint32_t entropy_raw_channel_mask;
+    uint32_t unit_rle_channel_count;
+    uint32_t unit_rle_channel_mask;
+    uint32_t unit_rle_mixed_unit_count;
+    uint32_t unit_rle_transition_count;
+    uint32_t entropy_estimated_runs_max;
+    uint32_t entropy_estimated_runs_min;
 } hbprobe_la_rle_bench_info_t;
 
 #define HBPROBE_LA_RLE_BENCH_MAGIC 0x4C415242u

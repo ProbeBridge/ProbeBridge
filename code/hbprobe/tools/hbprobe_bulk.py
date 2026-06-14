@@ -138,6 +138,11 @@ LA_RLE_SCENARIOS = {
     "spi-dense": 1,
 }
 
+LA_RLE_IMPLS = {
+    "bitwise": 0,
+    "entropy-fast": 1,
+}
+
 CTRL_OUT = 0x40
 CTRL_IN = 0xC0
 
@@ -159,7 +164,7 @@ LA_STATUS_FMT = (
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
-LA_RLE_BENCH_FMT = "<" + ("I" * 53)
+LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -739,6 +744,11 @@ def ctrl_la_rle_bench(dev, layout, scenario, timeout_ms=None):
         "min_channel_runs", "max_channel_runs", "ch0_cs_runs", "ch1_sck_runs",
         "ch2_mosi_runs", "ch3_miso_runs", "channel_raw_len",
         "generation_us", "last_error",
+        "codec_impl", "entropy_sample_units", "entropy_raw_channel_count",
+        "entropy_raw_channel_mask", "unit_rle_channel_count",
+        "unit_rle_channel_mask", "unit_rle_mixed_unit_count",
+        "unit_rle_transition_count", "entropy_estimated_runs_max",
+        "entropy_estimated_runs_min",
     )
     return dict(zip(keys, values))
 
@@ -1371,6 +1381,7 @@ def la_rle_bench(args):
     ctrl_la_rle_bench_config(dev, 5, args.spi_burst_bytes)
     ctrl_la_rle_bench_config(dev, 6, args.spi_gap_bits)
     ctrl_la_rle_bench_config(dev, 7, args.psram_buffer_bytes)
+    ctrl_la_rle_bench_config(dev, 8, LA_RLE_IMPLS[args.rle_impl])
     info = ctrl_la_rle_bench(dev, layout, scenario, max(args.timeout_ms, 10000))
     print("la-rle-bench:", info)
     if info["last_error"] != 0:
@@ -1378,6 +1389,7 @@ def la_rle_bench(args):
 
     print(
         f"layout={args.rle_layout} scenario={args.rle_scenario} "
+        f"impl={args.rle_impl} "
         f"sample_rate={hz3(info['sample_rate_hz'])} spi_clock={hz3(info['spi_clock_hz'])} "
         f"active_channels={info['active_channels']} lanes={info['spi_lane_count']} "
         f"burst={info['spi_burst_bytes']}B gap={info['spi_gap_bits']}bits"
@@ -1411,6 +1423,15 @@ def la_rle_bench(args):
         f"{info['max_channel_runs']} "
         f"ch0(cs)={info['ch0_cs_runs']} ch1(sck)={info['ch1_sck_runs']} "
         f"ch2(mosi)={info['ch2_mosi_runs']} ch3(miso)={info['ch3_miso_runs']}"
+    )
+    print(
+        f"codec impl={info['codec_impl']} entropy_units={info['entropy_sample_units']} "
+        f"entropy_raw={info['entropy_raw_channel_count']} mask=0x{info['entropy_raw_channel_mask']:04x} "
+        f"unit_rle={info['unit_rle_channel_count']} mask=0x{info['unit_rle_channel_mask']:04x} "
+        f"unit_mixed={info['unit_rle_mixed_unit_count']} "
+        f"unit_transitions={info['unit_rle_transition_count']} "
+        f"estimated_runs min/max={info['entropy_estimated_runs_min']}/"
+        f"{info['entropy_estimated_runs_max']}"
     )
     print(
         f"psram buffer={info['psram_buffer_bytes']}B written={info['psram_bytes_written']}B "
@@ -2919,6 +2940,8 @@ def main():
                         help="synthetic BitScrambler layout model for la-rle-bench")
     parser.add_argument("--rle-scenario", choices=sorted(LA_RLE_SCENARIOS), default="spi-dense",
                         help="synthetic protocol waveform for la-rle-bench")
+    parser.add_argument("--rle-impl", choices=sorted(LA_RLE_IMPLS), default="bitwise",
+                        help="codec implementation for la-rle-bench")
     parser.add_argument("--active-channels", type=int, default=16,
                         help="active channel count for la-rle-bench")
     parser.add_argument("--spi-clock-hz", type=int, default=10_000_000,

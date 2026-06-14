@@ -85,6 +85,11 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_RLE_BENCH_LAYOUT_16CH_4S 1U
 #define HBPROBE_LA_RLE_BENCH_LAYOUT_8CH_8S 2U
 #define HBPROBE_LA_RLE_BENCH_SCENARIO_SPI_DENSE 1U
+#define HBPROBE_LA_RLE_BENCH_CODEC_BITWISE 0U
+#define HBPROBE_LA_RLE_BENCH_CODEC_ENTROPY_FAST 1U
+#define HBPROBE_LA_RLE_BENCH_ENTROPY_SAMPLE_UNITS 128U
+#define HBPROBE_LA_RLE_BENCH_ENTROPY_RAW_RATIO_NUM 3U
+#define HBPROBE_LA_RLE_BENCH_ENTROPY_RAW_RATIO_DEN 4U
 #define HBPROBE_LA_RAW_MEM_DEFAULT_BUFFER_BYTES (4U * 1024U * 1024U)
 #define HBPROBE_LA_RAW_MEM_DEFAULT_RX_BYTES HBPROBE_LA_RAW_BLOCK_SIZE
 #define HBPROBE_LA_RAW_MEM_MAX_RX_BYTES 32768U
@@ -388,6 +393,7 @@ static uint32_t s_rle_bench_iterations = HBPROBE_LA_RLE_BENCH_DEFAULT_ITERATIONS
 static uint32_t s_rle_bench_spi_burst_bytes = HBPROBE_LA_RLE_BENCH_DEFAULT_SPI_BURST_BYTES;
 static uint32_t s_rle_bench_spi_gap_bits = HBPROBE_LA_RLE_BENCH_DEFAULT_SPI_GAP_BITS;
 static uint32_t s_rle_bench_psram_bytes = HBPROBE_LA_RLE_BENCH_DEFAULT_PSRAM_BYTES;
+static uint32_t s_rle_bench_codec_impl = HBPROBE_LA_RLE_BENCH_CODEC_BITWISE;
 static volatile hbprobe_la_bench_mode_t s_bench_mode;
 static uint32_t s_bench_raw_write_idx;
 static uint32_t s_bench_raw_blocks_seen;
@@ -1692,6 +1698,12 @@ static esp_err_t hbprobe_la_rle_bench_config(uint32_t selector, uint32_t value)
     case 7:
         s_rle_bench_psram_bytes = value ? value : HBPROBE_LA_RLE_BENCH_DEFAULT_PSRAM_BYTES;
         return ESP_OK;
+    case 8:
+        if (value > HBPROBE_LA_RLE_BENCH_CODEC_ENTROPY_FAST) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_rle_bench_codec_impl = value;
+        return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -1796,6 +1808,133 @@ static uint8_t hbprobe_la_rle_bench_bit_at(const uint8_t *raw, uint32_t layout,
         return (uint8_t)((raw[(sample >> 3) * 8U + channel] >> (sample & 7U)) & 1U);
     }
     return hbprobe_la_channel_bit_at(raw, sample, channel);
+}
+
+typedef struct {
+    uint8_t first;
+    uint8_t last;
+    uint8_t transitions;
+    uint8_t all_same;
+} hbprobe_la_rle_unit_lut_t;
+
+static hbprobe_la_rle_unit_lut_t s_rle_unit_lut4[2][16];
+static hbprobe_la_rle_unit_lut_t s_rle_unit_lut8[2][256];
+static bool s_rle_unit_lut_ready;
+
+static hbprobe_la_rle_unit_lut_t hbprobe_la_rle_bench_make_unit_lut(uint32_t value,
+                                                                    uint32_t bits,
+                                                                    uint32_t prev)
+{
+    hbprobe_la_rle_unit_lut_t out = { 0 };
+    out.first = (uint8_t)(value & 1U);
+    out.last = (uint8_t)((value >> (bits - 1U)) & 1U);
+    uint32_t current = prev & 1U;
+    for (uint32_t i = 0; i < bits; i++) {
+        const uint32_t bit = (value >> i) & 1U;
+        if (bit != current) {
+            out.transitions++;
+        }
+        current = bit;
+    }
+    out.all_same = (uint8_t)(out.first == out.last && out.transitions == (out.first != (prev & 1U) ? 1U : 0U));
+    return out;
+}
+
+static void hbprobe_la_rle_bench_init_unit_lut(void)
+{
+    if (s_rle_unit_lut_ready) {
+        return;
+    }
+    for (uint32_t prev = 0; prev < 2U; prev++) {
+        for (uint32_t value = 0; value < 16U; value++) {
+            s_rle_unit_lut4[prev][value] =
+                hbprobe_la_rle_bench_make_unit_lut(value, 4U, prev);
+        }
+        for (uint32_t value = 0; value < 256U; value++) {
+            s_rle_unit_lut8[prev][value] =
+                hbprobe_la_rle_bench_make_unit_lut(value, 8U, prev);
+        }
+    }
+    s_rle_unit_lut_ready = true;
+}
+
+static uint32_t hbprobe_la_rle_bench_bits_per_unit(uint32_t layout)
+{
+    return layout == HBPROBE_LA_RLE_BENCH_LAYOUT_8CH_8S ? 8U : 4U;
+}
+
+static uint8_t hbprobe_la_rle_bench_channel_unit(const uint8_t *raw, uint32_t layout,
+                                                 uint32_t unit, uint32_t channel)
+{
+    if (layout == HBPROBE_LA_RLE_BENCH_LAYOUT_8CH_8S) {
+        return raw[unit * 8U + channel];
+    }
+
+    const uint32_t pair = channel >> 1;
+    const uint32_t shift = (channel & 1U) << 2;
+    return (uint8_t)((raw[unit * 8U + pair] >> shift) & 0x0FU);
+}
+
+static const hbprobe_la_rle_unit_lut_t *hbprobe_la_rle_bench_unit_lut(uint32_t layout,
+                                                                      uint32_t prev,
+                                                                      uint32_t value)
+{
+    return layout == HBPROBE_LA_RLE_BENCH_LAYOUT_8CH_8S ?
+        &s_rle_unit_lut8[prev & 1U][value & 0xFFU] :
+        &s_rle_unit_lut4[prev & 1U][value & 0x0FU];
+}
+
+static bool hbprobe_la_rle_bench_entropy_force_raw(const uint8_t *raw, uint32_t layout,
+                                                   uint32_t sample_count,
+                                                   uint32_t channel,
+                                                   size_t raw_channel_len,
+                                                   hbprobe_la_rle_bench_info_t *info)
+{
+    hbprobe_la_rle_bench_init_unit_lut();
+    const uint32_t bits_per_unit = hbprobe_la_rle_bench_bits_per_unit(layout);
+    const uint32_t unit_count = sample_count / bits_per_unit;
+    if (unit_count == 0U) {
+        return false;
+    }
+
+    uint32_t limit = unit_count;
+    if (limit > HBPROBE_LA_RLE_BENCH_ENTROPY_SAMPLE_UNITS) {
+        limit = HBPROBE_LA_RLE_BENCH_ENTROPY_SAMPLE_UNITS;
+    }
+    if (info->entropy_sample_units == 0U || info->entropy_sample_units > limit) {
+        info->entropy_sample_units = limit;
+    }
+
+    uint32_t first_unit = hbprobe_la_rle_bench_channel_unit(raw, layout, 0, channel);
+    uint32_t prev = first_unit & 1U;
+    uint32_t transitions = 0;
+    uint32_t mixed_units = 0;
+    for (uint32_t unit = 0; unit < limit; unit++) {
+        const uint32_t value = hbprobe_la_rle_bench_channel_unit(raw, layout, unit, channel);
+        const hbprobe_la_rle_unit_lut_t *lut =
+            hbprobe_la_rle_bench_unit_lut(layout, prev, value);
+        transitions += lut->transitions;
+        if (!lut->all_same) {
+            mixed_units++;
+        }
+        prev = lut->last;
+    }
+
+    const uint32_t estimated_runs =
+        1U + (uint32_t)(((uint64_t)transitions * unit_count + limit - 1U) / limit);
+    if (info->entropy_estimated_runs_min == 0U ||
+        estimated_runs < info->entropy_estimated_runs_min) {
+        info->entropy_estimated_runs_min = estimated_runs;
+    }
+    if (estimated_runs > info->entropy_estimated_runs_max) {
+        info->entropy_estimated_runs_max = estimated_runs;
+    }
+
+    const bool mixed_too_high = mixed_units * 4U > limit;
+    const bool estimated_raw =
+        (uint64_t)estimated_runs * HBPROBE_LA_RLE_BENCH_ENTROPY_RAW_RATIO_DEN >=
+        (uint64_t)raw_channel_len * HBPROBE_LA_RLE_BENCH_ENTROPY_RAW_RATIO_NUM;
+    return mixed_too_high || estimated_raw;
 }
 
 static uint32_t hbprobe_la_rle_bench_count_runs(const uint8_t *raw, uint32_t layout,
@@ -1911,6 +2050,110 @@ static bool hbprobe_la_rle_bench_encode_channel(const uint8_t *raw, uint32_t lay
     return true;
 }
 
+static bool hbprobe_la_rle_bench_encode_channel_unit_lut(const uint8_t *raw, uint32_t layout,
+                                                         uint32_t sample_count,
+                                                         uint32_t channel,
+                                                         uint8_t *dst, size_t capacity,
+                                                         size_t raw_channel_len,
+                                                         size_t *encoded_len,
+                                                         uint8_t *initial_level,
+                                                         uint32_t *run_count,
+                                                         bool *aborted,
+                                                         hbprobe_la_rle_bench_info_t *info)
+{
+    *encoded_len = 0;
+    *initial_level = 0;
+    *run_count = 0;
+    *aborted = false;
+    if (sample_count == 0U) {
+        return true;
+    }
+
+    hbprobe_la_rle_bench_init_unit_lut();
+    const uint32_t bits_per_unit = hbprobe_la_rle_bench_bits_per_unit(layout);
+    const uint32_t unit_count = sample_count / bits_per_unit;
+    if (unit_count * bits_per_unit != sample_count) {
+        return hbprobe_la_rle_bench_encode_channel(raw, layout, sample_count, channel,
+                                                   dst, capacity, raw_channel_len,
+                                                   encoded_len, initial_level,
+                                                   run_count, aborted);
+    }
+
+    size_t offset = 0;
+    uint32_t current = hbprobe_la_rle_bench_channel_unit(raw, layout, 0, channel) & 1U;
+    uint32_t run = 0;
+    uint32_t runs = 0;
+    *initial_level = (uint8_t)current;
+
+    for (uint32_t unit = 0; unit < unit_count; unit++) {
+        const uint32_t value = hbprobe_la_rle_bench_channel_unit(raw, layout, unit, channel);
+        const hbprobe_la_rle_unit_lut_t *lut =
+            hbprobe_la_rle_bench_unit_lut(layout, current, value);
+        info->unit_rle_transition_count += lut->transitions;
+        if (lut->all_same) {
+            const uint32_t bit = lut->first;
+            if (run == 0U) {
+                current = bit;
+                run = bits_per_unit;
+            } else if (bit == current && run <= UINT32_MAX - bits_per_unit) {
+                run += bits_per_unit;
+            } else {
+                if (!hbprobe_la_varint_put(dst, capacity, &offset, run)) {
+                    return false;
+                }
+                runs++;
+                if (offset >= raw_channel_len) {
+                    *aborted = true;
+                    *encoded_len = offset;
+                    *run_count = runs;
+                    return true;
+                }
+                current = bit;
+                run = bits_per_unit;
+            }
+            continue;
+        }
+
+        info->unit_rle_mixed_unit_count++;
+        for (uint32_t bit_index = 0; bit_index < bits_per_unit; bit_index++) {
+            const uint32_t bit = (value >> bit_index) & 1U;
+            if (run == 0U) {
+                current = bit;
+                run = 1;
+            } else if (bit == current && run < UINT32_MAX) {
+                run++;
+            } else {
+                if (!hbprobe_la_varint_put(dst, capacity, &offset, run)) {
+                    return false;
+                }
+                runs++;
+                if (offset >= raw_channel_len) {
+                    *aborted = true;
+                    *encoded_len = offset;
+                    *run_count = runs;
+                    return true;
+                }
+                current = bit;
+                run = 1;
+            }
+        }
+    }
+
+    if (run != 0U) {
+        if (!hbprobe_la_varint_put(dst, capacity, &offset, run)) {
+            return false;
+        }
+        runs++;
+    }
+
+    *encoded_len = offset;
+    *run_count = runs;
+    if (offset >= raw_channel_len) {
+        *aborted = true;
+    }
+    return true;
+}
+
 static void hbprobe_la_rle_bench_write_frame_header(uint8_t *dst, uint32_t sequence,
                                                     uint32_t sample_rate_hz,
                                                     uint32_t channel_mask,
@@ -1966,15 +2209,38 @@ static bool hbprobe_la_rle_bench_encode_block(const uint8_t *raw, uint32_t raw_l
         uint8_t initial_level = 0;
         uint32_t run_count = 0;
         bool aborted = false;
-        if (!hbprobe_la_rle_bench_encode_channel(raw, layout, sample_count, ch,
-                                                 dst + off, capacity - off,
-                                                 raw_channel_len, &rle_len,
-                                                 &initial_level, &run_count,
-                                                 &aborted)) {
-            return false;
+        bool force_raw = false;
+        if (s_rle_bench_codec_impl == HBPROBE_LA_RLE_BENCH_CODEC_ENTROPY_FAST) {
+            force_raw = hbprobe_la_rle_bench_entropy_force_raw(raw, layout, sample_count,
+                                                               ch, raw_channel_len, info);
+            if (force_raw) {
+                info->entropy_raw_channel_count++;
+                info->entropy_raw_channel_mask |= (1UL << ch);
+            }
+        }
+        if (!force_raw) {
+            if (s_rle_bench_codec_impl == HBPROBE_LA_RLE_BENCH_CODEC_ENTROPY_FAST) {
+                info->unit_rle_channel_count++;
+                info->unit_rle_channel_mask |= (1UL << ch);
+                if (!hbprobe_la_rle_bench_encode_channel_unit_lut(raw, layout, sample_count,
+                                                                  ch, dst + off,
+                                                                  capacity - off,
+                                                                  raw_channel_len, &rle_len,
+                                                                  &initial_level,
+                                                                  &run_count, &aborted,
+                                                                  info)) {
+                    return false;
+                }
+            } else if (!hbprobe_la_rle_bench_encode_channel(raw, layout, sample_count, ch,
+                                                            dst + off, capacity - off,
+                                                            raw_channel_len, &rle_len,
+                                                            &initial_level, &run_count,
+                                                            &aborted)) {
+                return false;
+            }
         }
 
-        if (!aborted && rle_len < raw_channel_len) {
+        if (!force_raw && !aborted && rle_len < raw_channel_len) {
             hbprobe_la_write_channel_header(dst + channel_header_off, (uint8_t)ch,
                                             HBPROBE_LA_ENCODING_RLE, initial_level,
                                             (uint32_t)rle_len, run_count);
@@ -2016,6 +2282,7 @@ static esp_err_t hbprobe_la_run_rle_bench(uint32_t layout, uint32_t scenario,
     info->version = 1;
     info->layout = layout;
     info->scenario = scenario;
+    info->codec_impl = s_rle_bench_codec_impl;
 
     if (s_active) {
         info->last_error = (uint32_t)ESP_ERR_INVALID_STATE;
@@ -2146,6 +2413,15 @@ static esp_err_t hbprobe_la_run_rle_bench(uint32_t layout, uint32_t scenario,
     info->raw_fallback_channel_count = first_info.raw_fallback_channel_count;
     info->useful_channel_mask = first_info.useful_channel_mask;
     info->raw_fallback_channel_mask = first_info.raw_fallback_channel_mask;
+    info->entropy_sample_units = first_info.entropy_sample_units;
+    info->entropy_raw_channel_count = first_info.entropy_raw_channel_count;
+    info->entropy_raw_channel_mask = first_info.entropy_raw_channel_mask;
+    info->unit_rle_channel_count = first_info.unit_rle_channel_count;
+    info->unit_rle_channel_mask = first_info.unit_rle_channel_mask;
+    info->unit_rle_mixed_unit_count = first_info.unit_rle_mixed_unit_count;
+    info->unit_rle_transition_count = first_info.unit_rle_transition_count;
+    info->entropy_estimated_runs_max = first_info.entropy_estimated_runs_max;
+    info->entropy_estimated_runs_min = first_info.entropy_estimated_runs_min;
     info->compression_ratio_x1000 = info->rle_frame_len ?
         (uint32_t)(((uint64_t)info->raw_frame_len * 1000ULL) / info->rle_frame_len) : 0U;
     info->encoded_bytes_per_sec = info->rle_frame_len ?
