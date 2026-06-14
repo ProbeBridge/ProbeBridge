@@ -129,7 +129,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 18) + "Q" + ("I" * 13)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 18) + "Q" + ("I" * 13) + ("Q" * 11)
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -340,6 +340,13 @@ def ctrl_la_status(dev):
         "raw_mem_receive_call_entered", "raw_mem_receive_call_result",
         "raw_mem_first_callback_seen", "raw_mem_est_descriptor_count",
         "raw_mem_est_descriptor_max_len",
+        "raw_mem_start_call_us", "raw_mem_first_callback_us",
+        "raw_mem_last_callback_us", "raw_mem_stop_request_us",
+        "raw_mem_stop_done_us", "raw_mem_bytes_at_first_callback",
+        "raw_mem_bytes_at_last_callback", "raw_mem_theoretical_bytes_per_sec",
+        "raw_mem_callback_window_bytes_per_sec",
+        "raw_mem_start_to_stop_request_bytes_per_sec",
+        "raw_mem_start_to_done_bytes_per_sec",
     )
     return dict(zip(keys, values))
 
@@ -1299,6 +1306,25 @@ def la_bench_raw_mem(args):
         f"{status.get('callback_max_us')} "
         f"checksum=0x{status.get('raw_mem_checksum', 0):08x}"
     )
+    print(
+        "raw-mem-rate-accounting:",
+        f"theoretical={rate3(status.get('raw_mem_theoretical_bytes_per_sec'))}",
+        f"callback_window={rate3(status.get('raw_mem_callback_window_bytes_per_sec'))}",
+        f"start_to_stop_request={rate3(status.get('raw_mem_start_to_stop_request_bytes_per_sec'))}",
+        f"start_to_done={rate3(status.get('raw_mem_start_to_done_bytes_per_sec'))}",
+    )
+    print(
+        "raw-mem-timing:",
+        f"start_call_us={status.get('raw_mem_start_call_us')}",
+        f"first_callback_us={status.get('raw_mem_first_callback_us')}",
+        f"last_callback_us={status.get('raw_mem_last_callback_us')}",
+        f"stop_request_us={status.get('raw_mem_stop_request_us')}",
+        f"stop_done_us={status.get('raw_mem_stop_done_us')}",
+        f"bytes_first_cb={status.get('raw_mem_bytes_at_first_callback')}",
+        f"bytes_last_cb={status.get('raw_mem_bytes_at_last_callback')}",
+        "callback_window_bytes=bytes_last_cb-bytes_first_cb "
+        "(excludes the first completed callback block and includes the last callback block)",
+    )
 
 
 def ctrl_set_swd_delay(dev, selector, delay):
@@ -1565,6 +1591,11 @@ def rate_line(name, total, elapsed):
     mib = total / (1024 * 1024)
     mb_per_s = total / elapsed / 1_000_000
     return f"{name}: {mib:.2f} MiB in {elapsed:.3f}s, {mb_per_s:.2f} MB/s"
+
+
+def rate3(value):
+    value = int(value or 0)
+    return f"{value} B/s, {value / 1_000_000:.3f} MB/s, {value / 1_048_576:.3f} MiB/s"
 
 
 def test_out_ep(interface, ep_out, label, seconds, chunk_size, timeout_ms):

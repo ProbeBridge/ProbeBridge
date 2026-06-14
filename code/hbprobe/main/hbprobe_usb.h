@@ -254,6 +254,17 @@ typedef struct __attribute__((packed)) {
     uint32_t raw_mem_first_callback_seen;
     uint32_t raw_mem_est_descriptor_count;
     uint32_t raw_mem_est_descriptor_max_len;
+    uint64_t raw_mem_start_call_us;
+    uint64_t raw_mem_first_callback_us;
+    uint64_t raw_mem_last_callback_us;
+    uint64_t raw_mem_stop_request_us;
+    uint64_t raw_mem_stop_done_us;
+    uint64_t raw_mem_bytes_at_first_callback;
+    uint64_t raw_mem_bytes_at_last_callback;
+    uint64_t raw_mem_theoretical_bytes_per_sec;
+    uint64_t raw_mem_callback_window_bytes_per_sec;
+    uint64_t raw_mem_start_to_stop_request_bytes_per_sec;
+    uint64_t raw_mem_start_to_done_bytes_per_sec;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
