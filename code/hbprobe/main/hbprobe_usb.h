@@ -40,6 +40,7 @@
 #define HBPROBE_REQ_GPIO_PIN_READ 0x10
 #define HBPROBE_REQ_BOOT_ROM_EP0 0x11
 #define HBPROBE_REQ_USB_DEBUG_STATUS 0x12
+#define HBPROBE_REQ_PSRAM_BENCH 0x13
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -130,6 +131,37 @@ typedef struct __attribute__((packed)) {
 } hbprobe_usb_debug_status_t;
 
 #define HBPROBE_USB_DEBUG_STATUS_MAGIC 0x48425547u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t buffer_bytes;
+    uint32_t iterations;
+    uint32_t psram_free_before;
+    uint32_t psram_largest_before;
+    uint32_t psram_free_after;
+    uint32_t psram_largest_after;
+    uint32_t internal_free_before;
+    uint32_t internal_largest_before;
+    uint32_t internal_chunk_bytes;
+    uint32_t alloc_error;
+    uint32_t checksum;
+    uint64_t write32_us;
+    uint64_t write32_bytes;
+    uint64_t read32_us;
+    uint64_t read32_bytes;
+    uint64_t memset_us;
+    uint64_t memset_bytes;
+    uint64_t memcpy_psram_to_internal_us;
+    uint64_t memcpy_psram_to_internal_bytes;
+    uint64_t memcpy_internal_to_psram_us;
+    uint64_t memcpy_internal_to_psram_bytes;
+    uint64_t memcpy_psram_to_psram_us;
+    uint64_t memcpy_psram_to_psram_bytes;
+} hbprobe_psram_bench_result_t;
+
+#define HBPROBE_PSRAM_BENCH_MAGIC 0x48504250u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

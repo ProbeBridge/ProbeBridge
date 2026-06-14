@@ -8,6 +8,7 @@
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_ldo_regulator.h"
 #include "esp_rom_sys.h"
@@ -93,6 +94,159 @@ static DMA_ATTR DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
 static uint8_t s_dap_req_shadow[DAP_PACKET_SIZE] __attribute__((aligned(4)));
 static volatile bool s_dap_response_idle = true;
 static esp_ldo_channel_handle_t s_ldo_vo4;
+
+static uint64_t hbprobe_elapsed_us(int64_t start_us, int64_t end_us)
+{
+    return end_us > start_us ? (uint64_t)(end_us - start_us) : 1U;
+}
+
+static uint32_t hbprobe_psram_bench_limit_buffer_bytes(uint32_t requested)
+{
+    if (requested < 64U * 1024U) {
+        requested = 64U * 1024U;
+    }
+    if (requested > 24U * 1024U * 1024U) {
+        requested = 24U * 1024U * 1024U;
+    }
+    return requested & ~63U;
+}
+
+static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
+                                hbprobe_psram_bench_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic = HBPROBE_PSRAM_BENCH_MAGIC;
+    out->version = 1;
+    out->buffer_bytes = hbprobe_psram_bench_limit_buffer_bytes(buffer_bytes);
+    out->iterations = iterations == 0U ? 3U : iterations;
+    if (out->iterations > 20U) {
+        out->iterations = 20U;
+    }
+
+    out->psram_free_before = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->psram_largest_before =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->internal_free_before =
+        (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    out->internal_largest_before =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+    uint8_t *psram_a = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, out->buffer_bytes,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!psram_a) {
+        out->alloc_error = 1;
+        return;
+    }
+    uint8_t *psram_b = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, out->buffer_bytes,
+                                               MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!psram_b) {
+        out->alloc_error = 2;
+    }
+
+    size_t chunk_bytes = 64U * 1024U;
+    uint8_t *internal = NULL;
+    while (chunk_bytes >= 4U * 1024U) {
+        internal = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, chunk_bytes,
+                                           MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (internal) {
+            break;
+        }
+        chunk_bytes /= 2U;
+    }
+    if (!internal) {
+        out->alloc_error |= 4U;
+    } else {
+        out->internal_chunk_bytes = (uint32_t)chunk_bytes;
+        memset(internal, 0x5a, chunk_bytes);
+    }
+
+    const uint32_t words = out->buffer_bytes / sizeof(uint32_t);
+    volatile uint32_t *psram_words = (volatile uint32_t *)psram_a;
+    uint32_t checksum = 0;
+
+    int64_t t0 = esp_timer_get_time();
+    for (uint32_t iter = 0; iter < out->iterations; iter++) {
+        uint32_t seed = 0x9e3779b9U + iter;
+        for (uint32_t i = 0; i < words; i++) {
+            psram_words[i] = seed ^ i;
+        }
+    }
+    int64_t t1 = esp_timer_get_time();
+    out->write32_us = hbprobe_elapsed_us(t0, t1);
+    out->write32_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+
+    t0 = esp_timer_get_time();
+    for (uint32_t iter = 0; iter < out->iterations; iter++) {
+        uint32_t local = 0;
+        for (uint32_t i = 0; i < words; i++) {
+            local ^= psram_words[i] + (i * 17U);
+        }
+        checksum ^= local + iter;
+    }
+    t1 = esp_timer_get_time();
+    out->read32_us = hbprobe_elapsed_us(t0, t1);
+    out->read32_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+    out->checksum = checksum;
+
+    t0 = esp_timer_get_time();
+    for (uint32_t iter = 0; iter < out->iterations; iter++) {
+        memset(psram_a, (int)(0xa5U + iter), out->buffer_bytes);
+    }
+    t1 = esp_timer_get_time();
+    out->memset_us = hbprobe_elapsed_us(t0, t1);
+    out->memset_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+
+    if (internal) {
+        t0 = esp_timer_get_time();
+        for (uint32_t iter = 0; iter < out->iterations; iter++) {
+            for (uint32_t off = 0; off < out->buffer_bytes; off += (uint32_t)chunk_bytes) {
+                uint32_t len = out->buffer_bytes - off;
+                if (len > chunk_bytes) {
+                    len = (uint32_t)chunk_bytes;
+                }
+                memcpy(internal, psram_a + off, len);
+                checksum ^= internal[(len - 1U) & ~(uint32_t)3U];
+            }
+        }
+        t1 = esp_timer_get_time();
+        out->memcpy_psram_to_internal_us = hbprobe_elapsed_us(t0, t1);
+        out->memcpy_psram_to_internal_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+
+        t0 = esp_timer_get_time();
+        for (uint32_t iter = 0; iter < out->iterations; iter++) {
+            internal[0] = (uint8_t)iter;
+            for (uint32_t off = 0; off < out->buffer_bytes; off += (uint32_t)chunk_bytes) {
+                uint32_t len = out->buffer_bytes - off;
+                if (len > chunk_bytes) {
+                    len = (uint32_t)chunk_bytes;
+                }
+                memcpy(psram_a + off, internal, len);
+            }
+        }
+        t1 = esp_timer_get_time();
+        out->memcpy_internal_to_psram_us = hbprobe_elapsed_us(t0, t1);
+        out->memcpy_internal_to_psram_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+    }
+
+    if (psram_b) {
+        t0 = esp_timer_get_time();
+        for (uint32_t iter = 0; iter < out->iterations; iter++) {
+            memcpy(psram_b, psram_a, out->buffer_bytes);
+            checksum ^= psram_b[(out->buffer_bytes - 1U) & ~(uint32_t)3U];
+        }
+        t1 = esp_timer_get_time();
+        out->memcpy_psram_to_psram_us = hbprobe_elapsed_us(t0, t1);
+        out->memcpy_psram_to_psram_bytes = (uint64_t)out->buffer_bytes * out->iterations;
+    }
+    out->checksum ^= checksum;
+
+    heap_caps_free(internal);
+    heap_caps_free(psram_b);
+    heap_caps_free(psram_a);
+    out->psram_free_after = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    out->psram_largest_after =
+        (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
 
 static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
 {
@@ -515,6 +669,16 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         static hbprobe_swd_delay_status_t status;
         hbprobe_swd_delay_override_get(&status);
         return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
+    case HBPROBE_REQ_PSRAM_BENCH: {
+        static hbprobe_psram_bench_result_t result;
+        uint32_t buffer_bytes = (uint32_t)request->wValue * 1024U;
+        if (buffer_bytes == 0U) {
+            buffer_bytes = 8U * 1024U * 1024U;
+        }
+        hbprobe_psram_bench(buffer_bytes, request->wIndex, &result);
+        return tud_control_xfer(rhport, request, &result, sizeof(result));
     }
 
     case HBPROBE_REQ_GET_SWD_SPI_STATUS: {

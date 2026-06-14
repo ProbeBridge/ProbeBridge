@@ -46,6 +46,7 @@ REQ_GPIO_PIN_TEST = 0x0F
 REQ_GPIO_PIN_READ = 0x10
 REQ_BOOT_ROM_EP0 = 0x11
 REQ_USB_DEBUG_STATUS = 0x12
+REQ_PSRAM_BENCH = 0x13
 REQ_LA_START = 0x30
 REQ_LA_STOP = 0x31
 REQ_LA_STATUS = 0x32
@@ -143,6 +144,8 @@ LA_STATUS_FMT = (
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
+PSRAM_BENCH_FMT = "<IHH" + ("I" * 11) + ("Q" * 12)
+PSRAM_BENCH_MAGIC = 0x48504250
 LA_STREAM_SAFE_BYTES_PER_SEC = 20 * 1024 * 1024
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
@@ -238,6 +241,33 @@ def ctrl_usb_debug_status(dev):
         "la_open_calls", "last_open_itf", "last_open_num_eps",
         "last_open_return_len", "last_open_failed_ep", "opened_out_ep_mask",
         "opened_in_ep_mask",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_psram_bench(dev, buffer_bytes, iterations):
+    buffer_kib = max(64, int(buffer_bytes) // 1024)
+    if buffer_kib > 0xFFFF:
+        buffer_kib = 0xFFFF
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_PSRAM_BENCH,
+                                  buffer_kib & 0xFFFF, iterations & 0xFFFF,
+                                  struct.calcsize(PSRAM_BENCH_FMT),
+                                  timeout=30000))
+    values = struct.unpack(PSRAM_BENCH_FMT, raw)
+    if values[0] != PSRAM_BENCH_MAGIC:
+        raise RuntimeError("bad PSRAM benchmark magic")
+    keys = (
+        "magic", "version", "reserved", "buffer_bytes", "iterations",
+        "psram_free_before", "psram_largest_before",
+        "psram_free_after", "psram_largest_after",
+        "internal_free_before", "internal_largest_before",
+        "internal_chunk_bytes", "alloc_error", "checksum",
+        "write32_us", "write32_bytes",
+        "read32_us", "read32_bytes",
+        "memset_us", "memset_bytes",
+        "memcpy_psram_to_internal_us", "memcpy_psram_to_internal_bytes",
+        "memcpy_internal_to_psram_us", "memcpy_internal_to_psram_bytes",
+        "memcpy_psram_to_psram_us", "memcpy_psram_to_psram_bytes",
     )
     return dict(zip(keys, values))
 
@@ -1130,6 +1160,48 @@ def la_pack_bench(args):
             f"lut={info['lut_avg_us']}/{info['lut_max_us']}us "
             f"speedup direct={info['direct_speedup_x1000'] / 1000:.2f}x "
             f"lut={info['lut_speedup_x1000'] / 1000:.2f}x"
+    )
+
+
+def psram_bench(args):
+    dev = find_device(INTERFACE_DAP, claim=False, configure=False)
+    result = ctrl_psram_bench(dev, args.buffer_bytes, args.iterations)
+    print("psram-bench:", result)
+    print(
+        "memory:",
+        f"buffer_bytes={result.get('buffer_bytes')}",
+        f"iterations={result.get('iterations')}",
+        f"internal_chunk_bytes={result.get('internal_chunk_bytes')}",
+        f"alloc_error=0x{result.get('alloc_error', 0):08x}",
+        f"checksum=0x{result.get('checksum', 0):08x}",
+    )
+    print(
+        "heap:",
+        f"psram_free/largest_before={result.get('psram_free_before')}/"
+        f"{result.get('psram_largest_before')}",
+        f"psram_free/largest_after={result.get('psram_free_after')}/"
+        f"{result.get('psram_largest_after')}",
+        f"internal_free/largest_before={result.get('internal_free_before')}/"
+        f"{result.get('internal_largest_before')}",
+    )
+    tests = (
+        ("write32_cpu_store", "write32_bytes", "write32_us"),
+        ("read32_cpu_checksum", "read32_bytes", "read32_us"),
+        ("memset_psram", "memset_bytes", "memset_us"),
+        ("memcpy_psram_to_internal", "memcpy_psram_to_internal_bytes", "memcpy_psram_to_internal_us"),
+        ("memcpy_internal_to_psram", "memcpy_internal_to_psram_bytes", "memcpy_internal_to_psram_us"),
+        ("memcpy_psram_to_psram", "memcpy_psram_to_psram_bytes", "memcpy_psram_to_psram_us"),
+    )
+    for name, bytes_key, us_key in tests:
+        total = int(result.get(bytes_key) or 0)
+        elapsed_us = int(result.get(us_key) or 0)
+        if not total or not elapsed_us:
+            print(f"{name}: unavailable")
+            continue
+        bps = (total * 1_000_000) // elapsed_us
+        print(
+            f"{name}: bytes={total} elapsed_us={elapsed_us} "
+            f"rate={rate3(bps)}"
         )
 
 
@@ -2162,7 +2234,7 @@ def main():
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
-        "usb-debug-status",
+        "usb-debug-status", "psram-bench",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
@@ -2312,6 +2384,9 @@ def main():
         return
     if args.direction == "la-pack-bench":
         la_pack_bench(args)
+        return
+    if args.direction == "psram-bench":
+        psram_bench(args)
         return
     if args.direction == "la-bench-rx":
         la_bench_rx(args)
