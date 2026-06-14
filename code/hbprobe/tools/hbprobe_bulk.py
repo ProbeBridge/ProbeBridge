@@ -68,6 +68,7 @@ REQ_LA_RAW_MEM_COUNT_START = 0x42
 REQ_LA_RAW_MEM_COPY_START = 0x43
 REQ_LA_RAW_MEM_STOP = 0x44
 REQ_LA_RAW_MEM_SET_TARGET = 0x45
+REQ_LA_RAW_MEM_SET_RX_BYTES = 0x46
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -121,7 +122,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 8)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 9)
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -319,7 +320,7 @@ def ctrl_la_status(dev):
         "raw_mem_auto_stop_reason", "raw_mem_late_callbacks_after_full",
         "raw_mem_stop_requested_from_isr", "raw_mem_stop_completed_by_task",
         "raw_mem_capture_done", "raw_mem_capture_duration_us",
-        "raw_mem_effective_bytes_per_sec",
+        "raw_mem_effective_bytes_per_sec", "raw_mem_rx_bytes",
     )
     return dict(zip(keys, values))
 
@@ -350,6 +351,14 @@ def ctrl_la_raw_mem_set_target(dev, target_bytes, auto_stop):
     value = ((target_bytes >> 16) & 0x7FFF) | (0x8000 if auto_stop else 0)
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_TARGET,
                       value, target_bytes & 0xFFFF, None)
+
+
+def ctrl_la_raw_mem_set_rx_bytes(dev, rx_bytes):
+    if rx_bytes not in (4096, 8192, 16384, 32768):
+        raise ValueError("--rx-bytes must be one of 4096, 8192, 16384, 32768")
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_RX_BYTES,
+                      (rx_bytes >> 16) & 0xFFFF,
+                      rx_bytes & 0xFFFF, None)
 
 
 def ctrl_la_raw_mem_start(dev, mode, sample_rate_hz):
@@ -963,6 +972,7 @@ def la_bench_raw_mem(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     target_bytes = args.target_bytes or 0
     ctrl_la_raw_mem_set_target(dev, target_bytes, args.auto_stop)
+    ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
     if args.mode == "copy-psram":
         ctrl_la_raw_mem_set_buffer(dev, args.buffer_bytes)
     ctrl_la_raw_mem_start(dev, args.mode, args.sample_rate_hz)
@@ -983,6 +993,7 @@ def la_bench_raw_mem(args):
     print("la-bench-raw-mem-stop:", status)
     print(
         f"mode={args.mode} sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
+        f"rx_bytes={status.get('raw_mem_rx_bytes')} "
         f"target={status.get('raw_mem_target_bytes')} auto_stop={status.get('raw_mem_auto_stop')} "
         f"reason={status.get('raw_mem_auto_stop_reason')} done={status.get('raw_mem_capture_done')} "
         f"expected={status.get('raw_mem_bytes_expected')} "
@@ -1555,6 +1566,9 @@ def main():
                         help="auto-stop target bytes for la-bench-raw-mem")
     parser.add_argument("--auto-stop", action="store_true",
                         help="let firmware stop raw-memory benchmark at target/full without host stop")
+    parser.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
+                        default=4096,
+                        help="PARLIO receive size for la-bench-raw-mem only")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
                         help="control transfer chunk size for LA debug capture readback")
     parser.add_argument("--raw-output",

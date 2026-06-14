@@ -62,6 +62,7 @@
 #define HBPROBE_REQ_LA_RAW_MEM_COPY_START    0x43
 #define HBPROBE_REQ_LA_RAW_MEM_STOP          0x44
 #define HBPROBE_REQ_LA_RAW_MEM_SET_TARGET    0x45
+#define HBPROBE_REQ_LA_RAW_MEM_SET_RX_BYTES  0x46
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -222,6 +223,7 @@ typedef struct __attribute__((packed)) {
     uint32_t raw_mem_capture_done;
     uint32_t raw_mem_capture_duration_us;
     uint32_t raw_mem_effective_bytes_per_sec;
+    uint32_t raw_mem_rx_bytes;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
