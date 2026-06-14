@@ -555,6 +555,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_RAW_MEM_DIRECT_INTERNAL_START:
     case HBPROBE_REQ_LA_RAW_MEM_DIRECT_PSRAM_START:
     case HBPROBE_REQ_LA_RAW_MEM_SET_DIRECT_BUFFER:
+    case HBPROBE_REQ_LA_RAW_MEM_SET_SETUP_ONLY:
         return hbprobe_la_control_xfer_cb(rhport, stage, request);
 
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:

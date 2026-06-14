@@ -66,6 +66,7 @@
 #define HBPROBE_REQ_LA_RAW_MEM_DIRECT_INTERNAL_START 0x47
 #define HBPROBE_REQ_LA_RAW_MEM_DIRECT_PSRAM_START    0x48
 #define HBPROBE_REQ_LA_RAW_MEM_SET_DIRECT_BUFFER     0x49
+#define HBPROBE_REQ_LA_RAW_MEM_SET_SETUP_ONLY        0x4A
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -237,6 +238,19 @@ typedef struct __attribute__((packed)) {
     uint32_t raw_mem_edata_out_of_range_count;
     uint32_t raw_mem_descriptor_wrap_count;
     uint64_t raw_mem_bytes_observed;
+    uint32_t raw_mem_setup_stage;
+    uint32_t raw_mem_setup_error;
+    uint32_t raw_mem_setup_error_line;
+    uint32_t raw_mem_payload_alloc_ok;
+    uint32_t raw_mem_psram_free_before;
+    uint32_t raw_mem_psram_largest_before;
+    uint32_t raw_mem_psram_free_after_alloc;
+    uint32_t raw_mem_psram_largest_after_alloc;
+    uint32_t raw_mem_receive_call_entered;
+    uint32_t raw_mem_receive_call_result;
+    uint32_t raw_mem_first_callback_seen;
+    uint32_t raw_mem_est_descriptor_count;
+    uint32_t raw_mem_est_descriptor_max_len;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u

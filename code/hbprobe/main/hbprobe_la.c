@@ -73,6 +73,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_RAW_MEM_MAX_RX_BYTES 32768U
 #define HBPROBE_LA_RAW_MEM_DIRECT_DEFAULT_BUFFER_BYTES (64U * 1024U)
 #define HBPROBE_LA_RAW_MEM_DIRECT_MAX_INTERNAL_BYTES (128U * 1024U)
+#define HBPROBE_LA_RAW_MEM_DIRECT_SETUP_DESC_GUARD 384U
 
 #ifndef HBPROBE_LA_USE_REFERENCE_RAW_PACK
 #define HBPROBE_LA_USE_REFERENCE_RAW_PACK 0
@@ -119,6 +120,21 @@ typedef enum {
     HBPROBE_LA_RAW_MEM_STOP_TARGET = 1,
     HBPROBE_LA_RAW_MEM_STOP_BUFFER_FULL = 2,
 } hbprobe_la_raw_mem_stop_reason_t;
+
+typedef enum {
+    HBPROBE_LA_RAW_MEM_SETUP_IDLE = 0,
+    HBPROBE_LA_RAW_MEM_SETUP_ALLOC_REQUESTED = 1,
+    HBPROBE_LA_RAW_MEM_SETUP_ALLOC_OK = 2,
+    HBPROBE_LA_RAW_MEM_SETUP_POINTER_OK = 3,
+    HBPROBE_LA_RAW_MEM_SETUP_PARLIO_READY = 4,
+    HBPROBE_LA_RAW_MEM_SETUP_RECEIVE_ENTERED = 5,
+    HBPROBE_LA_RAW_MEM_SETUP_RECEIVE_OK = 6,
+    HBPROBE_LA_RAW_MEM_SETUP_STARTED = 7,
+    HBPROBE_LA_RAW_MEM_SETUP_FIRST_CALLBACK = 8,
+    HBPROBE_LA_RAW_MEM_SETUP_RUNNING = 9,
+    HBPROBE_LA_RAW_MEM_SETUP_AUTO_STOP_REQUESTED = 10,
+    HBPROBE_LA_RAW_MEM_SETUP_STOP_DONE = 11,
+} hbprobe_la_raw_mem_setup_stage_t;
 
 typedef struct {
     uint8_t *data;
@@ -335,7 +351,22 @@ static bool s_raw_mem_auto_stop;
 static volatile bool s_raw_mem_stop_requested;
 static volatile bool s_raw_mem_stop_completed;
 static volatile int64_t s_raw_mem_stop_request_us;
+static bool s_raw_mem_setup_only;
+static volatile uint32_t s_raw_mem_setup_stage;
+static uint32_t s_raw_mem_setup_error;
+static uint32_t s_raw_mem_setup_error_line;
+static uint32_t s_raw_mem_payload_alloc_ok;
+static uint32_t s_raw_mem_psram_free_before;
+static uint32_t s_raw_mem_psram_largest_before;
+static uint32_t s_raw_mem_psram_free_after_alloc;
+static uint32_t s_raw_mem_psram_largest_after_alloc;
+static uint32_t s_raw_mem_receive_call_entered;
+static uint32_t s_raw_mem_receive_call_result;
+static volatile uint32_t s_raw_mem_first_callback_seen;
+static uint32_t s_raw_mem_est_descriptor_count;
+static uint32_t s_raw_mem_est_descriptor_max_len;
 
+static esp_err_t hbprobe_la_stop(void);
 static void hbprobe_la_raw_mem_stop_task(void *arg);
 
 static bool hbprobe_la_raw_mem_rx_bytes_valid(uint32_t rx_bytes)
@@ -354,6 +385,29 @@ static bool hbprobe_la_bench_mode_is_raw_mem_direct(hbprobe_la_bench_mode_t mode
 {
     return mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_INTERNAL_DMA ||
            mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_PSRAM_DMA;
+}
+
+static void hbprobe_la_raw_mem_setup_reset(void)
+{
+    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_IDLE;
+    s_raw_mem_setup_error = ESP_OK;
+    s_raw_mem_setup_error_line = 0;
+    s_raw_mem_payload_alloc_ok = 0;
+    s_raw_mem_psram_free_before = 0;
+    s_raw_mem_psram_largest_before = 0;
+    s_raw_mem_psram_free_after_alloc = 0;
+    s_raw_mem_psram_largest_after_alloc = 0;
+    s_raw_mem_receive_call_entered = 0;
+    s_raw_mem_receive_call_result = ESP_OK;
+    s_raw_mem_first_callback_seen = 0;
+    s_raw_mem_est_descriptor_count = 0;
+    s_raw_mem_est_descriptor_max_len = 0;
+}
+
+static void hbprobe_la_raw_mem_setup_error(esp_err_t err, uint32_t line)
+{
+    s_raw_mem_setup_error = (uint32_t)err;
+    s_raw_mem_setup_error_line = line;
 }
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
@@ -1500,6 +1554,7 @@ static void IRAM_ATTR hbprobe_la_raw_mem_request_stop_from_isr(uint32_t reason,
     s_raw_mem_stop_request_us = esp_timer_get_time();
     s_counters.raw_mem_stop_requested_from_isr = 1;
     s_counters.raw_mem_auto_stop_reason = reason;
+    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_AUTO_STOP_REQUESTED;
     if (s_raw_mem_stop_task != NULL) {
         vTaskNotifyGiveFromISR(s_raw_mem_stop_task, hp_task_woken);
     }
@@ -1608,6 +1663,10 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
             if (s_raw_mem_stop_requested) {
                 s_counters.raw_mem_late_callbacks_after_full++;
             } else {
+                if (s_raw_mem_first_callback_seen == 0U) {
+                    s_raw_mem_first_callback_seen = 1U;
+                    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_RUNNING;
+                }
                 if (s_raw_mem_direct_payload == NULL || s_raw_mem_direct_payload_bytes == 0U ||
                     data_end < data_addr || data_addr < payload_addr || data_end > payload_end) {
                     s_counters.raw_mem_edata_out_of_range_count++;
@@ -2102,9 +2161,17 @@ static esp_err_t hbprobe_la_raw_mem_alloc_direct_payload(hbprobe_la_bench_mode_t
     } else if (mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_PSRAM_DMA) {
         caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
     } else {
+        hbprobe_la_raw_mem_setup_error(ESP_ERR_INVALID_ARG, __LINE__);
         return ESP_ERR_INVALID_ARG;
     }
 
+    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_ALLOC_REQUESTED;
+    if (mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_PSRAM_DMA) {
+        s_raw_mem_psram_free_before =
+            heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_raw_mem_psram_largest_before =
+            heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     heap_caps_free(s_raw_mem_direct_payload);
     s_raw_mem_direct_payload = NULL;
     s_raw_mem_direct_payload_bytes = 0;
@@ -2112,18 +2179,38 @@ static esp_err_t hbprobe_la_raw_mem_alloc_direct_payload(hbprobe_la_bench_mode_t
 
     s_raw_mem_direct_payload = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
                                                        buffer_bytes, caps);
-    ESP_RETURN_ON_FALSE(s_raw_mem_direct_payload != NULL, ESP_ERR_NO_MEM, TAG,
-                        "no direct raw memory DMA payload");
-    if (mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_INTERNAL_DMA) {
-        ESP_RETURN_ON_FALSE(esp_ptr_internal(s_raw_mem_direct_payload) &&
-                            esp_ptr_dma_capable(s_raw_mem_direct_payload),
-                            ESP_ERR_INVALID_ARG, TAG,
-                            "direct internal payload is not internal DMA memory");
-    } else {
-        ESP_RETURN_ON_FALSE(esp_ptr_external_ram(s_raw_mem_direct_payload),
-                            ESP_ERR_INVALID_ARG, TAG,
-                            "direct PSRAM payload is not external RAM");
+    if (mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_PSRAM_DMA) {
+        s_raw_mem_psram_free_after_alloc =
+            heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_raw_mem_psram_largest_after_alloc =
+            heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
+    if (s_raw_mem_direct_payload == NULL) {
+        hbprobe_la_raw_mem_setup_error(ESP_ERR_NO_MEM, __LINE__);
+        ESP_LOGE(TAG, "no direct raw memory DMA payload");
+        return ESP_ERR_NO_MEM;
+    }
+    s_raw_mem_payload_alloc_ok = 1;
+    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_ALLOC_OK;
+    if (mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_INTERNAL_DMA) {
+        if (!esp_ptr_internal(s_raw_mem_direct_payload) ||
+            !esp_ptr_dma_capable(s_raw_mem_direct_payload)) {
+            hbprobe_la_raw_mem_setup_error(ESP_ERR_INVALID_ARG, __LINE__);
+            ESP_LOGE(TAG, "direct internal payload is not internal DMA memory");
+            return ESP_ERR_INVALID_ARG;
+        }
+    } else {
+        if (!esp_ptr_external_ram(s_raw_mem_direct_payload)) {
+            hbprobe_la_raw_mem_setup_error(ESP_ERR_INVALID_ARG, __LINE__);
+            ESP_LOGE(TAG, "direct PSRAM payload is not external RAM");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_POINTER_OK;
+    s_raw_mem_est_descriptor_max_len = 4095U;
+    s_raw_mem_est_descriptor_count =
+        (buffer_bytes + s_raw_mem_est_descriptor_max_len - 1U) /
+        s_raw_mem_est_descriptor_max_len;
 
     memset(s_raw_mem_direct_payload, 0, buffer_bytes);
     s_raw_mem_direct_payload_bytes = buffer_bytes;
@@ -2154,6 +2241,15 @@ static esp_err_t hbprobe_la_raw_mem_set_rx_bytes(uint32_t rx_bytes)
         return ESP_ERR_INVALID_ARG;
     }
     s_raw_mem_rx_bytes = rx_bytes;
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_raw_mem_set_setup_only(bool setup_only)
+{
+    if (s_active || s_debug_capture_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_raw_mem_setup_only = setup_only;
     return ESP_OK;
 }
 
@@ -2285,6 +2381,7 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         return ESP_ERR_INVALID_STATE;
     }
 
+    hbprobe_la_raw_mem_setup_reset();
     ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)), TAG, "wait USB idle failed");
     ESP_RETURN_ON_ERROR(hbprobe_la_alloc_buffers(), TAG, "alloc LA buffers failed");
     ESP_RETURN_ON_ERROR(hbprobe_la_reset_queues(), TAG, "reset LA queues failed");
@@ -2369,6 +2466,11 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
                               mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM ||
                               hbprobe_la_bench_mode_is_raw_mem_direct(mode);
     const bool raw_mem_direct_mode = hbprobe_la_bench_mode_is_raw_mem_direct(mode);
+    if (raw_mem_direct_mode) {
+        hbprobe_la_raw_mem_setup_reset();
+    } else {
+        s_raw_mem_setup_only = false;
+    }
     uint32_t bench_rx_bytes = raw_mem_mode ? s_raw_mem_rx_bytes : HBPROBE_LA_RAW_BLOCK_SIZE;
     if (mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM) {
         uint32_t buffer_bytes = s_raw_mem_requested_buffer_bytes;
@@ -2383,9 +2485,40 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         if (buffer_bytes == 0U) {
             buffer_bytes = HBPROBE_LA_RAW_MEM_DIRECT_DEFAULT_BUFFER_BYTES;
         }
-        ESP_RETURN_ON_ERROR(hbprobe_la_raw_mem_alloc_direct_payload(mode, buffer_bytes), TAG,
-                            "alloc direct raw memory benchmark payload failed");
+        esp_err_t alloc_ret = hbprobe_la_raw_mem_alloc_direct_payload(mode, buffer_bytes);
+        if (alloc_ret != ESP_OK) {
+            hbprobe_la_raw_mem_setup_error(alloc_ret, __LINE__);
+            ESP_LOGE(TAG, "alloc direct raw memory benchmark payload failed");
+            return alloc_ret;
+        }
         bench_rx_bytes = s_raw_mem_direct_payload_bytes;
+        if (s_raw_mem_est_descriptor_count > HBPROBE_LA_RAW_MEM_DIRECT_SETUP_DESC_GUARD) {
+            memset(&s_counters, 0, sizeof(s_counters));
+            hbprobe_la_init_counter_mins();
+            s_counters.raw_mem_bench_mode = mode;
+            s_counters.raw_mem_target_sample_rate_hz = sample_rate_hz;
+            s_counters.raw_mem_target_bytes = s_raw_mem_target_bytes;
+            s_counters.raw_mem_auto_stop = s_raw_mem_auto_stop ? 1U : 0U;
+            s_counters.raw_mem_rx_bytes = s_raw_mem_rx_bytes;
+            s_counters.raw_mem_indirect_mount = 0U;
+            s_counters.raw_mem_direct_mode =
+                mode == HBPROBE_LA_BENCH_RAW_MEM_DIRECT_INTERNAL_DMA ?
+                HBPROBE_LA_RAW_MEM_DIRECT_INTERNAL : HBPROBE_LA_RAW_MEM_DIRECT_PSRAM;
+            s_counters.raw_mem_payload_addr = (uint32_t)(uintptr_t)s_raw_mem_direct_payload;
+            s_counters.raw_mem_payload_size = s_raw_mem_direct_payload_bytes;
+            s_counters.raw_mem_payload_caps = s_raw_mem_direct_payload_caps;
+            s_counters.raw_mem_buffer_bytes = s_raw_mem_direct_payload_bytes;
+            hbprobe_la_raw_mem_setup_error(ESP_ERR_NOT_SUPPORTED, __LINE__);
+            ESP_LOGE(TAG, "direct raw memory payload requires %" PRIu32
+                     " DMA descriptors, above USB control task guard %" PRIu32,
+                     s_raw_mem_est_descriptor_count,
+                     (uint32_t)HBPROBE_LA_RAW_MEM_DIRECT_SETUP_DESC_GUARD);
+            heap_caps_free(s_raw_mem_direct_payload);
+            s_raw_mem_direct_payload = NULL;
+            s_raw_mem_direct_payload_bytes = 0;
+            s_raw_mem_direct_payload_caps = 0;
+            return ESP_ERR_NOT_SUPPORTED;
+        }
     }
     if ((mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM || raw_mem_direct_mode) &&
         s_raw_mem_auto_stop && s_raw_mem_stop_task == NULL) {
@@ -2450,6 +2583,9 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     esp_err_t ret = hbprobe_la_create_parlio(sample_rate_hz, bench_rx_bytes, bench_eof_bytes);
     if (ret != ESP_OK) {
         if (raw_mem_direct_mode) {
+            hbprobe_la_raw_mem_setup_error(ret, __LINE__);
+        }
+        if (raw_mem_direct_mode) {
             heap_caps_free(s_raw_mem_direct_payload);
             s_raw_mem_direct_payload = NULL;
             s_raw_mem_direct_payload_bytes = 0;
@@ -2457,8 +2593,14 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         }
         return ret;
     }
+    if (raw_mem_direct_mode) {
+        s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_PARLIO_READY;
+    }
     esp_err_t bs_ret = hbprobe_la_start_bitscrambler();
     if (bs_ret != ESP_OK) {
+        if (raw_mem_direct_mode) {
+            hbprobe_la_raw_mem_setup_error(bs_ret, __LINE__);
+        }
         s_bench_mode = HBPROBE_LA_BENCH_OFF;
         hbprobe_la_stop_bitscrambler();
         hbprobe_la_destroy_parlio();
@@ -2466,6 +2608,9 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     }
     ret = parlio_rx_unit_enable(s_rx_unit, true);
     if (ret != ESP_OK) {
+        if (raw_mem_direct_mode) {
+            hbprobe_la_raw_mem_setup_error(ret, __LINE__);
+        }
         s_bench_mode = HBPROBE_LA_BENCH_OFF;
         hbprobe_la_stop_bitscrambler();
         hbprobe_la_destroy_parlio();
@@ -2473,6 +2618,9 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     }
     ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
     if (ret != ESP_OK) {
+        if (raw_mem_direct_mode) {
+            hbprobe_la_raw_mem_setup_error(ret, __LINE__);
+        }
         s_bench_mode = HBPROBE_LA_BENCH_OFF;
         (void)parlio_rx_unit_disable(s_rx_unit);
         hbprobe_la_stop_bitscrambler();
@@ -2488,8 +2636,18 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
 
     uint8_t *receive_payload = raw_mem_direct_mode ? s_raw_mem_direct_payload : s_parlio_payload;
     s_active = true;
+    if (raw_mem_direct_mode) {
+        s_raw_mem_receive_call_entered = 1;
+        s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_RECEIVE_ENTERED;
+    }
     ret = parlio_rx_unit_receive(s_rx_unit, receive_payload, bench_rx_bytes, &recv_cfg);
+    if (raw_mem_direct_mode) {
+        s_raw_mem_receive_call_result = (uint32_t)ret;
+    }
     if (ret != ESP_OK) {
+        if (raw_mem_direct_mode) {
+            hbprobe_la_raw_mem_setup_error(ret, __LINE__);
+        }
         s_active = false;
         s_bench_mode = HBPROBE_LA_BENCH_OFF;
         (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
@@ -2497,6 +2655,15 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         hbprobe_la_stop_bitscrambler();
         hbprobe_la_destroy_parlio();
         return ret;
+    }
+    if (raw_mem_direct_mode) {
+        s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_RECEIVE_OK;
+        if (s_raw_mem_setup_only) {
+            ESP_LOGI(TAG, "LA raw memory direct setup-only receive succeeded");
+            (void)hbprobe_la_stop();
+            return ESP_OK;
+        }
+        s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_STARTED;
     }
 
     ESP_LOGI(TAG, "LA RX benchmark started: mode=%" PRIu32 ", %" PRIu32
@@ -2570,6 +2737,7 @@ static esp_err_t hbprobe_la_stop(void)
             s_raw_mem_direct_payload_bytes = 0;
             s_raw_mem_direct_payload_caps = 0;
             s_raw_mem_last_edata_addr = 0;
+            s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_STOP_DONE;
         }
         if (s_parlio_payload_bytes > HBPROBE_LA_RAW_BLOCK_SIZE) {
             heap_caps_free(s_parlio_payload);
@@ -2599,6 +2767,7 @@ static void hbprobe_la_raw_mem_stop_task(void *arg)
         s_raw_mem_stop_completed = true;
         s_counters.raw_mem_stop_completed_by_task = 1;
         s_counters.raw_mem_capture_done = 1;
+        s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_STOP_DONE;
         s_raw_mem_stop_task = NULL;
         vTaskDelete(NULL);
     }
@@ -3214,6 +3383,19 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
     status->raw_mem_edata_out_of_range_count = s_counters.raw_mem_edata_out_of_range_count;
     status->raw_mem_descriptor_wrap_count = s_counters.raw_mem_descriptor_wrap_count;
     status->raw_mem_bytes_observed = s_counters.raw_mem_bytes_observed;
+    status->raw_mem_setup_stage = s_raw_mem_setup_stage;
+    status->raw_mem_setup_error = s_raw_mem_setup_error;
+    status->raw_mem_setup_error_line = s_raw_mem_setup_error_line;
+    status->raw_mem_payload_alloc_ok = s_raw_mem_payload_alloc_ok;
+    status->raw_mem_psram_free_before = s_raw_mem_psram_free_before;
+    status->raw_mem_psram_largest_before = s_raw_mem_psram_largest_before;
+    status->raw_mem_psram_free_after_alloc = s_raw_mem_psram_free_after_alloc;
+    status->raw_mem_psram_largest_after_alloc = s_raw_mem_psram_largest_after_alloc;
+    status->raw_mem_receive_call_entered = s_raw_mem_receive_call_entered;
+    status->raw_mem_receive_call_result = s_raw_mem_receive_call_result;
+    status->raw_mem_first_callback_seen = s_raw_mem_first_callback_seen;
+    status->raw_mem_est_descriptor_count = s_raw_mem_est_descriptor_count;
+    status->raw_mem_est_descriptor_max_len = s_raw_mem_est_descriptor_max_len;
 }
 
 esp_err_t hbprobe_la_init(void)
@@ -3403,6 +3585,12 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_RAW_MEM_SET_DIRECT_BUFFER: {
         uint32_t buffer_bytes = ((uint32_t)request->wValue << 16) | request->wIndex;
         esp_err_t ret = hbprobe_la_raw_mem_set_direct_buffer(buffer_bytes);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_RAW_MEM_SET_SETUP_ONLY: {
+        esp_err_t ret = hbprobe_la_raw_mem_set_setup_only(request->wValue != 0U);
         s_counters.last_error = (uint32_t)ret;
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }

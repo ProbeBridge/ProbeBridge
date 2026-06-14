@@ -72,6 +72,7 @@ REQ_LA_RAW_MEM_SET_RX_BYTES = 0x46
 REQ_LA_RAW_MEM_DIRECT_INTERNAL_START = 0x47
 REQ_LA_RAW_MEM_DIRECT_PSRAM_START = 0x48
 REQ_LA_RAW_MEM_SET_DIRECT_BUFFER = 0x49
+REQ_LA_RAW_MEM_SET_SETUP_ONLY = 0x4A
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -125,7 +126,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 18) + "Q"
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 18) + "Q" + ("I" * 13)
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -329,6 +330,13 @@ def ctrl_la_status(dev):
         "raw_mem_edata_addr_min", "raw_mem_edata_addr_max",
         "raw_mem_edata_out_of_range_count", "raw_mem_descriptor_wrap_count",
         "raw_mem_bytes_observed",
+        "raw_mem_setup_stage", "raw_mem_setup_error",
+        "raw_mem_setup_error_line", "raw_mem_payload_alloc_ok",
+        "raw_mem_psram_free_before", "raw_mem_psram_largest_before",
+        "raw_mem_psram_free_after_alloc", "raw_mem_psram_largest_after_alloc",
+        "raw_mem_receive_call_entered", "raw_mem_receive_call_result",
+        "raw_mem_first_callback_seen", "raw_mem_est_descriptor_count",
+        "raw_mem_est_descriptor_max_len",
     )
     return dict(zip(keys, values))
 
@@ -373,6 +381,11 @@ def ctrl_la_raw_mem_set_direct_buffer(dev, buffer_bytes):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_DIRECT_BUFFER,
                       (buffer_bytes >> 16) & 0xFFFF,
                       buffer_bytes & 0xFFFF, None)
+
+
+def ctrl_la_raw_mem_set_setup_only(dev, setup_only):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_SETUP_ONLY,
+                      1 if setup_only else 0, 0, None)
 
 
 def ctrl_la_raw_mem_start(dev, mode, sample_rate_hz, timeout_ms=None):
@@ -994,10 +1007,19 @@ def la_bench_raw_mem(args):
         ctrl_la_raw_mem_set_buffer(dev, args.buffer_bytes)
     elif args.mode in ("direct-internal-dma", "direct-psram-dma"):
         ctrl_la_raw_mem_set_direct_buffer(dev, args.buffer_bytes)
-    ctrl_la_raw_mem_start(dev, args.mode, args.sample_rate_hz, args.timeout_ms)
+    ctrl_la_raw_mem_set_setup_only(dev, args.setup_only)
+    start_error = None
+    try:
+        ctrl_la_raw_mem_start(dev, args.mode, args.sample_rate_hz, args.timeout_ms)
+    except usb.core.USBError as exc:
+        start_error = exc
     if not args.quiet:
         print("la-bench-raw-mem-start:", ctrl_la_status(dev))
-    if args.auto_stop:
+    if start_error is not None:
+        status = ctrl_la_status(dev)
+    elif args.setup_only:
+        time.sleep(0.05)
+    elif args.auto_stop:
         deadline = time.monotonic() + max(args.seconds, 1.0)
         status = ctrl_la_status(dev)
         while not status.get("raw_mem_capture_done") and time.monotonic() < deadline:
@@ -1009,6 +1031,8 @@ def la_bench_raw_mem(args):
         time.sleep(args.seconds)
         ctrl_la_raw_mem_stop(dev)
     status = ctrl_la_status(dev)
+    if start_error is not None:
+        print(f"la-bench-raw-mem-start-error: {start_error}")
     print("la-bench-raw-mem-stop:", status)
     print(
         f"mode={args.mode} sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
@@ -1030,6 +1054,19 @@ def la_bench_raw_mem(args):
         f"payload=0x{status.get('raw_mem_payload_addr', 0):08x}/"
         f"{status.get('raw_mem_payload_size')} "
         f"payload_caps=0x{status.get('raw_mem_payload_caps', 0):08x} "
+        f"setup_stage={status.get('raw_mem_setup_stage')} "
+        f"setup_err=0x{status.get('raw_mem_setup_error', 0):08x}@"
+        f"{status.get('raw_mem_setup_error_line')} "
+        f"alloc_ok={status.get('raw_mem_payload_alloc_ok')} "
+        f"psram_free/largest_before={status.get('raw_mem_psram_free_before')}/"
+        f"{status.get('raw_mem_psram_largest_before')} "
+        f"psram_free/largest_after={status.get('raw_mem_psram_free_after_alloc')}/"
+        f"{status.get('raw_mem_psram_largest_after_alloc')} "
+        f"receive_enter/result={status.get('raw_mem_receive_call_entered')}/"
+        f"0x{status.get('raw_mem_receive_call_result', 0):08x} "
+        f"first_cb={status.get('raw_mem_first_callback_seen')} "
+        f"desc_est={status.get('raw_mem_est_descriptor_count')}x"
+        f"{status.get('raw_mem_est_descriptor_max_len')} "
         f"edata_min/max=0x{status.get('raw_mem_edata_addr_min', 0):08x}/"
         f"0x{status.get('raw_mem_edata_addr_max', 0):08x} "
         f"edata_oor={status.get('raw_mem_edata_out_of_range_count')} "
@@ -1595,6 +1632,8 @@ def main():
                         help="auto-stop target bytes for la-bench-raw-mem")
     parser.add_argument("--auto-stop", action="store_true",
                         help="let firmware stop raw-memory benchmark at target/full without host stop")
+    parser.add_argument("--setup-only", action="store_true",
+                        help="for direct raw-memory modes, stop immediately after receive setup succeeds")
     parser.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
                         default=4096,
                         help="PARLIO receive size for la-bench-raw-mem only")
