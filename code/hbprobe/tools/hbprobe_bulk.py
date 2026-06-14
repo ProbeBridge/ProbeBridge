@@ -69,6 +69,9 @@ REQ_LA_RAW_MEM_COPY_START = 0x43
 REQ_LA_RAW_MEM_STOP = 0x44
 REQ_LA_RAW_MEM_SET_TARGET = 0x45
 REQ_LA_RAW_MEM_SET_RX_BYTES = 0x46
+REQ_LA_RAW_MEM_DIRECT_INTERNAL_START = 0x47
+REQ_LA_RAW_MEM_DIRECT_PSRAM_START = 0x48
+REQ_LA_RAW_MEM_SET_DIRECT_BUFFER = 0x49
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -122,7 +125,7 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 9)
+LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 18) + "Q"
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -321,6 +324,11 @@ def ctrl_la_status(dev):
         "raw_mem_stop_requested_from_isr", "raw_mem_stop_completed_by_task",
         "raw_mem_capture_done", "raw_mem_capture_duration_us",
         "raw_mem_effective_bytes_per_sec", "raw_mem_rx_bytes",
+        "raw_mem_direct_mode", "raw_mem_indirect_mount",
+        "raw_mem_payload_addr", "raw_mem_payload_size", "raw_mem_payload_caps",
+        "raw_mem_edata_addr_min", "raw_mem_edata_addr_max",
+        "raw_mem_edata_out_of_range_count", "raw_mem_descriptor_wrap_count",
+        "raw_mem_bytes_observed",
     )
     return dict(zip(keys, values))
 
@@ -361,14 +369,22 @@ def ctrl_la_raw_mem_set_rx_bytes(dev, rx_bytes):
                       rx_bytes & 0xFFFF, None)
 
 
-def ctrl_la_raw_mem_start(dev, mode, sample_rate_hz):
+def ctrl_la_raw_mem_set_direct_buffer(dev, buffer_bytes):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_DIRECT_BUFFER,
+                      (buffer_bytes >> 16) & 0xFFFF,
+                      buffer_bytes & 0xFFFF, None)
+
+
+def ctrl_la_raw_mem_start(dev, mode, sample_rate_hz, timeout_ms=None):
     request = {
         "count": REQ_LA_RAW_MEM_COUNT_START,
         "copy-psram": REQ_LA_RAW_MEM_COPY_START,
+        "direct-internal-dma": REQ_LA_RAW_MEM_DIRECT_INTERNAL_START,
+        "direct-psram-dma": REQ_LA_RAW_MEM_DIRECT_PSRAM_START,
     }[mode]
     dev.ctrl_transfer(CTRL_OUT, request,
                       (sample_rate_hz >> 16) & 0xFFFF,
-                      sample_rate_hz & 0xFFFF, None)
+                      sample_rate_hz & 0xFFFF, None, timeout_ms)
 
 
 def ctrl_la_raw_mem_stop(dev):
@@ -965,17 +981,20 @@ def la_bench_rx(args):
 
 
 def la_bench_raw_mem(args):
-    if args.mode == "direct-psram-dma":
-        raise SystemExit("direct-psram-dma is not implemented; this patch keeps no-gap indirect_mount mode")
-    if args.mode not in ("count", "copy-psram"):
-        raise SystemExit("la-bench-raw-mem requires --mode count or --mode copy-psram")
+    if args.mode not in ("count", "copy-psram", "direct-internal-dma", "direct-psram-dma"):
+        raise SystemExit(
+            "la-bench-raw-mem requires --mode count, copy-psram, "
+            "direct-internal-dma, or direct-psram-dma"
+        )
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     target_bytes = args.target_bytes or 0
     ctrl_la_raw_mem_set_target(dev, target_bytes, args.auto_stop)
     ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
     if args.mode == "copy-psram":
         ctrl_la_raw_mem_set_buffer(dev, args.buffer_bytes)
-    ctrl_la_raw_mem_start(dev, args.mode, args.sample_rate_hz)
+    elif args.mode in ("direct-internal-dma", "direct-psram-dma"):
+        ctrl_la_raw_mem_set_direct_buffer(dev, args.buffer_bytes)
+    ctrl_la_raw_mem_start(dev, args.mode, args.sample_rate_hz, args.timeout_ms)
     if not args.quiet:
         print("la-bench-raw-mem-start:", ctrl_la_status(dev))
     if args.auto_stop:
@@ -1001,10 +1020,20 @@ def la_bench_raw_mem(args):
         f"raw_mem_Bps={status.get('raw_mem_bytes_per_sec')} "
         f"effective_Bps={status.get('raw_mem_effective_bytes_per_sec')} "
         f"duration_us={status.get('raw_mem_capture_duration_us')} "
+        f"observed={status.get('raw_mem_bytes_observed')} "
         f"partial_Bps={status.get('partial_bytes_per_sec')} "
         f"copy_bytes={status.get('raw_mem_copy_bytes_total')} "
         f"copy_Bps={status.get('raw_mem_copy_bytes_per_sec')} "
         f"buffer={status.get('raw_mem_buffer_bytes')} "
+        f"direct={status.get('raw_mem_direct_mode')} "
+        f"indirect_mount={status.get('raw_mem_indirect_mount')} "
+        f"payload=0x{status.get('raw_mem_payload_addr', 0):08x}/"
+        f"{status.get('raw_mem_payload_size')} "
+        f"payload_caps=0x{status.get('raw_mem_payload_caps', 0):08x} "
+        f"edata_min/max=0x{status.get('raw_mem_edata_addr_min', 0):08x}/"
+        f"0x{status.get('raw_mem_edata_addr_max', 0):08x} "
+        f"edata_oor={status.get('raw_mem_edata_out_of_range_count')} "
+        f"wraps={status.get('raw_mem_descriptor_wrap_count')} "
         f"buffer_overflow={status.get('raw_mem_buffer_overflow')} "
         f"late_cb={status.get('raw_mem_late_callbacks_after_full')} "
         f"stop_isr/task={status.get('raw_mem_stop_requested_from_isr')}/"
@@ -1553,7 +1582,7 @@ def main():
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for async endpoints")
     parser.add_argument("--mode", default="dedicated",
-                        help="SWD I/O mode for swd-mode, or count/memcpy for la-bench-rx")
+                        help="SWD I/O mode, count/memcpy for la-bench-rx, or raw-memory benchmark mode")
     parser.add_argument("--clock-khz", type=int, default=10000,
                         help="SWD SPI assist clock in kHz where applicable")
     parser.add_argument("--sample-rate-hz", type=int, default=10_000_000,
@@ -1561,7 +1590,7 @@ def main():
     parser.add_argument("--sample-rate", dest="sample_rate_hz", type=int,
                         help="alias for --sample-rate-hz")
     parser.add_argument("--buffer-bytes", type=int, default=4 * 1024 * 1024,
-                        help="PSRAM capture buffer size for la-bench-raw-mem copy-psram")
+                        help="buffer size for la-bench-raw-mem copy/direct modes")
     parser.add_argument("--target-bytes", type=lambda value: int(value, 0), default=0,
                         help="auto-stop target bytes for la-bench-raw-mem")
     parser.add_argument("--auto-stop", action="store_true",
