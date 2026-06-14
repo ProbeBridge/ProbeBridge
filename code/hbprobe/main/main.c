@@ -58,6 +58,9 @@ static const char *TAG = "hbprobe";
 #define PIN_TOGGLE_MIRROR_SWDIO GPIO_NUM_47
 #define PIN_TOGGLE_MIRROR_SWCLK GPIO_NUM_48
 #define PIN_TOGGLE_MIRROR_SWO GPIO_NUM_53
+#define HBPROBE_PSRAM_BENCH_INTERNAL_PAIR_MAX_BYTES (256U * 1024U)
+#define HBPROBE_PSRAM_BENCH_INTERNAL_PAIR_MIN_BYTES (8U * 1024U)
+#define HBPROBE_PSRAM_BENCH_DMA_PSRAM_CHUNK_BYTES (1024U * 1024U)
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -158,27 +161,55 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
         out->alloc_error = 2;
     }
 
-    size_t chunk_bytes = 64U * 1024U;
+    size_t pair_bytes = HBPROBE_PSRAM_BENCH_INTERNAL_PAIR_MAX_BYTES;
+    if (pair_bytes > out->internal_largest_before) {
+        pair_bytes = out->internal_largest_before;
+    }
+    pair_bytes &= ~(CACHE_SYNC_LINE_SIZE * 2U - 1U);
+    size_t chunk_bytes = pair_bytes / 2U;
+    uint8_t *internal_pair = NULL;
     uint8_t *internal = NULL;
     uint8_t *internal_b = NULL;
-    while (chunk_bytes >= 4U * 1024U) {
-        internal = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, chunk_bytes, internal_caps);
-        internal_b = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, chunk_bytes, internal_caps);
-        if (internal && internal_b) {
+    bool internal_uses_pair = false;
+    while (pair_bytes >= HBPROBE_PSRAM_BENCH_INTERNAL_PAIR_MIN_BYTES) {
+        internal_pair = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, pair_bytes, internal_caps);
+        if (internal_pair) {
+            chunk_bytes = pair_bytes / 2U;
+            internal = internal_pair;
+            internal_b = internal_pair + chunk_bytes;
+            internal_uses_pair = true;
             break;
         }
-        heap_caps_free(internal);
-        heap_caps_free(internal_b);
+        pair_bytes /= 2U;
+        pair_bytes &= ~(CACHE_SYNC_LINE_SIZE * 2U - 1U);
+    }
+
+    if (chunk_bytes < 32U * 1024U) {
+        heap_caps_free(internal_pair);
+        internal_pair = NULL;
         internal = NULL;
         internal_b = NULL;
-        chunk_bytes /= 2U;
+        internal_uses_pair = false;
+        chunk_bytes = 64U * 1024U;
+        while (chunk_bytes >= 4U * 1024U) {
+            internal = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, chunk_bytes, internal_caps);
+            internal_b = heap_caps_aligned_alloc(CACHE_SYNC_LINE_SIZE, chunk_bytes, internal_caps);
+            if (internal && internal_b) {
+                break;
+            }
+            heap_caps_free(internal);
+            heap_caps_free(internal_b);
+            internal = NULL;
+            internal_b = NULL;
+            chunk_bytes /= 2U;
+        }
     }
     if (!internal || !internal_b) {
         out->alloc_error |= 4U;
     } else {
         out->internal_chunk_bytes = (uint32_t)chunk_bytes;
         out->dma_chunk_bytes = (uint32_t)chunk_bytes;
-        out->dma_psram_chunk_bytes = 256U * 1024U;
+        out->dma_psram_chunk_bytes = HBPROBE_PSRAM_BENCH_DMA_PSRAM_CHUNK_BYTES;
         memset(internal, 0x5a, chunk_bytes);
         memset(internal_b, 0xa5, chunk_bytes);
     }
@@ -379,8 +410,12 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
     out->dma_error = dma_error;
     out->checksum ^= checksum;
 
-    heap_caps_free(internal_b);
-    heap_caps_free(internal);
+    if (internal_uses_pair) {
+        heap_caps_free(internal_pair);
+    } else {
+        heap_caps_free(internal_b);
+        heap_caps_free(internal);
+    }
     heap_caps_free(psram_b);
     heap_caps_free(psram_a);
     out->psram_free_after = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
