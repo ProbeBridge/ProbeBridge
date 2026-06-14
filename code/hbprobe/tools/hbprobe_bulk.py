@@ -90,6 +90,7 @@ REQ_LA_RLE_BENCH = 0x53
 REQ_LA_RAW_MEM_SET_FORMAT = 0x54
 REQ_LA_WORD_RLE_BENCH_CONFIG = 0x55
 REQ_LA_WORD_RLE_BENCH = 0x56
+REQ_LA_COMP_POLICY = 0x57
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -146,6 +147,12 @@ LA_RLE_IMPLS = {
     "entropy-fast": 1,
 }
 
+LA_COMP_POLICIES = {
+    "auto": 0,
+    "raw": 1,
+    "rle": 2,
+}
+
 CTRL_OUT = 0x40
 CTRL_IN = 0xC0
 
@@ -162,7 +169,7 @@ LA_STATUS_FMT = (
     ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" +
     ("I" * 18) + "Q" + ("I" * 13) + ("Q" * 11) +
     ("I" * 7) + ("Q" * 2) + "I" + "Q" + ("I" * 4) + ("Q" * 2) +
-    ("I" * 2) + ("Q" * 5)
+    ("I" * 2) + ("Q" * 5) + ("I" * 6)
 )
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
@@ -484,6 +491,10 @@ def ctrl_la_reset(dev):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RESET, 0, 0, None)
 
 
+def ctrl_la_comp_policy(dev, policy):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_COMP_POLICY, policy & 0xFFFF, 0, None)
+
+
 def ctrl_la_status(dev):
     raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_STATUS, 0, 0, struct.calcsize(LA_STATUS_FMT)))
     values = struct.unpack(LA_STATUS_FMT, raw)
@@ -572,6 +583,9 @@ def ctrl_la_status(dev):
         "gpio_trigger_arm_us", "gpio_trigger_isr_us",
         "gpio_trigger_task_us", "gpio_trigger_stop_request_us",
         "gpio_trigger_stop_done_us",
+        "word_rle_frame_count", "word_rle_last_rle_mask",
+        "word_rle_last_raw_mask", "word_rle_fallback_count",
+        "word_rle_worker_timeout_count", "word_rle_slot_bytes",
     )
     return dict(zip(keys, values))
 
@@ -1323,6 +1337,7 @@ def la_capture(args):
     la_streaming_guard(args)
     dev = find_device(INTERFACE_LA, claim=True, configure=False)
     ctrl_la_reset(dev)
+    ctrl_la_comp_policy(dev, LA_COMP_POLICIES[args.comp_policy])
     ctrl_la_start(dev, args.sample_rate_hz)
     print("la-start:", ctrl_la_status(dev))
     deadline = time.perf_counter() + args.seconds
@@ -1372,6 +1387,11 @@ def la_capture(args):
               f"raw_pack_validated={stop_status.get('raw_pack_validated')}",
               f"direct_pack={stop_status.get('raw_direct_pack_avg_us')}/{stop_status.get('raw_direct_pack_max_us')}us",
               f"lut_pack={stop_status.get('raw_lut_pack_avg_us')}/{stop_status.get('raw_lut_pack_max_us')}us",
+              f"word_rle_frames={stop_status.get('word_rle_frame_count')}",
+              f"word_rle_rle_mask=0x{int(stop_status.get('word_rle_last_rle_mask') or 0):04x}",
+              f"word_rle_raw_mask=0x{int(stop_status.get('word_rle_last_raw_mask') or 0):04x}",
+              f"word_rle_fallbacks={stop_status.get('word_rle_fallback_count')}",
+              f"word_rle_slot={stop_status.get('word_rle_slot_bytes')}",
               f"ratio_x1000={stop_status.get('compression_ratio_x1000')}")
         if drain_reads:
             print(f"drained after stop: {drain_bytes} bytes in {drain_reads} reads")
@@ -2991,6 +3011,8 @@ def main():
                         help="suppress per-frame LA capture logs")
     parser.add_argument("--force-streaming", action="store_true",
                         help="allow normal LA streaming above the safe bandwidth guard for diagnostics")
+    parser.add_argument("--comp-policy", choices=sorted(LA_COMP_POLICIES), default="auto",
+                        help="normal LA streaming compression policy")
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for async endpoints")
     parser.add_argument("--mode", default="dedicated",
@@ -3267,6 +3289,7 @@ def main():
     if args.direction in ("la-start", "la-stop", "la-status", "la-reset"):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         if args.direction == "la-start":
+            ctrl_la_comp_policy(dev, LA_COMP_POLICIES[args.comp_policy])
             ctrl_la_start(dev, args.sample_rate_hz)
         elif args.direction == "la-stop":
             ctrl_la_stop(dev)

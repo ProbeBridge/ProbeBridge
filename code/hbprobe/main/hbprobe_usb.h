@@ -84,6 +84,7 @@
 #define HBPROBE_REQ_LA_RAW_MEM_SET_FORMAT            0x54
 #define HBPROBE_REQ_LA_WORD_RLE_BENCH_CONFIG         0x55
 #define HBPROBE_REQ_LA_WORD_RLE_BENCH                0x56
+#define HBPROBE_REQ_LA_COMP_POLICY                   0x57
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -513,6 +514,12 @@ typedef struct __attribute__((packed)) {
     uint64_t gpio_trigger_task_us;
     uint64_t gpio_trigger_stop_request_us;
     uint64_t gpio_trigger_stop_done_us;
+    uint32_t word_rle_frame_count;
+    uint32_t word_rle_last_rle_mask;
+    uint32_t word_rle_last_raw_mask;
+    uint32_t word_rle_fallback_count;
+    uint32_t word_rle_worker_timeout_count;
+    uint32_t word_rle_slot_bytes;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u
