@@ -169,7 +169,7 @@ LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
 LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
-LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 56)
+LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -798,6 +798,9 @@ def ctrl_la_word_rle_bench(dev, timeout_ms=None):
         "copy_bytes_per_sec", "rle_only_avg_us", "rle_only_max_us",
         "rle_only_total_us", "rle_only_bytes_per_sec",
         "block_interval_us", "realtime_margin_x1000", "checksum", "last_error",
+        "word_path_id", "transform_match", "transform_mismatch_index",
+        "transform_expected", "transform_actual", "dma2d_descriptor_count",
+        "dma2d_pbyte", "dma2d_mb_size",
     )
     return dict(zip(keys, values))
 
@@ -2135,7 +2138,12 @@ def la_word_rle_bench(args):
     word_paths = {
         "channel-major-direct": 0,
         "cpu-deinterleave-bs": 1,
-    }
+    "dma2d-4bpp-gather": 2,
+    "dma2d-pair-gather": 3,
+    "group-word-direct": 4,
+    "group-word-direct-dual": 5,
+    "group-word-direct-dual-entropy": 6,
+}
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
     ctrl_la_word_rle_bench_config(dev, 2, args.word_iterations)
@@ -2165,6 +2173,13 @@ def la_word_rle_bench(args):
         f"edata_oor={info['edata_out_of_range_count']} checksum=0x{info['checksum']:08x}"
     )
     print(
+        f"transform path_id={info['word_path_id']} match={info['transform_match']} "
+        f"mismatch={info['transform_mismatch_index']} "
+        f"expected=0x{info['transform_expected']:02x} actual=0x{info['transform_actual']:02x} "
+        f"dma2d_desc={info['dma2d_descriptor_count']} "
+        f"dma2d_pbyte={info['dma2d_pbyte']} dma2d_mb={info['dma2d_mb_size']}"
+    )
+    print(
         f"shape groups={info['group_count']} samples={info['sample_count']} "
         f"channel_bytes={info['channel_bytes']} word_bytes={info['word_bytes']} "
         f"words/ch={info['word_count_per_channel']} total_words={info['total_words']}"
@@ -2191,7 +2206,7 @@ def la_word_rle_bench(args):
         f"{info['rle_only_avg_us']}/{info['rle_only_max_us']}us "
         f"{'bs_rate' if args.word_path == 'cpu-deinterleave-bs' else 'rle_rate'}="
         f"{rate3(info['rle_only_bytes_per_sec'])} "
-        f"{'cpu_deint' if args.word_path == 'cpu-deinterleave-bs' else 'copy'}="
+        f"{'cpu_deint' if args.word_path == 'cpu-deinterleave-bs' else 'dma2d_gather' if args.word_path in ('dma2d-4bpp-gather', 'dma2d-pair-gather') else 'copy'}="
         f"{info['copy_avg_us']}/{info['copy_max_us']}us "
         f"block_interval={info['block_interval_us']}us "
         f"margin={info['realtime_margin_x1000'] / 1000:.3f}x"
@@ -3042,7 +3057,10 @@ def main():
     parser.add_argument("--word-buffer-bytes", type=int, default=32 * 1024,
                         help="internal RAM synthetic raw block size for la-word-rle-bench")
     parser.add_argument("--word-path",
-                        choices=("channel-major-direct", "cpu-deinterleave-bs"),
+                        choices=("channel-major-direct", "cpu-deinterleave-bs",
+                                 "dma2d-4bpp-gather", "dma2d-pair-gather",
+                                 "group-word-direct", "group-word-direct-dual",
+                                 "group-word-direct-dual-entropy"),
                         default="channel-major-direct",
                         help="word-RLE benchmark path")
     parser.add_argument("--skip-capture", action="store_true",

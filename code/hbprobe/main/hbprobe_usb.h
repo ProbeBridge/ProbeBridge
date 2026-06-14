@@ -723,6 +723,14 @@ typedef struct __attribute__((packed)) {
     uint32_t realtime_margin_x1000;
     uint32_t checksum;
     uint32_t last_error;
+    uint32_t word_path;
+    uint32_t transform_match;
+    uint32_t transform_mismatch_index;
+    uint32_t transform_expected;
+    uint32_t transform_actual;
+    uint32_t dma2d_descriptor_count;
+    uint32_t dma2d_pbyte;
+    uint32_t dma2d_mb_size;
 } hbprobe_la_word_rle_bench_info_t;
 
 #define HBPROBE_LA_WORD_RLE_BENCH_MAGIC 0x4C415752u
