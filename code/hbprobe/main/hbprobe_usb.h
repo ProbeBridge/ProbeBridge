@@ -73,6 +73,7 @@
 #define HBPROBE_REQ_LA_GPIO_TRIGGER_START            0x4E
 #define HBPROBE_REQ_LA_GPIO_TRIGGER_STOP             0x4F
 #define HBPROBE_REQ_LA_GPIO_TRIGGER_SET_POST_BYTES   0x50
+#define HBPROBE_REQ_LA_RAW_MEM_RELEASE               0x51
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {

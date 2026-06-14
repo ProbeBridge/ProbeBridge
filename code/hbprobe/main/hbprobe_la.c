@@ -4220,6 +4220,14 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         (void)hbprobe_la_stop();
         return tud_control_status(rhport, request);
 
+    case HBPROBE_REQ_LA_RAW_MEM_RELEASE:
+        if (s_active) {
+            return false;
+        }
+        hbprobe_la_raw_mem_release_capture_buffers();
+        hbprobe_la_raw_mem_setup_reset();
+        return tud_control_status(rhport, request);
+
     case HBPROBE_REQ_LA_GPIO_TRIGGER_SET_POST_BYTES: {
         uint32_t post_bytes = ((uint32_t)request->wValue << 16) | request->wIndex;
         esp_err_t ret = hbprobe_la_gpio_trigger_set_post_bytes(post_bytes);

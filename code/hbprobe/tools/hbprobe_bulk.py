@@ -79,6 +79,7 @@ REQ_LA_RAW_MEM_READ = 0x4D
 REQ_LA_GPIO_TRIGGER_START = 0x4E
 REQ_LA_GPIO_TRIGGER_STOP = 0x4F
 REQ_LA_GPIO_TRIGGER_SET_POST_BYTES = 0x50
+REQ_LA_RAW_MEM_RELEASE = 0x51
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -142,6 +143,7 @@ LA_STATUS_FMT = (
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
+LA_STREAM_SAFE_BYTES_PER_SEC = 20 * 1024 * 1024
 LA_DEBUG_CAPTURE_INFO_FMT = "<IHHIIIIII"
 LA_DEBUG_CAPTURE_MAGIC = 0x4C414442
 LA_LOOPBACK_INFO_FMT = "<IHHIIIII"
@@ -459,6 +461,10 @@ def ctrl_la_raw_mem_read(dev, offset, length, chunk_size=1024):
             break
         out.extend(data)
     return bytes(out)
+
+
+def ctrl_la_raw_mem_release(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_RELEASE, 0, 0, None)
 
 
 def ctrl_la_gpio_trigger_set_post_bytes(dev, post_bytes):
@@ -969,7 +975,63 @@ def la_frame_timeout_ms(args):
     return min(args.timeout_ms, adaptive_ms)
 
 
+def la_estimated_raw_bytes_per_sec(sample_rate_hz):
+    return int(sample_rate_hz) * 2
+
+
+def la_raw_buffer_example(sample_rate_hz):
+    return (
+        "code/hbprobe/tools/hbprobe_bulk.py la-capture-raw-buffer "
+        f"--sample-rate {sample_rate_hz} "
+        "--payload-bytes 8388608 --target-bytes 8323072 "
+        "--rx-bytes 32768 --quiet"
+    )
+
+
+def la_streaming_guard(args):
+    estimated = la_estimated_raw_bytes_per_sec(args.sample_rate_hz)
+    if args.force_streaming or estimated <= LA_STREAM_SAFE_BYTES_PER_SEC:
+        return
+    print(
+        "Normal LA streaming is not enabled for this configuration: "
+        f"estimated raw payload is {rate3(estimated)}, above the current "
+        f"streaming guard {rate3(LA_STREAM_SAFE_BYTES_PER_SEC)}. "
+        "The streaming encode/queue path cannot sustain 40MHz x 16ch today. "
+        "Use direct raw-buffer mode for bounded high-rate capture:\n"
+        f"  {la_raw_buffer_example(args.sample_rate_hz)}\n"
+        "Pass --force-streaming only for diagnostics.",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
+def la_streaming_failure_message(status, reason, sample_rate_hz):
+    rx_overflow = int(status.get("rx_overflow") or 0)
+    comp_overflow = int(status.get("comp_overflow") or 0)
+    usb_overflow = int(status.get("usb_overflow") or 0)
+    if (rx_overflow or comp_overflow) and usb_overflow == 0:
+        headline = (
+            "Streaming encode/queue path did not keep up. "
+            "Front-end may still be OK. Use direct raw-buffer mode for bounded high-rate capture."
+        )
+    else:
+        headline = "LA streaming capture did not keep up with the requested sample rate."
+    return (
+        f"{headline} reason={reason} "
+        f"rx_overflow={rx_overflow} "
+        f"comp_overflow={comp_overflow} "
+        f"usb_overflow={usb_overflow} "
+        f"raw_ring_high_watermark={status.get('raw_ring_high_watermark')} "
+        f"comp_ring_high_watermark={status.get('comp_ring_high_watermark')} "
+        f"partial_bytes_per_sec={status.get('partial_bytes_per_sec')} "
+        f"raw_direct_pack_avg/max={status.get('raw_direct_pack_avg_us')}/"
+        f"{status.get('raw_direct_pack_max_us')}us "
+        f"recommended='{la_raw_buffer_example(sample_rate_hz)}'"
+    )
+
+
 def la_capture(args):
+    la_streaming_guard(args)
     dev = find_device(INTERFACE_LA, claim=True, configure=False)
     ctrl_la_reset(dev)
     ctrl_la_start(dev, args.sample_rate_hz)
@@ -1034,17 +1096,9 @@ def la_capture(args):
         print(f"aggregate compression ratio: {total_raw / total_wire:.2f}x over {frames} frames")
     overflow = any(int(stop_status.get(name) or 0) for name in ("rx_overflow", "comp_overflow", "usb_overflow"))
     if capture_error or overflow:
-        print(
-            "LA capture failed: compressed/packed stream did not keep up with the requested sample rate. "
-            f"reason={capture_error or 'overflow counters set'} "
-            f"rx_overflow={stop_status.get('rx_overflow')} "
-            f"comp_overflow={stop_status.get('comp_overflow')} "
-            f"usb_overflow={stop_status.get('usb_overflow')} "
-            f"raw_ring_high_watermark={stop_status.get('raw_ring_high_watermark')} "
-            f"comp_ring_high_watermark={stop_status.get('comp_ring_high_watermark')}. "
-            "Lower --sample-rate for streaming capture, or use la-bench-raw-mem/direct raw-buffer mode for bounded high-rate tests.",
-            file=sys.stderr,
-        )
+        print(la_streaming_failure_message(
+            stop_status, capture_error or "overflow counters set", args.sample_rate_hz
+        ), file=sys.stderr)
         raise SystemExit(2)
 
 
@@ -1377,6 +1431,134 @@ def la_bench_raw_mem(args):
         "callback_window_bytes=bytes_last_cb-bytes_first_cb "
         "(excludes the first completed callback block and includes the last callback block)",
     )
+
+
+def la_capture_raw_buffer(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    if args.trigger not in ("none", "gpio"):
+        raise SystemExit("la-capture-raw-buffer requires --trigger none or gpio")
+    payload_bytes = int(args.payload_bytes)
+    if payload_bytes <= 0:
+        raise SystemExit("--payload-bytes must be positive")
+    if args.target_bytes:
+        target_bytes = int(args.target_bytes)
+    else:
+        target_bytes = int(args.seconds * la_estimated_raw_bytes_per_sec(args.sample_rate_hz))
+        if target_bytes <= 0:
+            target_bytes = payload_bytes
+        target_bytes = min(target_bytes, payload_bytes)
+        target_bytes &= ~63
+    if target_bytes <= 0:
+        raise SystemExit("--target-bytes or --seconds must request a non-zero capture")
+
+    ctrl_la_raw_mem_release(dev)
+    ctrl_la_raw_mem_set_target(dev, target_bytes, True)
+    ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
+    ctrl_la_raw_mem_set_direct_buffer(dev, payload_bytes)
+    ctrl_la_raw_mem_set_setup_only(dev, False)
+
+    start_error = None
+    try:
+        ctrl_la_raw_mem_start(dev, "direct-psram-dma", args.sample_rate_hz, args.timeout_ms)
+        if args.trigger == "gpio":
+            ctrl_la_gpio_trigger_set_post_bytes(dev, max(0, int(args.post_samples)) * 2)
+            ctrl_la_gpio_trigger_start(
+                dev, "capture", args.trigger_channel, args.edge,
+                trigger_gpio=args.trigger_gpio,
+                debug_toggle_gpio=args.debug_toggle_gpio,
+            )
+    except usb.core.USBError as exc:
+        start_error = exc
+
+    if not args.quiet:
+        print("la-capture-raw-buffer-start:", ctrl_la_status(dev))
+
+    status = ctrl_la_status(dev)
+    deadline = time.monotonic() + max(args.seconds, 1.0)
+    while start_error is None and not status.get("raw_mem_capture_done") and time.monotonic() < deadline:
+        time.sleep(0.01)
+        status = ctrl_la_status(dev)
+    if start_error is None and not status.get("raw_mem_capture_done") and status.get("active"):
+        ctrl_la_raw_mem_stop(dev)
+        time.sleep(0.02)
+    if args.trigger == "gpio":
+        ctrl_la_gpio_trigger_stop(dev)
+    status = ctrl_la_status(dev)
+
+    if start_error is not None:
+        print(f"la-capture-raw-buffer-start-error: {start_error}")
+
+    bounded = int(status.get("raw_mem_target_bytes") or target_bytes) <= int(status.get("raw_mem_payload_size") or payload_bytes)
+    wraps = int(status.get("raw_mem_descriptor_wrap_count") or 0)
+    overwritten = wraps > 0 or not bounded
+    validity = "valid bounded burst" if bounded and not overwritten else "circular overwritten view"
+
+    print("la-capture-raw-buffer-stop:", status)
+    print(
+        "raw-buffer-summary:",
+        f"sample_rate_hz={status.get('sample_rate_hz')}",
+        f"theoretical={rate3(status.get('raw_mem_theoretical_bytes_per_sec'))}",
+        f"callback_window={rate3(status.get('raw_mem_callback_window_bytes_per_sec'))}",
+        f"start_to_done={rate3(status.get('raw_mem_start_to_done_bytes_per_sec'))}",
+        f"payload_bytes={status.get('raw_mem_payload_size')}",
+        f"target_bytes={status.get('raw_mem_target_bytes')}",
+        f"target_le_payload={int(bounded)}",
+        f"rx_overflow={status.get('rx_overflow')}",
+        f"edata_out_of_range={status.get('raw_mem_edata_out_of_range_count')}",
+        f"descriptor_wrap_count={status.get('raw_mem_descriptor_wrap_count')}",
+        f"setup_stage={status.get('raw_mem_setup_stage')}",
+        f"setup_error=0x{status.get('raw_mem_setup_error', 0):08x}@{status.get('raw_mem_setup_error_line')}",
+        f"capture_done={status.get('raw_mem_capture_done')}",
+        f"validity='{validity}'",
+        f"direct_mode={status.get('raw_mem_direct_mode')}",
+        f"indirect_mount={status.get('raw_mem_indirect_mount')}",
+        f"observed={status.get('raw_mem_bytes_observed')}",
+        f"checksum=0x{status.get('raw_mem_checksum', 0):08x}",
+    )
+    if args.trigger == "gpio":
+        print(
+            "gpio-trigger:",
+            f"count={status.get('gpio_trigger_count')}",
+            f"same_pad={status.get('gpio_trigger_same_pad')}",
+            f"gpio={status.get('gpio_trigger_gpio')}",
+            f"bytes_snapshot={status.get('gpio_trigger_bytes_snapshot')}",
+            f"stop_requested={status.get('gpio_trigger_stop_requested')}",
+            f"stop_completed={status.get('gpio_trigger_stop_completed')}",
+            f"isr_to_task_us={status.get('gpio_trigger_latency_isr_to_task_us')}",
+        )
+
+    if args.read_window != "none":
+        available = min(
+            int(status.get("raw_mem_bytes_observed") or 0),
+            int(status.get("raw_mem_payload_size") or 0),
+        )
+        read_len = min(int(args.read_bytes), available)
+        read_len &= ~7
+        if read_len <= 0:
+            print("raw-buffer-readback: no aligned bytes available")
+        else:
+            if args.read_window == "last":
+                offset = max(0, available - read_len)
+                offset &= ~7
+            else:
+                offset = 0
+            raw = ctrl_la_raw_mem_read(dev, offset, read_len, args.control_chunk_size)
+            if args.output:
+                with open(args.output, "wb") as f:
+                    f.write(raw)
+                print(f"raw-buffer-readback: window={args.read_window} offset={offset} bytes={len(raw)} output={args.output}")
+            else:
+                print(
+                    f"raw-buffer-readback: window={args.read_window} offset={offset} "
+                    f"bytes={len(raw)} no --output provided"
+                )
+    elif args.output:
+        print("raw-buffer-readback: --output ignored because --read-window=none")
+
+    if start_error is not None:
+        raise SystemExit(2)
+    if not status.get("raw_mem_capture_done"):
+        raise SystemExit(2)
 
 
 def la_bench_gpio_trigger(args):
@@ -1985,7 +2167,7 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
-        "la-capture", "la-capture-pattern", "la-pack-bench",
+        "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
         "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
         "la-debug-reorder",
@@ -1999,6 +2181,8 @@ def main():
     parser.add_argument("--timeout-ms", type=int, default=2000)
     parser.add_argument("--quiet", action="store_true",
                         help="suppress per-frame LA capture logs")
+    parser.add_argument("--force-streaming", action="store_true",
+                        help="allow normal LA streaming above the safe bandwidth guard for diagnostics")
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for async endpoints")
     parser.add_argument("--mode", default="dedicated",
@@ -2034,6 +2218,12 @@ def main():
                         help="post-trigger samples before stopping capture benchmark")
     parser.add_argument("--debug-toggle-gpio", type=int,
                         help="optional GPIO toggled immediately in the trigger ISR")
+    parser.add_argument("--trigger", choices=("none", "gpio"), default="none",
+                        help="trigger mode for la-capture-raw-buffer")
+    parser.add_argument("--read-window", choices=("none", "first", "last"), default="none",
+                        help="optional raw-buffer readback window")
+    parser.add_argument("--output",
+                        help="output file for optional raw-buffer readback")
     parser.add_argument("--read-bytes", type=int, default=64 * 1024,
                         help="bytes to read back from raw memory for validation")
     parser.add_argument("--max-error-pct", type=float, default=5.0,
@@ -2116,6 +2306,9 @@ def main():
         return
     if args.direction == "la-capture":
         la_capture(args)
+        return
+    if args.direction == "la-capture-raw-buffer":
+        la_capture_raw_buffer(args)
         return
     if args.direction == "la-pack-bench":
         la_pack_bench(args)
