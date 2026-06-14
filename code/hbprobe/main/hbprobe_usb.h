@@ -85,6 +85,10 @@
 #define HBPROBE_REQ_LA_WORD_RLE_BENCH_CONFIG         0x55
 #define HBPROBE_REQ_LA_WORD_RLE_BENCH                0x56
 #define HBPROBE_REQ_LA_COMP_POLICY                   0x57
+#define HBPROBE_REQ_LA_EP_IN_BENCH_CONFIG            0x58
+#define HBPROBE_REQ_LA_EP_IN_BENCH_START             0x59
+#define HBPROBE_REQ_LA_EP_IN_BENCH_STOP              0x5A
+#define HBPROBE_REQ_LA_EP_IN_BENCH_STATUS            0x5B
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -741,6 +745,45 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_word_rle_bench_info_t;
 
 #define HBPROBE_LA_WORD_RLE_BENCH_MAGIC 0x4C415752u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t active;
+    uint32_t buffer_bytes;
+    uint32_t block_bytes;
+    uint32_t block_count;
+    uint32_t synced_blocks;
+    uint32_t sync_complete;
+    uint32_t sync_error;
+    uint32_t submit_count;
+    uint32_t complete_count;
+    uint32_t claim_fail_count;
+    uint32_t xfer_fail_count;
+    uint32_t stale_complete_count;
+    uint32_t in_flight;
+    uint32_t current_block;
+    uint32_t ep_addr;
+    uint32_t last_error;
+    uint32_t psram_free_before;
+    uint32_t psram_largest_before;
+    uint32_t psram_free_after_alloc;
+    uint32_t psram_largest_after_alloc;
+    uint32_t cache_sync_count;
+    uint32_t cache_sync_avg_us;
+    uint32_t cache_sync_max_us;
+    uint32_t first_submit_us;
+    uint32_t elapsed_us;
+    uint32_t source_mode;
+    uint32_t internal_alloc_ok;
+    uint32_t reserved2;
+    uint64_t bytes_submitted;
+    uint64_t bytes_completed;
+    uint64_t bytes_per_sec;
+} hbprobe_la_ep_in_bench_info_t;
+
+#define HBPROBE_LA_EP_IN_BENCH_MAGIC 0x4C414550u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

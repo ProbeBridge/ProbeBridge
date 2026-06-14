@@ -91,6 +91,10 @@ REQ_LA_RAW_MEM_SET_FORMAT = 0x54
 REQ_LA_WORD_RLE_BENCH_CONFIG = 0x55
 REQ_LA_WORD_RLE_BENCH = 0x56
 REQ_LA_COMP_POLICY = 0x57
+REQ_LA_EP_IN_BENCH_CONFIG = 0x58
+REQ_LA_EP_IN_BENCH_START = 0x59
+REQ_LA_EP_IN_BENCH_STOP = 0x5A
+REQ_LA_EP_IN_BENCH_STATUS = 0x5B
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -178,6 +182,12 @@ LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
 LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
+LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 28) + ("Q" * 3)
+LA_EP_IN_BENCH_MAGIC = 0x4C414550
+LA_EP_IN_BENCH_SOURCES = {
+    "psram": 0,
+    "internal": 1,
+}
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
 PSRAM_DMA_RING_BENCH_FMT = "<IHH" + ("I" * 38) + ("Q" * 7)
@@ -817,6 +827,48 @@ def ctrl_la_word_rle_bench(dev, timeout_ms=None):
         "dma2d_pbyte", "dma2d_mb_size",
     )
     return dict(zip(keys, values))
+
+
+def la_ep_in_bench_decode(raw):
+    values = struct.unpack(LA_EP_IN_BENCH_FMT, raw)
+    if values[0] != LA_EP_IN_BENCH_MAGIC:
+        raise RuntimeError("bad LA EP IN benchmark magic")
+    keys = (
+        "magic", "version", "reserved", "active", "buffer_bytes", "block_bytes",
+        "block_count", "synced_blocks", "sync_complete", "sync_error",
+        "submit_count", "complete_count", "claim_fail_count", "xfer_fail_count",
+        "stale_complete_count", "in_flight", "current_block", "ep_addr",
+        "last_error", "psram_free_before", "psram_largest_before",
+        "psram_free_after_alloc", "psram_largest_after_alloc",
+        "cache_sync_count", "cache_sync_avg_us", "cache_sync_max_us",
+        "first_submit_us", "elapsed_us", "source_mode", "internal_alloc_ok",
+        "reserved2", "bytes_submitted",
+        "bytes_completed", "bytes_per_sec",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_la_ep_in_bench_config(dev, selector, value):
+    if value < 0 or value > 0x0FFFFFFF:
+        raise ValueError("LA EP IN bench config value out of range")
+    w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
+    w_index = int(value) & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_EP_IN_BENCH_CONFIG, w_value, w_index, None)
+
+
+def ctrl_la_ep_in_bench_start(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_EP_IN_BENCH_START, 0, 0, None)
+
+
+def ctrl_la_ep_in_bench_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_EP_IN_BENCH_STOP, 0, 0, None)
+
+
+def ctrl_la_ep_in_bench_status(dev, timeout_ms=None):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_EP_IN_BENCH_STATUS,
+                                  0, 0, struct.calcsize(LA_EP_IN_BENCH_FMT),
+                                  timeout_ms))
+    return la_ep_in_bench_decode(raw)
 
 
 def ctrl_la_debug_capture_start(dev, sample_rate_hz):
@@ -2890,6 +2942,162 @@ def test_multi_in_async(seconds, chunk_size, timeout_ms, async_depth, endpoints,
             context.close()
 
 
+def la_ep_in_bench(args):
+    if usb1 is None:
+        raise RuntimeError("la-ep-in-bench requires python-libusb1: python -m pip install libusb1")
+
+    context = usb1.USBContext()
+    handle = context.openByVendorIDAndProductID(VID, PID)
+    if handle is None:
+        context.close()
+        raise RuntimeError(f"device {VID:04x}:{PID:04x} not found")
+
+    def ctrl_out(request, value=0, index=0):
+        handle.controlWrite(CTRL_OUT, request, value, index, b"", timeout=args.timeout_ms)
+
+    def ctrl_cfg(selector, value):
+        value = int(value)
+        w_value = ((selector & 0x0F) << 12) | ((value >> 16) & 0x0FFF)
+        w_index = value & 0xFFFF
+        ctrl_out(REQ_LA_EP_IN_BENCH_CONFIG, w_value, w_index)
+
+    def ctrl_status():
+        raw = handle.controlRead(CTRL_IN, REQ_LA_EP_IN_BENCH_STATUS, 0, 0,
+                                 struct.calcsize(LA_EP_IN_BENCH_FMT),
+                                 timeout=args.timeout_ms)
+        return la_ep_in_bench_decode(bytes(raw))
+
+    async_depth = args.async_depth if args.async_depth > 0 else 8
+    total = 0
+    completed = 0
+    errors = {}
+    stop = False
+    interfaces = []
+
+    try:
+        try:
+            handle.setConfiguration(1)
+        except usb1.USBError:
+            pass
+        handle.claimInterface(INTERFACE_LA)
+        interfaces.append(INTERFACE_LA)
+
+        ctrl_out(REQ_LA_EP_IN_BENCH_STOP)
+        ctrl_cfg(3, LA_EP_IN_BENCH_SOURCES[args.source])
+        ctrl_cfg(1, args.buffer_bytes)
+        ctrl_cfg(2, args.block_bytes)
+        ctrl_out(REQ_LA_EP_IN_BENCH_START)
+
+        start_status = ctrl_status()
+        if not args.quiet:
+            print("la-ep-in-bench-start:", start_status)
+
+        deadline = time.perf_counter() + args.seconds
+
+        def on_complete(transfer):
+            nonlocal total, completed, stop
+            status = transfer.getStatus()
+            if status == usb1.TRANSFER_COMPLETED:
+                total += transfer.getActualLength()
+                completed += 1
+                if time.perf_counter() < deadline:
+                    transfer.submit()
+                else:
+                    stop = True
+            elif status in (usb1.TRANSFER_CANCELLED, usb1.TRANSFER_NO_DEVICE):
+                stop = True
+            else:
+                errors[status] = errors.get(status, 0) + 1
+                stop = True
+
+        transfers = []
+        for _ in range(async_depth):
+            transfer = handle.getTransfer()
+            transfer.setBulk(EP_LA_IN0, args.chunk_size, callback=on_complete,
+                             timeout=args.timeout_ms)
+            transfer.submit()
+            transfers.append(transfer)
+
+        start = time.perf_counter()
+        while not stop:
+            context.handleEventsTimeout(0.05)
+            if time.perf_counter() >= deadline:
+                stop = True
+
+        elapsed = time.perf_counter() - start
+        ctrl_out(REQ_LA_EP_IN_BENCH_STOP)
+
+        # Keep the host reads armed long enough for the device-side in-flight
+        # EP85 transfer to complete after STOP. Canceling first leaves the
+        # firmware with an in-flight endpoint and makes the next config fail.
+        stop_status = None
+        drain_deadline = time.perf_counter() + min(max(args.timeout_ms / 1000.0, 0.2), 2.0)
+        while any(transfer.isSubmitted() for transfer in transfers):
+            context.handleEventsTimeout(0.05)
+            try:
+                stop_status = ctrl_status()
+                if stop_status.get("in_flight") == 0:
+                    break
+            except usb1.USBError:
+                pass
+            if time.perf_counter() >= drain_deadline:
+                break
+        for transfer in transfers:
+            if transfer.isSubmitted():
+                try:
+                    transfer.cancel()
+                except usb1.USBError:
+                    pass
+        while any(transfer.isSubmitted() for transfer in transfers):
+            context.handleEventsTimeout(0.05)
+
+        stop_status = stop_status or ctrl_status()
+        print(rate_line(
+            f"P4 -> PC LA EP85 {args.source} source async depth {async_depth}",
+            total, elapsed))
+        print(
+            "host:",
+            f"completed={completed}",
+            f"errors={errors}",
+            f"chunk_size={args.chunk_size}",
+        )
+        print(
+            "device:",
+            f"bytes_completed={stop_status['bytes_completed']}",
+            f"rate={rate3(stop_status['bytes_per_sec'])}",
+            f"host_window_rate={rate3(int(stop_status['bytes_completed'] / elapsed) if elapsed > 0 else 0)}",
+            f"submitted={stop_status['submit_count']}",
+            f"completed={stop_status['complete_count']}",
+            f"block={stop_status['block_bytes']}B",
+            f"blocks={stop_status['block_count']}",
+            f"source={args.source}/{stop_status['source_mode']}",
+            f"internal_alloc_ok={stop_status['internal_alloc_ok']}",
+            f"synced={stop_status['synced_blocks']}",
+            f"sync_complete={stop_status['sync_complete']}",
+            f"sync_avg/max={stop_status['cache_sync_avg_us']}/{stop_status['cache_sync_max_us']}us",
+            f"claim_fail={stop_status['claim_fail_count']}",
+            f"xfer_fail={stop_status['xfer_fail_count']}",
+            f"stale={stop_status['stale_complete_count']}",
+            f"last_error={stop_status['last_error']}",
+        )
+        if not args.quiet:
+            print("la-ep-in-bench-stop:", stop_status)
+    finally:
+        try:
+            try:
+                ctrl_out(REQ_LA_EP_IN_BENCH_STOP)
+            except Exception:
+                pass
+            for claimed_interface in reversed(interfaces):
+                try:
+                    handle.releaseInterface(claimed_interface)
+                except Exception:
+                    pass
+        finally:
+            handle.close()
+            context.close()
+
+
 def test_multi_out_async(seconds, chunk_size, timeout_ms, async_depth, endpoints, interface=INTERFACE_BRIDGE):
     if usb1 is None:
         raise RuntimeError("async OUT requires python-libusb1: python -m pip install libusb1")
@@ -3001,7 +3209,7 @@ def main():
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench", "la-rle-bench",
-        "la-word-rle-bench",
+        "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
         "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
         "la-debug-reorder",
@@ -3021,6 +3229,8 @@ def main():
                         help="normal LA streaming compression policy")
     parser.add_argument("--async-depth", type=int, default=0,
                         help="use this many queued libusb async transfers for async endpoints")
+    parser.add_argument("--source", choices=sorted(LA_EP_IN_BENCH_SOURCES), default="psram",
+                        help="data source for la-ep-in-bench")
     parser.add_argument("--mode", default="dedicated",
                         help="SWD I/O mode, count/memcpy for la-bench-rx, or raw-memory benchmark mode")
     parser.add_argument("--clock-khz", type=int, default=10000,
@@ -3031,6 +3241,8 @@ def main():
                         help="alias for --sample-rate-hz")
     parser.add_argument("--buffer-bytes", type=int, default=4 * 1024 * 1024,
                         help="buffer size for la-bench-raw-mem copy/direct modes")
+    parser.add_argument("--block-bytes", type=int, default=65024,
+                        help="PSRAM sample block size for la-ep-in-bench")
     parser.add_argument("--dma-burst", type=int, choices=(16, 32, 64, 128), default=32,
                         help="GDMA burst size for psram-bench")
     parser.add_argument("--chunk-bytes", type=int, choices=(64, 256, 1024, 2048, 4096, 8192, 32768),
@@ -3225,6 +3437,9 @@ def main():
         return
     if args.direction == "la-word-rle-bench":
         la_word_rle_bench(args)
+        return
+    if args.direction == "la-ep-in-bench":
+        la_ep_in_bench(args)
         return
     if args.direction == "psram-bench":
         psram_bench(args)

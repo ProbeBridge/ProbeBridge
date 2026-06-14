@@ -2387,6 +2387,10 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_WORD_RLE_BENCH_CONFIG:
     case HBPROBE_REQ_LA_WORD_RLE_BENCH:
     case HBPROBE_REQ_LA_COMP_POLICY:
+    case HBPROBE_REQ_LA_EP_IN_BENCH_CONFIG:
+    case HBPROBE_REQ_LA_EP_IN_BENCH_START:
+    case HBPROBE_REQ_LA_EP_IN_BENCH_STOP:
+    case HBPROBE_REQ_LA_EP_IN_BENCH_STATUS:
         return hbprobe_la_control_xfer_cb(rhport, stage, request);
 
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
