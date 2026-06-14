@@ -70,6 +70,9 @@
 #define HBPROBE_REQ_LA_PATTERN_CLOCK_START           0x4B
 #define HBPROBE_REQ_LA_PATTERN_CLOCK_STOP            0x4C
 #define HBPROBE_REQ_LA_RAW_MEM_READ                  0x4D
+#define HBPROBE_REQ_LA_GPIO_TRIGGER_START            0x4E
+#define HBPROBE_REQ_LA_GPIO_TRIGGER_STOP             0x4F
+#define HBPROBE_REQ_LA_GPIO_TRIGGER_SET_POST_BYTES   0x50
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -265,6 +268,30 @@ typedef struct __attribute__((packed)) {
     uint64_t raw_mem_callback_window_bytes_per_sec;
     uint64_t raw_mem_start_to_stop_request_bytes_per_sec;
     uint64_t raw_mem_start_to_done_bytes_per_sec;
+    uint32_t gpio_trigger_enabled;
+    uint32_t gpio_trigger_mode;
+    uint32_t gpio_trigger_same_pad;
+    uint32_t gpio_trigger_channel;
+    uint32_t gpio_trigger_gpio;
+    uint32_t gpio_trigger_edge;
+    uint32_t gpio_trigger_count;
+    uint64_t gpio_trigger_first_us;
+    uint64_t gpio_trigger_last_us;
+    uint32_t gpio_trigger_oneshot_disabled;
+    uint64_t gpio_trigger_bytes_snapshot;
+    uint32_t gpio_trigger_descriptor_wrap_snapshot;
+    uint32_t gpio_trigger_task_notified;
+    uint32_t gpio_trigger_stop_requested;
+    uint32_t gpio_trigger_stop_completed;
+    uint64_t gpio_trigger_latency_arm_to_isr_us;
+    uint64_t gpio_trigger_latency_isr_to_task_us;
+    uint32_t gpio_trigger_debug_toggle_gpio;
+    uint32_t gpio_trigger_error;
+    uint64_t gpio_trigger_arm_us;
+    uint64_t gpio_trigger_isr_us;
+    uint64_t gpio_trigger_task_us;
+    uint64_t gpio_trigger_stop_request_us;
+    uint64_t gpio_trigger_stop_done_us;
 } hbprobe_la_status_t;
 
 #define HBPROBE_LA_STATUS_MAGIC 0x4C415348u

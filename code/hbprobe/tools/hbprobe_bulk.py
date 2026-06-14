@@ -76,6 +76,9 @@ REQ_LA_RAW_MEM_SET_SETUP_ONLY = 0x4A
 REQ_LA_PATTERN_CLOCK_START = 0x4B
 REQ_LA_PATTERN_CLOCK_STOP = 0x4C
 REQ_LA_RAW_MEM_READ = 0x4D
+REQ_LA_GPIO_TRIGGER_START = 0x4E
+REQ_LA_GPIO_TRIGGER_STOP = 0x4F
+REQ_LA_GPIO_TRIGGER_SET_POST_BYTES = 0x50
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -129,7 +132,13 @@ SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
-LA_STATUS_FMT = "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) + ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" + ("I" * 18) + "Q" + ("I" * 13) + ("Q" * 11)
+LA_STATUS_FMT = (
+    "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) +
+    ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" +
+    ("I" * 18) + "Q" + ("I" * 13) + ("Q" * 11) +
+    ("I" * 7) + ("Q" * 2) + "I" + "Q" + ("I" * 4) + ("Q" * 2) +
+    ("I" * 2) + ("Q" * 5)
+)
 LA_STATUS_MAGIC = 0x4C415348
 LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
@@ -347,6 +356,20 @@ def ctrl_la_status(dev):
         "raw_mem_callback_window_bytes_per_sec",
         "raw_mem_start_to_stop_request_bytes_per_sec",
         "raw_mem_start_to_done_bytes_per_sec",
+        "gpio_trigger_enabled", "gpio_trigger_mode",
+        "gpio_trigger_same_pad", "gpio_trigger_channel",
+        "gpio_trigger_gpio", "gpio_trigger_edge", "gpio_trigger_count",
+        "gpio_trigger_first_us", "gpio_trigger_last_us",
+        "gpio_trigger_oneshot_disabled", "gpio_trigger_bytes_snapshot",
+        "gpio_trigger_descriptor_wrap_snapshot",
+        "gpio_trigger_task_notified", "gpio_trigger_stop_requested",
+        "gpio_trigger_stop_completed",
+        "gpio_trigger_latency_arm_to_isr_us",
+        "gpio_trigger_latency_isr_to_task_us",
+        "gpio_trigger_debug_toggle_gpio", "gpio_trigger_error",
+        "gpio_trigger_arm_us", "gpio_trigger_isr_us",
+        "gpio_trigger_task_us", "gpio_trigger_stop_request_us",
+        "gpio_trigger_stop_done_us",
     )
     return dict(zip(keys, values))
 
@@ -436,6 +459,35 @@ def ctrl_la_raw_mem_read(dev, offset, length, chunk_size=1024):
             break
         out.extend(data)
     return bytes(out)
+
+
+def ctrl_la_gpio_trigger_set_post_bytes(dev, post_bytes):
+    if post_bytes < 0 or post_bytes > 0xFFFFFFFF:
+        raise ValueError("--post-samples is too large")
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_GPIO_TRIGGER_SET_POST_BYTES,
+                      (post_bytes >> 16) & 0xFFFF,
+                      post_bytes & 0xFFFF, None)
+
+
+def ctrl_la_gpio_trigger_start(dev, mode, trigger_channel, edge,
+                               trigger_gpio=None, debug_toggle_gpio=None):
+    mode_value = {"idle": 0, "capture": 1}[mode]
+    edge_value = {"rising": 0, "falling": 1, "either": 2}[edge]
+    if trigger_channel < 0 or trigger_channel > 15:
+        raise ValueError("--trigger-channel must be 0..15")
+    trigger_plus_one = 0 if trigger_gpio is None else int(trigger_gpio) + 1
+    debug_plus_one = 0 if debug_toggle_gpio is None else int(debug_toggle_gpio) + 1
+    if not 0 <= trigger_plus_one <= 255:
+        raise ValueError("--trigger-gpio is out of range")
+    if not 0 <= debug_plus_one <= 255:
+        raise ValueError("--debug-toggle-gpio is out of range")
+    value = mode_value | (edge_value << 2) | (trigger_channel << 4)
+    index = (trigger_plus_one << 8) | debug_plus_one
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_GPIO_TRIGGER_START, value, index, None)
+
+
+def ctrl_la_gpio_trigger_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_GPIO_TRIGGER_STOP, 0, 0, None)
 
 
 def ctrl_la_pack_bench(dev, pattern, iterations):
@@ -1327,6 +1379,88 @@ def la_bench_raw_mem(args):
     )
 
 
+def la_bench_gpio_trigger(args):
+    if args.mode not in ("idle", "capture"):
+        raise SystemExit("la-bench-gpio-trigger requires --mode idle or capture")
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    post_bytes = max(0, int(args.post_samples)) * 2
+    ctrl_la_gpio_trigger_set_post_bytes(dev, post_bytes)
+
+    start_error = None
+    try:
+        if args.mode == "capture":
+            ctrl_la_raw_mem_set_target(dev, args.target_bytes or 0, True)
+            ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
+            ctrl_la_raw_mem_set_direct_buffer(dev, args.payload_bytes)
+            ctrl_la_raw_mem_set_setup_only(dev, False)
+            ctrl_la_raw_mem_start(dev, "direct-psram-dma", args.sample_rate_hz,
+                                  args.timeout_ms)
+        ctrl_la_gpio_trigger_start(
+            dev, args.mode, args.trigger_channel, args.edge,
+            trigger_gpio=args.trigger_gpio,
+            debug_toggle_gpio=args.debug_toggle_gpio,
+        )
+    except usb.core.USBError as exc:
+        start_error = exc
+
+    deadline = time.monotonic() + args.seconds
+    status = ctrl_la_status(dev)
+    if not args.quiet:
+        print("la-bench-gpio-trigger-start:", status)
+    while time.monotonic() < deadline:
+        status = ctrl_la_status(dev)
+        if args.mode == "idle" and status.get("gpio_trigger_count", 0) > 0:
+            break
+        if args.mode == "capture" and status.get("raw_mem_capture_done"):
+            break
+        time.sleep(0.01)
+
+    if args.mode == "capture":
+        status = ctrl_la_status(dev)
+        if not status.get("raw_mem_capture_done") and status.get("active"):
+            ctrl_la_raw_mem_stop(dev)
+            time.sleep(0.02)
+
+    ctrl_la_gpio_trigger_stop(dev)
+    status = ctrl_la_status(dev)
+    if start_error is not None:
+        print(f"la-bench-gpio-trigger-start-error: {start_error}")
+    print("la-bench-gpio-trigger-stop:", status)
+    print(
+        f"mode={args.mode} edge={args.edge} channel={args.trigger_channel} "
+        f"trigger_gpio={status.get('gpio_trigger_gpio')} "
+        f"same_pad={status.get('gpio_trigger_same_pad')} "
+        f"debug_gpio={status.get('gpio_trigger_debug_toggle_gpio')} "
+        f"count={status.get('gpio_trigger_count')} "
+        f"enabled={status.get('gpio_trigger_enabled')} "
+        f"oneshot_disabled={status.get('gpio_trigger_oneshot_disabled')} "
+        f"arm_us={status.get('gpio_trigger_arm_us')} "
+        f"isr_us={status.get('gpio_trigger_isr_us')} "
+        f"task_us={status.get('gpio_trigger_task_us')} "
+        f"lat_arm_to_isr_us={status.get('gpio_trigger_latency_arm_to_isr_us')} "
+        f"lat_isr_to_task_us={status.get('gpio_trigger_latency_isr_to_task_us')} "
+        f"bytes_snapshot={status.get('gpio_trigger_bytes_snapshot')} "
+        f"wrap_snapshot={status.get('gpio_trigger_descriptor_wrap_snapshot')} "
+        f"task_notified={status.get('gpio_trigger_task_notified')} "
+        f"stop_requested={status.get('gpio_trigger_stop_requested')} "
+        f"stop_completed={status.get('gpio_trigger_stop_completed')} "
+        f"stop_request_us={status.get('gpio_trigger_stop_request_us')} "
+        f"stop_done_us={status.get('gpio_trigger_stop_done_us')} "
+        f"error=0x{status.get('gpio_trigger_error', 0):08x}"
+    )
+    if args.mode == "capture":
+        print(
+            f"capture sample_rate={status.get('sample_rate_hz')} "
+            f"observed={status.get('raw_mem_bytes_observed')} "
+            f"callback_window={rate3(status.get('raw_mem_callback_window_bytes_per_sec'))} "
+            f"rx_overflow={status.get('rx_overflow')} "
+            f"edata_oor={status.get('raw_mem_edata_out_of_range_count')} "
+            f"wraps={status.get('raw_mem_descriptor_wrap_count')} "
+            f"payload_size={status.get('raw_mem_payload_size')} "
+            f"done={status.get('raw_mem_capture_done')}"
+        )
+
+
 def ctrl_set_swd_delay(dev, selector, delay):
     dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_DELAY, selector, delay, None)
 
@@ -1852,7 +1986,7 @@ def main():
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-pack-bench",
-        "la-bench-rx", "la-bench-raw-mem",
+        "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
         "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
         "la-debug-reorder",
         "la-debug-pattern",
@@ -1877,6 +2011,8 @@ def main():
                         help="alias for --sample-rate-hz")
     parser.add_argument("--buffer-bytes", type=int, default=4 * 1024 * 1024,
                         help="buffer size for la-bench-raw-mem copy/direct modes")
+    parser.add_argument("--payload-bytes", type=int, default=8 * 1024 * 1024,
+                        help="direct PSRAM payload size for la-bench-gpio-trigger capture mode")
     parser.add_argument("--target-bytes", type=lambda value: int(value, 0), default=0,
                         help="auto-stop target bytes for la-bench-raw-mem")
     parser.add_argument("--auto-stop", action="store_true",
@@ -1888,6 +2024,16 @@ def main():
                         help="PARLIO receive size for la-bench-raw-mem only")
     parser.add_argument("--base-hz", type=int, default=20_000_000,
                         help="base frequency for LA pattern clock output on GPIO26")
+    parser.add_argument("--trigger-channel", type=int, default=0,
+                        help="LA channel used as GPIO trigger source")
+    parser.add_argument("--trigger-gpio", type=int,
+                        help="optional separate GPIO trigger input; omit for same-pad LA input")
+    parser.add_argument("--edge", choices=("rising", "falling", "either"), default="either",
+                        help="GPIO trigger edge")
+    parser.add_argument("--post-samples", type=int, default=100000,
+                        help="post-trigger samples before stopping capture benchmark")
+    parser.add_argument("--debug-toggle-gpio", type=int,
+                        help="optional GPIO toggled immediately in the trigger ISR")
     parser.add_argument("--read-bytes", type=int, default=64 * 1024,
                         help="bytes to read back from raw memory for validation")
     parser.add_argument("--max-error-pct", type=float, default=5.0,
@@ -1982,6 +2128,9 @@ def main():
         return
     if args.direction == "la-bench-raw-mem":
         la_bench_raw_mem(args)
+        return
+    if args.direction == "la-bench-gpio-trigger":
+        la_bench_gpio_trigger(args)
         return
     if args.direction == "la-pattern-clock-start":
         la_pattern_clock_start(args)

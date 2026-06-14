@@ -80,6 +80,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_4s_16ch_program, "la_rx_chmajor_4s_16ch");
 #define HBPROBE_LA_RAW_MEM_DIRECT_DEFAULT_BUFFER_BYTES (64U * 1024U)
 #define HBPROBE_LA_RAW_MEM_DIRECT_MAX_INTERNAL_BYTES (128U * 1024U)
 #define HBPROBE_LA_RAW_MEM_DIRECT_SETUP_DESC_GUARD 4096U
+#define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
 
 #ifndef HBPROBE_LA_USE_REFERENCE_RAW_PACK
 #define HBPROBE_LA_USE_REFERENCE_RAW_PACK 0
@@ -116,6 +117,17 @@ typedef enum {
 } hbprobe_la_bench_mode_t;
 
 typedef enum {
+    HBPROBE_LA_GPIO_TRIGGER_MODE_IDLE = 0,
+    HBPROBE_LA_GPIO_TRIGGER_MODE_CAPTURE = 1,
+} hbprobe_la_gpio_trigger_mode_t;
+
+typedef enum {
+    HBPROBE_LA_GPIO_TRIGGER_EDGE_RISING = 0,
+    HBPROBE_LA_GPIO_TRIGGER_EDGE_FALLING = 1,
+    HBPROBE_LA_GPIO_TRIGGER_EDGE_EITHER = 2,
+} hbprobe_la_gpio_trigger_edge_t;
+
+typedef enum {
     HBPROBE_LA_RAW_MEM_DIRECT_OFF = 0,
     HBPROBE_LA_RAW_MEM_DIRECT_INTERNAL = 1,
     HBPROBE_LA_RAW_MEM_DIRECT_PSRAM = 2,
@@ -125,6 +137,7 @@ typedef enum {
     HBPROBE_LA_RAW_MEM_STOP_NONE = 0,
     HBPROBE_LA_RAW_MEM_STOP_TARGET = 1,
     HBPROBE_LA_RAW_MEM_STOP_BUFFER_FULL = 2,
+    HBPROBE_LA_RAW_MEM_STOP_GPIO_TRIGGER = 3,
 } hbprobe_la_raw_mem_stop_reason_t;
 
 typedef enum {
@@ -299,6 +312,7 @@ static TaskHandle_t s_encode_task;
 static TaskHandle_t s_sync_task;
 static TaskHandle_t s_usb_task;
 static TaskHandle_t s_raw_mem_stop_task;
+static TaskHandle_t s_gpio_trigger_task;
 static hbprobe_la_raw_block_t s_raw_blocks[HBPROBE_LA_RAW_BLOCK_COUNT];
 static hbprobe_la_comp_block_t s_comp_blocks[HBPROBE_LA_COMP_BLOCK_COUNT];
 static hbprobe_la_usb_block_t s_usb_blocks[HBPROBE_LA_USB_BLOCK_COUNT];
@@ -389,9 +403,36 @@ static volatile uint32_t s_raw_mem_first_callback_seen;
 static uint32_t s_raw_mem_est_descriptor_count;
 static uint32_t s_raw_mem_est_descriptor_max_len;
 static uint8_t s_raw_mem_read_bounce[1024];
+static volatile bool s_gpio_trigger_enabled;
+static volatile bool s_gpio_trigger_isr_installed;
+static volatile uint32_t s_gpio_trigger_mode;
+static volatile uint32_t s_gpio_trigger_same_pad;
+static volatile uint32_t s_gpio_trigger_channel;
+static volatile uint32_t s_gpio_trigger_gpio = HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE;
+static volatile uint32_t s_gpio_trigger_edge;
+static volatile uint32_t s_gpio_trigger_count;
+static volatile uint32_t s_gpio_trigger_oneshot_disabled;
+static volatile uint64_t s_gpio_trigger_first_us;
+static volatile uint64_t s_gpio_trigger_last_us;
+static volatile uint64_t s_gpio_trigger_bytes_snapshot;
+static volatile uint32_t s_gpio_trigger_descriptor_wrap_snapshot;
+static volatile uint32_t s_gpio_trigger_task_notified;
+static volatile uint32_t s_gpio_trigger_stop_requested;
+static volatile uint32_t s_gpio_trigger_stop_completed;
+static volatile uint64_t s_gpio_trigger_arm_us;
+static volatile uint64_t s_gpio_trigger_isr_us;
+static volatile uint64_t s_gpio_trigger_task_us;
+static volatile uint64_t s_gpio_trigger_stop_request_us;
+static volatile uint64_t s_gpio_trigger_stop_done_us;
+static volatile uint64_t s_gpio_trigger_post_bytes;
+static volatile uint32_t s_gpio_trigger_debug_toggle_gpio = HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE;
+static volatile uint32_t s_gpio_trigger_debug_level;
+static uint32_t s_gpio_trigger_error;
 
 static esp_err_t hbprobe_la_stop(void);
 static void hbprobe_la_raw_mem_stop_task(void *arg);
+static void hbprobe_la_gpio_trigger_task(void *arg);
+static void hbprobe_la_gpio_trigger_disarm(bool reset_state);
 static esp_err_t hbprobe_la_pattern_stop(void);
 
 static bool hbprobe_la_raw_mem_rx_bytes_valid(uint32_t rx_bytes)
@@ -447,6 +488,105 @@ static void hbprobe_la_raw_mem_setup_error(esp_err_t err, uint32_t line)
 {
     s_raw_mem_setup_error = (uint32_t)err;
     s_raw_mem_setup_error_line = line;
+}
+
+static void hbprobe_la_gpio_trigger_reset_state(void)
+{
+    s_gpio_trigger_enabled = false;
+    s_gpio_trigger_mode = HBPROBE_LA_GPIO_TRIGGER_MODE_IDLE;
+    s_gpio_trigger_same_pad = 0;
+    s_gpio_trigger_channel = 0;
+    s_gpio_trigger_gpio = HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE;
+    s_gpio_trigger_edge = HBPROBE_LA_GPIO_TRIGGER_EDGE_EITHER;
+    s_gpio_trigger_count = 0;
+    s_gpio_trigger_oneshot_disabled = 0;
+    s_gpio_trigger_first_us = 0;
+    s_gpio_trigger_last_us = 0;
+    s_gpio_trigger_bytes_snapshot = 0;
+    s_gpio_trigger_descriptor_wrap_snapshot = 0;
+    s_gpio_trigger_task_notified = 0;
+    s_gpio_trigger_stop_requested = 0;
+    s_gpio_trigger_stop_completed = 0;
+    s_gpio_trigger_arm_us = 0;
+    s_gpio_trigger_isr_us = 0;
+    s_gpio_trigger_task_us = 0;
+    s_gpio_trigger_stop_request_us = 0;
+    s_gpio_trigger_stop_done_us = 0;
+    s_gpio_trigger_debug_toggle_gpio = HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE;
+    s_gpio_trigger_debug_level = 0;
+    s_gpio_trigger_error = ESP_OK;
+}
+
+static bool hbprobe_la_gpio_valid(uint32_t gpio)
+{
+    return gpio < GPIO_NUM_MAX;
+}
+
+static gpio_int_type_t hbprobe_la_gpio_trigger_intr_type(uint32_t edge)
+{
+    switch (edge) {
+    case HBPROBE_LA_GPIO_TRIGGER_EDGE_RISING:
+        return GPIO_INTR_POSEDGE;
+    case HBPROBE_LA_GPIO_TRIGGER_EDGE_FALLING:
+        return GPIO_INTR_NEGEDGE;
+    case HBPROBE_LA_GPIO_TRIGGER_EDGE_EITHER:
+    default:
+        return GPIO_INTR_ANYEDGE;
+    }
+}
+
+static void IRAM_ATTR hbprobe_la_gpio_trigger_debug_toggle_from_isr(void)
+{
+    uint32_t gpio = s_gpio_trigger_debug_toggle_gpio;
+    if (gpio == HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE || gpio >= GPIO_NUM_MAX) {
+        return;
+    }
+    uint32_t level = s_gpio_trigger_debug_level ^ 1U;
+    s_gpio_trigger_debug_level = level;
+    if (gpio < 32U) {
+        uint32_t mask = 1UL << gpio;
+        if (level != 0U) {
+            GPIO.out_w1ts.val = mask;
+        } else {
+            GPIO.out_w1tc.val = mask;
+        }
+    } else {
+        uint32_t mask = 1UL << (gpio - 32U);
+        if (level != 0U) {
+            GPIO.out1_w1ts.val = mask;
+        } else {
+            GPIO.out1_w1tc.val = mask;
+        }
+    }
+}
+
+static void IRAM_ATTR hbprobe_la_gpio_trigger_isr(void *arg)
+{
+    (void)arg;
+    hbprobe_la_gpio_trigger_debug_toggle_from_isr();
+
+    BaseType_t hp_task_woken = pdFALSE;
+    uint64_t now_us = (uint64_t)esp_timer_get_time();
+    if (s_gpio_trigger_count == 0U) {
+        s_gpio_trigger_first_us = now_us;
+        s_gpio_trigger_isr_us = now_us;
+        s_gpio_trigger_bytes_snapshot = s_counters.raw_mem_bytes_observed;
+        s_gpio_trigger_descriptor_wrap_snapshot = s_counters.raw_mem_descriptor_wrap_count;
+        uint32_t gpio = s_gpio_trigger_gpio;
+        if (gpio != HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE && gpio < GPIO_NUM_MAX) {
+            (void)gpio_intr_disable((gpio_num_t)gpio);
+            s_gpio_trigger_oneshot_disabled = 1U;
+        }
+        if (s_gpio_trigger_task != NULL) {
+            s_gpio_trigger_task_notified = 1U;
+            vTaskNotifyGiveFromISR(s_gpio_trigger_task, &hp_task_woken);
+        }
+    }
+    s_gpio_trigger_last_us = now_us;
+    s_gpio_trigger_count++;
+    if (hp_task_woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
 }
 
 static inline size_t hbprobe_la_cache_sync_len(size_t len)
@@ -1622,6 +1762,23 @@ static void IRAM_ATTR hbprobe_la_raw_mem_request_stop_from_isr(uint32_t reason,
     }
 }
 
+static void hbprobe_la_raw_mem_request_stop_from_task(uint32_t reason)
+{
+    if (s_raw_mem_stop_requested) {
+        return;
+    }
+    s_raw_mem_stop_requested = true;
+    s_raw_mem_stop_request_us = esp_timer_get_time();
+    s_counters.raw_mem_stop_request_us = (uint64_t)s_raw_mem_stop_request_us;
+    s_counters.raw_mem_auto_stop_reason = reason;
+    s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_AUTO_STOP_REQUESTED;
+    if (s_raw_mem_stop_task != NULL) {
+        xTaskNotifyGive(s_raw_mem_stop_task);
+    } else if (s_active) {
+        (void)hbprobe_la_stop();
+    }
+}
+
 static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_unit,
                                                    const parlio_rx_event_data_t *edata,
                                                    void *user_data)
@@ -2505,6 +2662,7 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         return ESP_ERR_INVALID_STATE;
     }
 
+    hbprobe_la_gpio_trigger_disarm(true);
     hbprobe_la_raw_mem_release_capture_buffers();
     hbprobe_la_raw_mem_setup_reset();
     ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)), TAG, "wait USB idle failed");
@@ -2589,6 +2747,7 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     if (s_active || s_debug_capture_active) {
         return ESP_ERR_INVALID_STATE;
     }
+    hbprobe_la_gpio_trigger_disarm(true);
     const bool raw_mem_mode = mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY ||
                               mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM ||
                               hbprobe_la_bench_mode_is_raw_mem_direct(mode);
@@ -2813,6 +2972,10 @@ static esp_err_t hbprobe_la_stop(void)
     hbprobe_la_bench_mode_t stopping_bench_mode = s_bench_mode;
     s_active = false;
     s_bench_mode = HBPROBE_LA_BENCH_OFF;
+    if (s_gpio_trigger_enabled &&
+        s_gpio_trigger_mode == HBPROBE_LA_GPIO_TRIGGER_MODE_CAPTURE) {
+        hbprobe_la_gpio_trigger_disarm(false);
+    }
     if (s_rx_unit != NULL && s_rx_delimiter != NULL) {
         (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
     }
@@ -2894,6 +3057,148 @@ static void hbprobe_la_raw_mem_stop_task(void *arg)
         s_raw_mem_stop_task = NULL;
         vTaskDelete(NULL);
     }
+}
+
+static void hbprobe_la_gpio_trigger_task(void *arg)
+{
+    (void)arg;
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    s_gpio_trigger_task_us = (uint64_t)esp_timer_get_time();
+
+    uint64_t stop_at = s_gpio_trigger_bytes_snapshot + s_gpio_trigger_post_bytes;
+    while (s_active && !s_raw_mem_stop_requested &&
+           s_counters.raw_mem_bytes_observed < stop_at) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+
+    s_gpio_trigger_stop_request_us = (uint64_t)esp_timer_get_time();
+    s_gpio_trigger_stop_requested = 1U;
+    if (s_active && !s_raw_mem_stop_requested) {
+        hbprobe_la_raw_mem_request_stop_from_task(HBPROBE_LA_RAW_MEM_STOP_GPIO_TRIGGER);
+    }
+
+    const TickType_t start_ticks = xTaskGetTickCount();
+    while (s_active && (xTaskGetTickCount() - start_ticks) < pdMS_TO_TICKS(2000)) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    s_gpio_trigger_stop_done_us = (uint64_t)esp_timer_get_time();
+    s_gpio_trigger_stop_completed = s_active ? 0U : 1U;
+    s_gpio_trigger_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void hbprobe_la_gpio_trigger_disarm(bool reset_state)
+{
+    uint32_t gpio = s_gpio_trigger_gpio;
+    if (gpio != HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE && gpio < GPIO_NUM_MAX) {
+        (void)gpio_intr_disable((gpio_num_t)gpio);
+        if (s_gpio_trigger_isr_installed) {
+            (void)gpio_isr_handler_remove((gpio_num_t)gpio);
+            s_gpio_trigger_isr_installed = false;
+        }
+        (void)gpio_set_intr_type((gpio_num_t)gpio, GPIO_INTR_DISABLE);
+    }
+    s_gpio_trigger_enabled = false;
+    if (reset_state) {
+        hbprobe_la_gpio_trigger_reset_state();
+    }
+}
+
+static esp_err_t hbprobe_la_gpio_trigger_start(uint32_t mode,
+                                               uint32_t channel,
+                                               uint32_t edge,
+                                               uint32_t trigger_gpio,
+                                               uint32_t debug_gpio)
+{
+    if (mode != HBPROBE_LA_GPIO_TRIGGER_MODE_IDLE &&
+        mode != HBPROBE_LA_GPIO_TRIGGER_MODE_CAPTURE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (channel >= HBPROBE_LA_CHANNEL_COUNT) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (edge > HBPROBE_LA_GPIO_TRIGGER_EDGE_EITHER) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    bool same_pad = trigger_gpio == HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE;
+    if (same_pad) {
+        trigger_gpio = (uint32_t)s_la_data_gpios[channel];
+    }
+    if (!hbprobe_la_gpio_valid(trigger_gpio)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (debug_gpio != HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE &&
+        !hbprobe_la_gpio_valid(debug_gpio)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (mode == HBPROBE_LA_GPIO_TRIGGER_MODE_CAPTURE &&
+        (!s_active || !hbprobe_la_bench_mode_is_raw_mem_direct(s_bench_mode))) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    hbprobe_la_gpio_trigger_disarm(false);
+    hbprobe_la_gpio_trigger_reset_state();
+    s_gpio_trigger_mode = mode;
+    s_gpio_trigger_same_pad = same_pad ? 1U : 0U;
+    s_gpio_trigger_channel = channel;
+    s_gpio_trigger_gpio = trigger_gpio;
+    s_gpio_trigger_edge = edge;
+    s_gpio_trigger_debug_toggle_gpio = debug_gpio;
+
+    if (debug_gpio != HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE) {
+        const gpio_config_t debug_cfg = {
+            .pin_bit_mask = BIT64(debug_gpio),
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        ESP_RETURN_ON_ERROR(gpio_config(&debug_cfg), TAG, "configure trigger debug GPIO failed");
+        (void)gpio_set_level((gpio_num_t)debug_gpio, 0);
+        s_gpio_trigger_debug_level = 0;
+    }
+
+    if (mode == HBPROBE_LA_GPIO_TRIGGER_MODE_CAPTURE && s_gpio_trigger_task == NULL) {
+        BaseType_t task_ret = xTaskCreatePinnedToCore(hbprobe_la_gpio_trigger_task,
+                                                      "la_gpio_trig", 3072, NULL, 11,
+                                                      &s_gpio_trigger_task, 0);
+        ESP_RETURN_ON_FALSE(task_ret == pdPASS, ESP_ERR_NO_MEM, TAG,
+                            "no LA GPIO trigger task");
+    }
+
+    esp_err_t isr_ret = gpio_install_isr_service(ESP_INTR_FLAG_IRAM);
+    if (isr_ret != ESP_OK && isr_ret != ESP_ERR_INVALID_STATE) {
+        s_gpio_trigger_error = (uint32_t)isr_ret;
+        return isr_ret;
+    }
+
+    ESP_RETURN_ON_ERROR(gpio_input_enable((gpio_num_t)trigger_gpio),
+                        TAG, "enable trigger GPIO input failed");
+    (void)gpio_pullup_dis((gpio_num_t)trigger_gpio);
+    (void)gpio_pulldown_dis((gpio_num_t)trigger_gpio);
+    ESP_RETURN_ON_ERROR(gpio_set_intr_type((gpio_num_t)trigger_gpio,
+                                           hbprobe_la_gpio_trigger_intr_type(edge)),
+                        TAG, "set trigger GPIO interrupt failed");
+    s_gpio_trigger_arm_us = (uint64_t)esp_timer_get_time();
+    esp_err_t ret = gpio_isr_handler_add((gpio_num_t)trigger_gpio,
+                                         hbprobe_la_gpio_trigger_isr, NULL);
+    if (ret != ESP_OK) {
+        s_gpio_trigger_error = (uint32_t)ret;
+        (void)gpio_set_intr_type((gpio_num_t)trigger_gpio, GPIO_INTR_DISABLE);
+        return ret;
+    }
+    s_gpio_trigger_isr_installed = true;
+    s_gpio_trigger_enabled = true;
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_gpio_trigger_set_post_bytes(uint32_t post_bytes)
+{
+    if (s_gpio_trigger_enabled) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_gpio_trigger_post_bytes = post_bytes;
+    return ESP_OK;
 }
 
 static esp_err_t hbprobe_la_debug_capture_clear(void)
@@ -3624,6 +3929,34 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
     }
     status->raw_mem_start_to_done_bytes_per_sec =
         hbprobe_la_rate_u64(status->raw_mem_bytes_captured, start_to_done_us);
+    status->gpio_trigger_enabled = s_gpio_trigger_enabled ? 1U : 0U;
+    status->gpio_trigger_mode = s_gpio_trigger_mode;
+    status->gpio_trigger_same_pad = s_gpio_trigger_same_pad;
+    status->gpio_trigger_channel = s_gpio_trigger_channel;
+    status->gpio_trigger_gpio = s_gpio_trigger_gpio;
+    status->gpio_trigger_edge = s_gpio_trigger_edge;
+    status->gpio_trigger_count = s_gpio_trigger_count;
+    status->gpio_trigger_first_us = s_gpio_trigger_first_us;
+    status->gpio_trigger_last_us = s_gpio_trigger_last_us;
+    status->gpio_trigger_oneshot_disabled = s_gpio_trigger_oneshot_disabled;
+    status->gpio_trigger_bytes_snapshot = s_gpio_trigger_bytes_snapshot;
+    status->gpio_trigger_descriptor_wrap_snapshot = s_gpio_trigger_descriptor_wrap_snapshot;
+    status->gpio_trigger_task_notified = s_gpio_trigger_task_notified;
+    status->gpio_trigger_stop_requested = s_gpio_trigger_stop_requested;
+    status->gpio_trigger_stop_completed = s_gpio_trigger_stop_completed;
+    status->gpio_trigger_latency_arm_to_isr_us =
+        s_gpio_trigger_isr_us > s_gpio_trigger_arm_us ?
+        s_gpio_trigger_isr_us - s_gpio_trigger_arm_us : 0ULL;
+    status->gpio_trigger_latency_isr_to_task_us =
+        s_gpio_trigger_task_us > s_gpio_trigger_isr_us ?
+        s_gpio_trigger_task_us - s_gpio_trigger_isr_us : 0ULL;
+    status->gpio_trigger_debug_toggle_gpio = s_gpio_trigger_debug_toggle_gpio;
+    status->gpio_trigger_error = s_gpio_trigger_error;
+    status->gpio_trigger_arm_us = s_gpio_trigger_arm_us;
+    status->gpio_trigger_isr_us = s_gpio_trigger_isr_us;
+    status->gpio_trigger_task_us = s_gpio_trigger_task_us;
+    status->gpio_trigger_stop_request_us = s_gpio_trigger_stop_request_us;
+    status->gpio_trigger_stop_done_us = s_gpio_trigger_stop_done_us;
 }
 
 esp_err_t hbprobe_la_init(void)
@@ -3885,6 +4218,33 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
 
     case HBPROBE_REQ_LA_RAW_MEM_STOP:
         (void)hbprobe_la_stop();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_LA_GPIO_TRIGGER_SET_POST_BYTES: {
+        uint32_t post_bytes = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_gpio_trigger_set_post_bytes(post_bytes);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_GPIO_TRIGGER_START: {
+        uint32_t mode = request->wValue & 0x3U;
+        uint32_t edge = (request->wValue >> 2) & 0x3U;
+        uint32_t channel = (request->wValue >> 4) & 0x1FU;
+        uint32_t debug_plus_one = request->wIndex & 0x00FFU;
+        uint32_t trigger_plus_one = (request->wIndex >> 8) & 0x00FFU;
+        uint32_t debug_gpio = debug_plus_one == 0U ?
+            HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE : debug_plus_one - 1U;
+        uint32_t trigger_gpio = trigger_plus_one == 0U ?
+            HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE : trigger_plus_one - 1U;
+        esp_err_t ret = hbprobe_la_gpio_trigger_start(mode, channel, edge,
+                                                      trigger_gpio, debug_gpio);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_GPIO_TRIGGER_STOP:
+        hbprobe_la_gpio_trigger_disarm(false);
         return tud_control_status(rhport, request);
 
     default:
