@@ -1065,29 +1065,52 @@ def decode_group_major_channels(raw, channel_count=4):
     return channels
 
 
-def validate_square_channel(samples, half_period):
+def validate_square_channel(samples, sample_rate_hz, expected_freq_hz):
     if not samples:
-        return {"errors": 0, "samples": 0, "error_pct": 100.0, "phase": 0, "invert": 0}
-    best = None
-    period = half_period * 2
-    for phase in range(period):
-        for invert in (0, 1):
-            errors = 0
-            for i, bit in enumerate(samples):
-                expected = (((i + phase) // half_period) & 1) ^ invert
-                errors += bit != expected
-            if best is None or errors < best["errors"]:
-                best = {
-                    "errors": errors,
-                    "samples": len(samples),
-                    "error_pct": (errors * 100.0) / len(samples),
-                    "phase": phase,
-                    "invert": invert,
-                }
-    return best
+        return {
+            "samples": 0,
+            "edges": 0,
+            "measured_freq_hz": 0.0,
+            "avg_half_period_samples": 0.0,
+            "min_half_period_samples": 0,
+            "max_half_period_samples": 0,
+            "error_pct": 100.0,
+        }
+
+    edges = []
+    last = samples[0]
+    for idx, bit in enumerate(samples[1:], 1):
+        if bit != last:
+            edges.append(idx)
+            last = bit
+
+    if len(edges) < 2:
+        return {
+            "samples": len(samples),
+            "edges": len(edges),
+            "measured_freq_hz": 0.0,
+            "avg_half_period_samples": 0.0,
+            "min_half_period_samples": 0,
+            "max_half_period_samples": 0,
+            "error_pct": 100.0,
+        }
+
+    intervals = [b - a for a, b in zip(edges, edges[1:])]
+    avg_half = sum(intervals) / len(intervals)
+    measured_freq = sample_rate_hz / (2.0 * avg_half)
+    error_pct = abs(measured_freq - expected_freq_hz) * 100.0 / expected_freq_hz
+    return {
+        "samples": len(samples),
+        "edges": len(edges),
+        "measured_freq_hz": measured_freq,
+        "avg_half_period_samples": avg_half,
+        "min_half_period_samples": min(intervals),
+        "max_half_period_samples": max(intervals),
+        "error_pct": error_pct,
+    }
 
 
-def validate_raw_pattern(raw):
+def validate_raw_pattern(raw, sample_rate_hz):
     channels = decode_group_major_channels(raw, 4)
     expected = [
         ("GPIO26->LA0", 1, 20_000_000),
@@ -1097,7 +1120,7 @@ def validate_raw_pattern(raw):
     ]
     results = []
     for idx, (name, half_period, freq) in enumerate(expected):
-        result = validate_square_channel(channels[idx], half_period)
+        result = validate_square_channel(channels[idx], sample_rate_hz, freq)
         result.update({"name": name, "half_period": half_period, "freq_hz": freq})
         results.append(result)
     return results
@@ -1134,18 +1157,24 @@ def la_raw_pattern_verify(args):
     finally:
         ctrl_la_pattern_clock_stop(dev)
 
-    results = validate_raw_pattern(raw)
+    validate_bytes = min(len(raw), args.rx_bytes)
+    validate_bytes &= ~7
+    validate_raw = raw[:validate_bytes]
+    results = validate_raw_pattern(validate_raw, args.sample_rate_hz)
     passed = all(item["error_pct"] <= args.max_error_pct for item in results)
     print("la-raw-pattern-status:", status)
     print(
         f"raw_read_bytes={len(raw)} samples={(len(raw) // 8) * 4} "
+        f"validate_bytes={len(validate_raw)} validate_samples={(len(validate_raw) // 8) * 4} "
         f"pass={int(passed)} max_error_pct={args.max_error_pct}"
     )
     for item in results:
         print(
             f"{item['name']} freq={item['freq_hz']} half_period={item['half_period']} "
-            f"errors={item['errors']}/{item['samples']} "
-            f"error_pct={item['error_pct']:.3f} phase={item['phase']} invert={item['invert']}"
+            f"measured_freq={item['measured_freq_hz']:.1f} "
+            f"freq_error_pct={item['error_pct']:.3f} edges={item['edges']} "
+            f"avg_half_samples={item['avg_half_period_samples']:.3f} "
+            f"min_half={item['min_half_period_samples']} max_half={item['max_half_period_samples']}"
         )
     if not passed:
         raise SystemExit(2)
