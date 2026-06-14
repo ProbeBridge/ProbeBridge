@@ -182,7 +182,7 @@ LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
 LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
-LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 28) + ("Q" * 3)
+LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 30) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
 LA_EP_IN_BENCH_SOURCES = {
     "psram": 0,
@@ -838,7 +838,7 @@ def la_ep_in_bench_decode(raw):
         "block_count", "synced_blocks", "sync_complete", "sync_error",
         "submit_count", "complete_count", "claim_fail_count", "xfer_fail_count",
         "stale_complete_count", "in_flight", "current_block", "ep_addr",
-        "last_error", "psram_free_before", "psram_largest_before",
+        "ep_count", "in_flight_mask", "last_error", "psram_free_before", "psram_largest_before",
         "psram_free_after_alloc", "psram_largest_after_alloc",
         "cache_sync_count", "cache_sync_avg_us", "cache_sync_max_us",
         "first_submit_us", "elapsed_us", "source_mode", "internal_alloc_ok",
@@ -2968,8 +2968,11 @@ def la_ep_in_bench(args):
         return la_ep_in_bench_decode(bytes(raw))
 
     async_depth = args.async_depth if args.async_depth > 0 else 8
+    ep_count = max(1, min(int(args.ep_count), 2))
+    endpoints = [EP_LA_IN0] if ep_count == 1 else [EP_LA_IN0, EP_LA_IN1]
     total = 0
     completed = 0
+    completed_by_ep = {ep: 0 for ep in endpoints}
     errors = {}
     stop = False
     interfaces = []
@@ -2984,6 +2987,7 @@ def la_ep_in_bench(args):
 
         ctrl_out(REQ_LA_EP_IN_BENCH_STOP)
         ctrl_cfg(3, LA_EP_IN_BENCH_SOURCES[args.source])
+        ctrl_cfg(4, ep_count)
         ctrl_cfg(1, args.buffer_bytes)
         ctrl_cfg(2, args.block_bytes)
         ctrl_out(REQ_LA_EP_IN_BENCH_START)
@@ -2995,11 +2999,13 @@ def la_ep_in_bench(args):
         deadline = time.perf_counter() + args.seconds
 
         def on_complete(transfer):
-            nonlocal total, completed, stop
+            nonlocal total, completed, completed_by_ep, stop
             status = transfer.getStatus()
+            endpoint = transfer.getEndpoint()
             if status == usb1.TRANSFER_COMPLETED:
                 total += transfer.getActualLength()
                 completed += 1
+                completed_by_ep[endpoint] = completed_by_ep.get(endpoint, 0) + 1
                 if time.perf_counter() < deadline:
                     transfer.submit()
                 else:
@@ -3011,12 +3017,13 @@ def la_ep_in_bench(args):
                 stop = True
 
         transfers = []
-        for _ in range(async_depth):
-            transfer = handle.getTransfer()
-            transfer.setBulk(EP_LA_IN0, args.chunk_size, callback=on_complete,
-                             timeout=args.timeout_ms)
-            transfer.submit()
-            transfers.append(transfer)
+        for endpoint in endpoints:
+            for _ in range(async_depth):
+                transfer = handle.getTransfer()
+                transfer.setBulk(endpoint, args.chunk_size, callback=on_complete,
+                                 timeout=args.timeout_ms)
+                transfer.submit()
+                transfers.append(transfer)
 
         start = time.perf_counter()
         while not stop:
@@ -3053,11 +3060,12 @@ def la_ep_in_bench(args):
 
         stop_status = stop_status or ctrl_status()
         print(rate_line(
-            f"P4 -> PC LA EP85 {args.source} source async depth {async_depth}",
+            f"P4 -> PC LA {ep_count}ep {args.source} source async depth {async_depth}",
             total, elapsed))
         print(
             "host:",
             f"completed={completed}",
+            f"by_ep={{{', '.join(f'0x{ep:02x}: {count}' for ep, count in completed_by_ep.items())}}}",
             f"errors={errors}",
             f"chunk_size={args.chunk_size}",
         )
@@ -3070,6 +3078,8 @@ def la_ep_in_bench(args):
             f"completed={stop_status['complete_count']}",
             f"block={stop_status['block_bytes']}B",
             f"blocks={stop_status['block_count']}",
+            f"ep_count={stop_status['ep_count']}",
+            f"in_flight_mask=0x{stop_status['in_flight_mask']:x}",
             f"source={args.source}/{stop_status['source_mode']}",
             f"internal_alloc_ok={stop_status['internal_alloc_ok']}",
             f"synced={stop_status['synced_blocks']}",
@@ -3231,6 +3241,8 @@ def main():
                         help="use this many queued libusb async transfers for async endpoints")
     parser.add_argument("--source", choices=sorted(LA_EP_IN_BENCH_SOURCES), default="psram",
                         help="data source for la-ep-in-bench")
+    parser.add_argument("--ep-count", type=int, choices=(1, 2), default=1,
+                        help="number of LA IN endpoints for la-ep-in-bench")
     parser.add_argument("--mode", default="dedicated",
                         help="SWD I/O mode, count/memcpy for la-bench-rx, or raw-memory benchmark mode")
     parser.add_argument("--clock-khz", type=int, default=10000,

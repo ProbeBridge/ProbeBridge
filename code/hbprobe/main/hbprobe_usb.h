@@ -765,6 +765,8 @@ typedef struct __attribute__((packed)) {
     uint32_t in_flight;
     uint32_t current_block;
     uint32_t ep_addr;
+    uint32_t ep_count;
+    uint32_t in_flight_mask;
     uint32_t last_error;
     uint32_t psram_free_before;
     uint32_t psram_largest_before;

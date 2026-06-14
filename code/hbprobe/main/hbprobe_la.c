@@ -64,6 +64,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_EP_IN_BENCH_MAX_BLOCK_BYTES 65024U
 #define HBPROBE_LA_EP_IN_BENCH_SOURCE_PSRAM_DIRECT 0U
 #define HBPROBE_LA_EP_IN_BENCH_SOURCE_INTERNAL_DMA 1U
+#define HBPROBE_LA_EP_IN_BENCH_MAX_EPS 2U
 #define HBPROBE_LA_RX_CLK_OUT_GPIO GPIO_NUM_23
 #define HBPROBE_LA_PATTERN_CLOCK_COUNT 4U
 #define HBPROBE_LA_PATTERN_CLOCK_BASE_HZ (20U * 1000U * 1000U)
@@ -539,17 +540,20 @@ static uint8_t *s_ep_in_bench_internal_block;
 static uint32_t s_ep_in_bench_requested_buffer_bytes = HBPROBE_LA_EP_IN_BENCH_DEFAULT_BUFFER_BYTES;
 static uint32_t s_ep_in_bench_requested_block_bytes = HBPROBE_LA_EP_IN_BENCH_DEFAULT_BLOCK_BYTES;
 static uint32_t s_ep_in_bench_requested_source_mode = HBPROBE_LA_EP_IN_BENCH_SOURCE_PSRAM_DIRECT;
+static uint32_t s_ep_in_bench_requested_ep_count = 1U;
 static uint32_t s_ep_in_bench_buffer_bytes;
 static uint32_t s_ep_in_bench_block_bytes;
 static uint32_t s_ep_in_bench_block_count;
 static uint32_t s_ep_in_bench_source_mode;
+static uint32_t s_ep_in_bench_ep_count = 1U;
 static uint32_t s_ep_in_bench_internal_alloc_ok;
 static volatile bool s_ep_in_bench_active;
 static volatile bool s_ep_in_bench_syncing;
 static volatile bool s_ep_in_bench_in_flight;
 static volatile uint32_t s_ep_in_bench_synced_blocks;
 static volatile uint32_t s_ep_in_bench_current_block;
-static volatile uint32_t s_ep_in_bench_inflight_block;
+static volatile bool s_ep_in_bench_ep_in_flight[HBPROBE_LA_EP_IN_BENCH_MAX_EPS];
+static volatile uint32_t s_ep_in_bench_inflight_block[HBPROBE_LA_EP_IN_BENCH_MAX_EPS];
 static volatile uint32_t s_ep_in_bench_submit_count;
 static volatile uint32_t s_ep_in_bench_complete_count;
 static volatile uint32_t s_ep_in_bench_claim_fail_count;
@@ -764,11 +768,58 @@ static void hbprobe_la_ep_in_bench_fill_pattern(uint8_t *buffer, uint32_t bytes)
     }
 }
 
+static uint8_t hbprobe_la_ep_in_bench_ep_addr(uint32_t slot)
+{
+    return slot == 0U ? HBPROBE_LA_EP_IN0 : HBPROBE_LA_EP_IN1;
+}
+
+static int hbprobe_la_ep_in_bench_slot(uint8_t ep_addr)
+{
+    if (ep_addr == HBPROBE_LA_EP_IN0) {
+        return 0;
+    }
+    if (ep_addr == HBPROBE_LA_EP_IN1) {
+        return 1;
+    }
+    return -1;
+}
+
+static uint32_t hbprobe_la_ep_in_bench_inflight_mask(void)
+{
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; i++) {
+        if (s_ep_in_bench_ep_in_flight[i]) {
+            mask |= BIT(i);
+        }
+    }
+    return mask;
+}
+
+static uint32_t hbprobe_la_ep_in_bench_inflight_count(void)
+{
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; i++) {
+        if (s_ep_in_bench_ep_in_flight[i]) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void hbprobe_la_ep_in_bench_update_inflight_any(void)
+{
+    s_ep_in_bench_in_flight = hbprobe_la_ep_in_bench_inflight_mask() != 0U;
+}
+
 static void hbprobe_la_ep_in_bench_reset_counters(void)
 {
     s_ep_in_bench_synced_blocks = 0;
     s_ep_in_bench_current_block = 0;
-    s_ep_in_bench_inflight_block = 0;
+    for (uint32_t i = 0; i < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; i++) {
+        s_ep_in_bench_ep_in_flight[i] = false;
+        s_ep_in_bench_inflight_block[i] = 0;
+    }
+    s_ep_in_bench_in_flight = false;
     s_ep_in_bench_submit_count = 0;
     s_ep_in_bench_complete_count = 0;
     s_ep_in_bench_claim_fail_count = 0;
@@ -805,6 +856,12 @@ static esp_err_t hbprobe_la_ep_in_bench_config(uint32_t selector, uint32_t value
         }
         s_ep_in_bench_requested_source_mode = value;
         return ESP_OK;
+    case 4:
+        if (value == 0U || value > HBPROBE_LA_EP_IN_BENCH_MAX_EPS) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_ep_in_bench_requested_ep_count = value;
+        return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -818,8 +875,13 @@ static esp_err_t hbprobe_la_ep_in_bench_alloc_prepare(void)
     if (source_mode > HBPROBE_LA_EP_IN_BENCH_SOURCE_INTERNAL_DMA) {
         source_mode = HBPROBE_LA_EP_IN_BENCH_SOURCE_PSRAM_DIRECT;
     }
+    uint32_t ep_count = s_ep_in_bench_requested_ep_count;
+    if (ep_count == 0U || ep_count > HBPROBE_LA_EP_IN_BENCH_MAX_EPS) {
+        ep_count = 1U;
+    }
 
     s_ep_in_bench_source_mode = source_mode;
+    s_ep_in_bench_ep_count = ep_count;
     s_ep_in_bench_internal_alloc_ok = 0;
     s_ep_in_bench_psram_free_before =
         (uint32_t)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -934,8 +996,7 @@ static void hbprobe_la_ep_in_bench_submit_next(void)
 {
     bool internal_source =
         s_ep_in_bench_source_mode == HBPROBE_LA_EP_IN_BENCH_SOURCE_INTERNAL_DMA;
-    if (!s_ep_in_bench_active || !s_usb_open || s_ep_in_bench_in_flight ||
-        s_ep_in_bench_block_bytes == 0U) {
+    if (!s_ep_in_bench_active || !s_usb_open || s_ep_in_bench_block_bytes == 0U) {
         return;
     }
     if (internal_source && s_ep_in_bench_internal_block == NULL) {
@@ -952,31 +1013,49 @@ static void hbprobe_la_ep_in_bench_submit_next(void)
     if (synced_blocks > block_count) {
         synced_blocks = block_count;
     }
-    uint32_t block = s_ep_in_bench_current_block;
-    if (block >= synced_blocks) {
-        block = 0U;
+
+    uint32_t ep_count = s_ep_in_bench_ep_count;
+    if (ep_count == 0U || ep_count > HBPROBE_LA_EP_IN_BENCH_MAX_EPS) {
+        ep_count = 1U;
     }
-    uint8_t *ptr = internal_source ? s_ep_in_bench_internal_block :
-        s_ep_in_bench_buffer + (size_t)block * s_ep_in_bench_block_bytes;
-    if (!usbd_edpt_claim(0, HBPROBE_LA_EP_IN0)) {
-        s_ep_in_bench_claim_fail_count++;
-        return;
+    for (uint32_t slot = 0; slot < ep_count; slot++) {
+        if (s_ep_in_bench_ep_in_flight[slot]) {
+            continue;
+        }
+        uint32_t block = s_ep_in_bench_current_block;
+        if (block >= synced_blocks) {
+            block = 0U;
+        }
+        uint8_t *ptr = internal_source ? s_ep_in_bench_internal_block :
+            s_ep_in_bench_buffer + (size_t)block * s_ep_in_bench_block_bytes;
+        uint8_t ep_addr = hbprobe_la_ep_in_bench_ep_addr(slot);
+        if (!usbd_edpt_claim(0, ep_addr)) {
+            s_ep_in_bench_claim_fail_count++;
+            continue;
+        }
+        s_ep_in_bench_ep_in_flight[slot] = true;
+        s_ep_in_bench_in_flight = true;
+        s_ep_in_bench_inflight_block[slot] = block;
+        bool ok = usbd_edpt_xfer(0, ep_addr, ptr, s_ep_in_bench_block_bytes);
+        if (!ok) {
+            s_ep_in_bench_ep_in_flight[slot] = false;
+            hbprobe_la_ep_in_bench_update_inflight_any();
+            s_ep_in_bench_xfer_fail_count++;
+            s_ep_in_bench_last_error = (uint32_t)ESP_FAIL;
+            usbd_edpt_release(0, ep_addr);
+            continue;
+        }
+        block++;
+        if (block >= synced_blocks) {
+            block = 0U;
+        }
+        s_ep_in_bench_current_block = block;
+        if (s_ep_in_bench_first_submit_us == 0U) {
+            s_ep_in_bench_first_submit_us = (uint64_t)esp_timer_get_time();
+        }
+        s_ep_in_bench_submit_count++;
+        s_ep_in_bench_bytes_submitted += s_ep_in_bench_block_bytes;
     }
-    s_ep_in_bench_in_flight = true;
-    s_ep_in_bench_inflight_block = block;
-    bool ok = usbd_edpt_xfer(0, HBPROBE_LA_EP_IN0, ptr, s_ep_in_bench_block_bytes);
-    if (!ok) {
-        s_ep_in_bench_in_flight = false;
-        s_ep_in_bench_xfer_fail_count++;
-        s_ep_in_bench_last_error = (uint32_t)ESP_FAIL;
-        usbd_edpt_release(0, HBPROBE_LA_EP_IN0);
-        return;
-    }
-    if (s_ep_in_bench_first_submit_us == 0U) {
-        s_ep_in_bench_first_submit_us = (uint64_t)esp_timer_get_time();
-    }
-    s_ep_in_bench_submit_count++;
-    s_ep_in_bench_bytes_submitted += s_ep_in_bench_block_bytes;
 }
 
 static void hbprobe_la_ep_in_bench_sync_task(void *arg)
@@ -1041,9 +1120,11 @@ static void hbprobe_la_ep_in_bench_get_info(hbprobe_la_ep_in_bench_info_t *info)
     info->claim_fail_count = s_ep_in_bench_claim_fail_count;
     info->xfer_fail_count = s_ep_in_bench_xfer_fail_count;
     info->stale_complete_count = s_ep_in_bench_stale_complete_count;
-    info->in_flight = s_ep_in_bench_in_flight ? 1U : 0U;
+    info->in_flight = hbprobe_la_ep_in_bench_inflight_count();
     info->current_block = s_ep_in_bench_current_block;
     info->ep_addr = HBPROBE_LA_EP_IN0;
+    info->ep_count = s_ep_in_bench_ep_count;
+    info->in_flight_mask = hbprobe_la_ep_in_bench_inflight_mask();
     info->last_error = s_ep_in_bench_last_error;
     info->psram_free_before = s_ep_in_bench_psram_free_before;
     info->psram_largest_before = s_ep_in_bench_psram_largest_before;
@@ -8789,20 +8870,18 @@ void hbprobe_la_set_usb_open(bool open)
 
 bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
 {
-    if (ep_addr != HBPROBE_LA_EP_IN0) {
+    int ep_slot = hbprobe_la_ep_in_bench_slot(ep_addr);
+    if (ep_slot < 0) {
         return false;
     }
 
     if (s_ep_in_bench_active || s_ep_in_bench_in_flight) {
-        if (s_ep_in_bench_in_flight) {
+        uint32_t slot = (uint32_t)ep_slot;
+        if (slot < s_ep_in_bench_ep_count && s_ep_in_bench_ep_in_flight[slot]) {
             s_ep_in_bench_complete_count++;
             s_ep_in_bench_bytes_completed += xferred_bytes;
-            uint32_t next = s_ep_in_bench_inflight_block + 1U;
-            if (next >= s_ep_in_bench_block_count) {
-                next = 0U;
-            }
-            s_ep_in_bench_current_block = next;
-            s_ep_in_bench_in_flight = false;
+            s_ep_in_bench_ep_in_flight[slot] = false;
+            hbprobe_la_ep_in_bench_update_inflight_any();
             if (s_ep_in_bench_active) {
                 hbprobe_la_ep_in_bench_submit_next();
             } else {
@@ -8812,6 +8891,10 @@ bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
             s_ep_in_bench_stale_complete_count++;
         }
         return true;
+    }
+
+    if (ep_addr != HBPROBE_LA_EP_IN0) {
+        return false;
     }
 
     int free_idx = -1;
