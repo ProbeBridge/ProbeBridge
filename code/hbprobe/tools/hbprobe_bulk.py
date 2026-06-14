@@ -95,6 +95,7 @@ REQ_LA_EP_IN_BENCH_CONFIG = 0x58
 REQ_LA_EP_IN_BENCH_START = 0x59
 REQ_LA_EP_IN_BENCH_STOP = 0x5A
 REQ_LA_EP_IN_BENCH_STATUS = 0x5B
+REQ_USB_DWC2_STATUS = 0x5C
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -164,6 +165,8 @@ STATS_FMT = "<IHHQQQQQII"
 STATS_MAGIC = 0x48535034
 USB_DEBUG_STATUS_FMT = "<IHH" + ("I" * 17)
 USB_DEBUG_STATUS_MAGIC = 0x48425547
+USB_DWC2_STATUS_FMT = "<IHH" + ("I" * 37)
+USB_DWC2_STATUS_MAGIC = 0x48445532
 SWD_STATUS_FMT = "<" + "I" * 35
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
@@ -182,11 +185,12 @@ LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
 LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
-LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 30) + ("Q" * 3)
+LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
 LA_EP_IN_BENCH_SOURCES = {
     "psram": 0,
     "internal": 1,
+    "psram-ring": 2,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -842,10 +846,77 @@ def la_ep_in_bench_decode(raw):
         "psram_free_after_alloc", "psram_largest_after_alloc",
         "cache_sync_count", "cache_sync_avg_us", "cache_sync_max_us",
         "first_submit_us", "elapsed_us", "source_mode", "internal_alloc_ok",
-        "reserved2", "bytes_submitted",
+        "reserved2", "ring_ready_blocks", "ring_free_blocks",
+        "ring_syncing_blocks", "ring_inflight_blocks", "ring_wrap_count",
+        "ring_resync_count", "bytes_submitted",
         "bytes_completed", "bytes_per_sec",
     )
     return dict(zip(keys, values))
+
+
+def ctrl_usb_dwc2_status(dev):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_USB_DWC2_STATUS, 0, 0,
+                                  struct.calcsize(USB_DWC2_STATUS_FMT)))
+    values = struct.unpack(USB_DWC2_STATUS_FMT, raw)
+    if values[0] != USB_DWC2_STATUS_MAGIC:
+        raise RuntimeError("bad USB DWC2 status magic")
+    keys = (
+        "magic", "version", "reserved", "rhport", "speed", "base_addr",
+        "gsnpsid", "ghwcfg2", "ghwcfg3", "ghwcfg4", "gahbcfg", "gusbcfg",
+        "grxfsiz", "gdfifocfg", "dieptxf0",
+        "dieptxf1", "dieptxf2", "dieptxf3", "dieptxf4",
+        "dieptxf5", "dieptxf6", "dieptxf7", "dieptxf8",
+        "dsts", "daint", "daintmsk", "diepmsk", "diepempmsk",
+        "gintsts", "gintmsk",
+        "ep5_ctl", "ep5_int", "ep5_tsiz", "ep5_dma", "ep5_dtxfsts",
+        "ep6_ctl", "ep6_int", "ep6_tsiz", "ep6_dma", "ep6_dtxfsts",
+    )
+    return dict(zip(keys, values))
+
+
+def print_usb_dwc2_status(status):
+    def fifo_tuple(value):
+        return (value & 0xFFFF, (value >> 16) & 0xFFFF)
+
+    print(
+        "dwc2:",
+        f"rhport={status['rhport']}",
+        f"speed={status['speed']}",
+        f"base=0x{status['base_addr']:08x}",
+        f"gsnpsid=0x{status['gsnpsid']:08x}",
+        f"ghwcfg2=0x{status['ghwcfg2']:08x}",
+        f"ghwcfg3=0x{status['ghwcfg3']:08x}",
+        f"ghwcfg4=0x{status['ghwcfg4']:08x}",
+    )
+    print(
+        "global:",
+        f"gahbcfg=0x{status['gahbcfg']:08x}",
+        f"gusbcfg=0x{status['gusbcfg']:08x}",
+        f"gintsts=0x{status['gintsts']:08x}",
+        f"gintmsk=0x{status['gintmsk']:08x}",
+        f"dsts=0x{status['dsts']:08x}",
+        f"daint=0x{status['daint']:08x}",
+        f"daintmsk=0x{status['daintmsk']:08x}",
+        f"diepmsk=0x{status['diepmsk']:08x}",
+        f"diepempmsk=0x{status['diepempmsk']:08x}",
+    )
+    start, depth = fifo_tuple(status["grxfsiz"])
+    print(f"rx_fifo: grxfsiz=0x{status['grxfsiz']:08x} words={status['grxfsiz']}")
+    start, depth = fifo_tuple(status["dieptxf0"])
+    print(f"tx_fifo0: start={start} words={depth} raw=0x{status['dieptxf0']:08x}")
+    for ep in range(1, 9):
+        raw = status[f"dieptxf{ep}"]
+        start, depth = fifo_tuple(raw)
+        print(f"tx_fifo{ep}: start={start} words={depth} raw=0x{raw:08x}")
+    for ep in (5, 6):
+        print(
+            f"ep{ep}:",
+            f"ctl=0x{status[f'ep{ep}_ctl']:08x}",
+            f"int=0x{status[f'ep{ep}_int']:08x}",
+            f"tsiz=0x{status[f'ep{ep}_tsiz']:08x}",
+            f"dma=0x{status[f'ep{ep}_dma']:08x}",
+            f"dtxfsts=0x{status[f'ep{ep}_dtxfsts']:08x}",
+        )
 
 
 def ctrl_la_ep_in_bench_config(dev, selector, value):
@@ -3085,6 +3156,11 @@ def la_ep_in_bench(args):
             f"synced={stop_status['synced_blocks']}",
             f"sync_complete={stop_status['sync_complete']}",
             f"sync_avg/max={stop_status['cache_sync_avg_us']}/{stop_status['cache_sync_max_us']}us",
+            f"ring(free/ready/syncing/inflight)="
+            f"{stop_status['ring_free_blocks']}/{stop_status['ring_ready_blocks']}/"
+            f"{stop_status['ring_syncing_blocks']}/{stop_status['ring_inflight_blocks']}",
+            f"ring_wrap={stop_status['ring_wrap_count']}",
+            f"ring_resync={stop_status['ring_resync_count']}",
             f"claim_fail={stop_status['claim_fail_count']}",
             f"xfer_fail={stop_status['xfer_fail_count']}",
             f"stale={stop_status['stale_complete_count']}",
@@ -3212,7 +3288,7 @@ def main():
     parser.add_argument("direction", choices=(
         "out", "dapout", "bridgeout", "bridgeout1", "laout",
         "in", "dapin", "bridgein", "bridgein1", "lain", "multiin", "triplein", "allin", "echo", "stats",
-        "usb-debug-status", "psram-bench", "psram-bench-matrix", "psram-dma-ring-bench", "psram-dma2d-bench",
+        "usb-debug-status", "usb-dwc2-status", "psram-bench", "psram-bench-matrix", "psram-dma-ring-bench", "psram-dma2d-bench",
         "psram-reg-dump",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
@@ -3492,6 +3568,10 @@ def main():
     if args.direction == "usb-debug-status":
         dev = find_device(claim=False, configure=False)
         print(ctrl_usb_debug_status(dev))
+        return
+    if args.direction == "usb-dwc2-status":
+        dev = find_device(claim=False, configure=False)
+        print_usb_dwc2_status(ctrl_usb_dwc2_status(dev))
         return
     if args.direction == "gpio-pin":
         gpio_pin_test(args)

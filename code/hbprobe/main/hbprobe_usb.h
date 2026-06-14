@@ -89,6 +89,7 @@
 #define HBPROBE_REQ_LA_EP_IN_BENCH_START             0x59
 #define HBPROBE_REQ_LA_EP_IN_BENCH_STOP              0x5A
 #define HBPROBE_REQ_LA_EP_IN_BENCH_STATUS            0x5B
+#define HBPROBE_REQ_USB_DWC2_STATUS                  0x5C
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -145,6 +146,44 @@ typedef struct __attribute__((packed)) {
 } hbprobe_usb_debug_status_t;
 
 #define HBPROBE_USB_DEBUG_STATUS_MAGIC 0x48425547u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t rhport;
+    uint32_t speed;
+    uint32_t base_addr;
+    uint32_t gsnpsid;
+    uint32_t ghwcfg2;
+    uint32_t ghwcfg3;
+    uint32_t ghwcfg4;
+    uint32_t gahbcfg;
+    uint32_t gusbcfg;
+    uint32_t grxfsiz;
+    uint32_t gdfifocfg;
+    uint32_t dieptxf0;
+    uint32_t dieptxf[8];
+    uint32_t dsts;
+    uint32_t daint;
+    uint32_t daintmsk;
+    uint32_t diepmsk;
+    uint32_t diepempmsk;
+    uint32_t gintsts;
+    uint32_t gintmsk;
+    uint32_t ep5_ctl;
+    uint32_t ep5_int;
+    uint32_t ep5_tsiz;
+    uint32_t ep5_dma;
+    uint32_t ep5_dtxfsts;
+    uint32_t ep6_ctl;
+    uint32_t ep6_int;
+    uint32_t ep6_tsiz;
+    uint32_t ep6_dma;
+    uint32_t ep6_dtxfsts;
+} hbprobe_usb_dwc2_status_t;
+
+#define HBPROBE_USB_DWC2_STATUS_MAGIC 0x48445532u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -780,6 +819,12 @@ typedef struct __attribute__((packed)) {
     uint32_t source_mode;
     uint32_t internal_alloc_ok;
     uint32_t reserved2;
+    uint32_t ring_ready_blocks;
+    uint32_t ring_free_blocks;
+    uint32_t ring_syncing_blocks;
+    uint32_t ring_inflight_blocks;
+    uint32_t ring_wrap_count;
+    uint32_t ring_resync_count;
     uint64_t bytes_submitted;
     uint64_t bytes_completed;
     uint64_t bytes_per_sec;

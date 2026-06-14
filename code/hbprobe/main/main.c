@@ -57,6 +57,8 @@ static const char *TAG = "hbprobe";
 #define TX_CHUNK 65024
 #define RX_CHUNK 32768
 #define HBPROBE_TRACE_GPIO_ENABLE 0
+#define HBPROBE_DWC2_FS_REG_BASE 0x50040000UL
+#define HBPROBE_DWC2_HS_REG_BASE 0x50000000UL
 #define TRACE_GPIO_SUBMIT GPIO_NUM_45
 #define TRACE_GPIO_DONE GPIO_NUM_46
 #define TRACE_GPIO_ERROR GPIO_NUM_47
@@ -2150,6 +2152,58 @@ static void set_mode(hbprobe_mode_t mode)
     }
 }
 
+static inline uint32_t hbprobe_dwc2_reg_read(uintptr_t base, uint32_t offset)
+{
+    return *(volatile const uint32_t *)(base + offset);
+}
+
+static void hbprobe_usb_dwc2_get_status(uint8_t rhport,
+                                        hbprobe_usb_dwc2_status_t *status)
+{
+    memset(status, 0, sizeof(*status));
+    status->magic = HBPROBE_USB_DWC2_STATUS_MAGIC;
+    status->version = 1;
+    status->rhport = rhport;
+    status->speed = tud_speed_get();
+    uintptr_t base = (rhport == TINYUSB_PORT_HIGH_SPEED_0) ?
+        HBPROBE_DWC2_HS_REG_BASE : HBPROBE_DWC2_FS_REG_BASE;
+    status->base_addr = (uint32_t)base;
+
+    status->gahbcfg = hbprobe_dwc2_reg_read(base, 0x008);
+    status->gusbcfg = hbprobe_dwc2_reg_read(base, 0x00C);
+    status->gintsts = hbprobe_dwc2_reg_read(base, 0x014);
+    status->gintmsk = hbprobe_dwc2_reg_read(base, 0x018);
+    status->grxfsiz = hbprobe_dwc2_reg_read(base, 0x024);
+    status->dieptxf0 = hbprobe_dwc2_reg_read(base, 0x028);
+    status->gsnpsid = hbprobe_dwc2_reg_read(base, 0x040);
+    status->ghwcfg2 = hbprobe_dwc2_reg_read(base, 0x048);
+    status->ghwcfg3 = hbprobe_dwc2_reg_read(base, 0x04C);
+    status->ghwcfg4 = hbprobe_dwc2_reg_read(base, 0x050);
+    status->gdfifocfg = hbprobe_dwc2_reg_read(base, 0x05C);
+    for (uint32_t i = 0; i < 8U; i++) {
+        status->dieptxf[i] = hbprobe_dwc2_reg_read(base, 0x104U + i * 4U);
+    }
+    status->dsts = hbprobe_dwc2_reg_read(base, 0x808);
+    status->diepmsk = hbprobe_dwc2_reg_read(base, 0x810);
+    status->daint = hbprobe_dwc2_reg_read(base, 0x818);
+    status->daintmsk = hbprobe_dwc2_reg_read(base, 0x81C);
+    status->diepempmsk = hbprobe_dwc2_reg_read(base, 0x834);
+
+    uintptr_t ep5 = base + 0x900U + 5U * 0x20U;
+    status->ep5_ctl = hbprobe_dwc2_reg_read(ep5, 0x00);
+    status->ep5_int = hbprobe_dwc2_reg_read(ep5, 0x08);
+    status->ep5_tsiz = hbprobe_dwc2_reg_read(ep5, 0x10);
+    status->ep5_dma = hbprobe_dwc2_reg_read(ep5, 0x14);
+    status->ep5_dtxfsts = hbprobe_dwc2_reg_read(ep5, 0x18);
+
+    uintptr_t ep6 = base + 0x900U + 6U * 0x20U;
+    status->ep6_ctl = hbprobe_dwc2_reg_read(ep6, 0x00);
+    status->ep6_int = hbprobe_dwc2_reg_read(ep6, 0x08);
+    status->ep6_tsiz = hbprobe_dwc2_reg_read(ep6, 0x10);
+    status->ep6_dma = hbprobe_dwc2_reg_read(ep6, 0x14);
+    status->ep6_dtxfsts = hbprobe_dwc2_reg_read(ep6, 0x18);
+}
+
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
                                 tusb_control_request_t const *request)
 {
@@ -2194,6 +2248,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         status.last_open_failed_ep = s_usb_debug_last_open_failed_ep;
         status.opened_out_ep_mask = s_usb_debug_opened_out_ep_mask;
         status.opened_in_ep_mask = s_usb_debug_opened_in_ep_mask;
+        return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
+    case HBPROBE_REQ_USB_DWC2_STATUS: {
+        static hbprobe_usb_dwc2_status_t status;
+        hbprobe_usb_dwc2_get_status(rhport, &status);
         return tud_control_xfer(rhport, request, &status, sizeof(status));
     }
 
