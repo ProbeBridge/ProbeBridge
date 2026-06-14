@@ -7,6 +7,7 @@
 
 #include "driver/gpio.h"
 #include "driver/bitscrambler.h"
+#include "driver/bitscrambler_loopback.h"
 #include "driver/dedic_gpio.h"
 #include "driver/ledc.h"
 #include "driver/parlio_rx.h"
@@ -104,6 +105,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_WORD_BITS 64U
 #define HBPROBE_LA_WORD_RLE_INTERNAL_CHUNK_BYTES (32U * 1024U)
 #define HBPROBE_LA_WORD_RLE_INTERNAL_MAX_BYTES (128U * 1024U)
+#define HBPROBE_LA_WORD_RLE_PATH_CHANNEL_MAJOR_DIRECT 0U
+#define HBPROBE_LA_WORD_RLE_PATH_CPU_DEINTERLEAVE_BS 1U
 #define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
 #define HBPROBE_LA_HOT_ATTR IRAM_ATTR __attribute__((optimize("O3")))
 
@@ -443,6 +446,7 @@ static uint8_t s_raw_mem_read_bounce[1024];
 static uint32_t s_word_rle_bench_word_bits = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_WORD_BITS;
 static uint32_t s_word_rle_bench_iterations = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_ITERATIONS;
 static uint32_t s_word_rle_bench_internal_bytes = HBPROBE_LA_WORD_RLE_INTERNAL_CHUNK_BYTES;
+static uint32_t s_word_rle_bench_path = HBPROBE_LA_WORD_RLE_PATH_CHANNEL_MAJOR_DIRECT;
 static volatile bool s_gpio_trigger_enabled;
 static volatile bool s_gpio_trigger_isr_installed;
 static volatile uint32_t s_gpio_trigger_mode;
@@ -1829,6 +1833,113 @@ static void hbprobe_la_rle_bench_fill_spi(uint8_t *raw, uint32_t raw_len,
     }
 }
 
+static void hbprobe_la_word_rle_fill_spi_sample16(uint8_t *raw, uint32_t raw_len,
+                                                  uint32_t sample_rate_hz,
+                                                  uint32_t spi_clock_hz,
+                                                  uint32_t active_channels,
+                                                  uint32_t burst_bytes,
+                                                  uint32_t gap_bits)
+{
+    memset(raw, 0, raw_len);
+    const uint32_t sample_count = raw_len / 2U;
+    if (active_channels > HBPROBE_LA_CHANNEL_COUNT) {
+        active_channels = HBPROBE_LA_CHANNEL_COUNT;
+    }
+
+    uint32_t half_samples = 1U;
+    if (spi_clock_hz > 0U) {
+        half_samples = (sample_rate_hz + spi_clock_hz) / (2U * spi_clock_hz);
+        if (half_samples == 0U) {
+            half_samples = 1U;
+        }
+    }
+    const uint32_t bit_samples = half_samples * 2U;
+    const uint32_t burst_bits = burst_bytes ? burst_bytes * 8U : 8U;
+    const uint32_t active_samples = burst_bits * bit_samples;
+    const uint32_t gap_samples = gap_bits * bit_samples;
+    const uint32_t frame_samples = active_samples + gap_samples;
+    const uint32_t lane_count = (active_channels + 3U) / 4U;
+
+    for (uint32_t sample = 0; sample < sample_count; sample++) {
+        const uint32_t pos = frame_samples ? sample % frame_samples : sample;
+        const bool active = pos < active_samples;
+        const uint32_t bit_index = active ? pos / bit_samples : 0U;
+        const uint32_t bit_pos = active ? pos % bit_samples : 0U;
+        uint16_t value = 0;
+
+        for (uint32_t lane = 0; lane < lane_count; lane++) {
+            const uint32_t base = lane * 4U;
+            if (base >= active_channels) {
+                break;
+            }
+            const bool sck = active && bit_pos >= half_samples;
+            const bool cs = !active;
+            const bool mosi = active && hbprobe_la_rle_bench_spi_data_bit(lane, bit_index, false);
+            const bool miso = active && hbprobe_la_rle_bench_spi_data_bit(lane, bit_index, true);
+            if (base + 0U < active_channels && cs) {
+                value |= (uint16_t)(1U << (base + 0U));
+            }
+            if (base + 1U < active_channels && sck) {
+                value |= (uint16_t)(1U << (base + 1U));
+            }
+            if (base + 2U < active_channels && mosi) {
+                value |= (uint16_t)(1U << (base + 2U));
+            }
+            if (base + 3U < active_channels && miso) {
+                value |= (uint16_t)(1U << (base + 3U));
+            }
+        }
+
+        raw[sample * 2U] = (uint8_t)value;
+        raw[sample * 2U + 1U] = (uint8_t)(value >> 8);
+    }
+}
+
+static HBPROBE_LA_HOT_ATTR void hbprobe_la_word_rle_deinterleave_sample16_lane(
+    const uint8_t *raw16, uint8_t *lane, uint32_t sample_count, uint32_t byte_index)
+{
+    for (uint32_t sample = 0; sample < sample_count; sample++) {
+        lane[sample] = raw16[sample * 2U + byte_index];
+    }
+}
+
+static bool hbprobe_la_word_rle_validate_8x8_loopback(const uint8_t *lane,
+                                                      const uint8_t *out,
+                                                      uint32_t sample_count,
+                                                      uint32_t *mismatch_index,
+                                                      uint8_t *expected_out,
+                                                      uint8_t *actual_out)
+{
+    if ((sample_count & 7U) != 0U) {
+        return false;
+    }
+
+    const uint32_t group_count = sample_count / 8U;
+    for (uint32_t group = 0; group < group_count; group++) {
+        const uint8_t *src = lane + group * 8U;
+        const uint8_t *dst = out + group * 8U;
+        for (uint32_t ch = 0; ch < 8U; ch++) {
+            uint8_t expected = 0;
+            for (uint32_t bit = 0; bit < 8U; bit++) {
+                expected |= (uint8_t)(((src[bit] >> ch) & 1U) << bit);
+            }
+            if (dst[ch] != expected) {
+                if (mismatch_index != NULL) {
+                    *mismatch_index = group * 8U + ch;
+                }
+                if (expected_out != NULL) {
+                    *expected_out = expected;
+                }
+                if (actual_out != NULL) {
+                    *actual_out = dst[ch];
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static uint8_t hbprobe_la_rle_bench_bit_at(const uint8_t *raw, uint32_t layout,
                                            uint32_t sample, uint32_t channel)
 {
@@ -2570,6 +2681,12 @@ static esp_err_t hbprobe_la_word_rle_bench_config(uint32_t selector, uint32_t va
     case 8:
         s_rle_bench_spi_gap_bits = value;
         return ESP_OK;
+    case 9:
+        if (value > HBPROBE_LA_WORD_RLE_PATH_CPU_DEINTERLEAVE_BS) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_word_rle_bench_path = value;
+        return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -2758,8 +2875,244 @@ static uint32_t hbprobe_la_rate_u32(uint64_t bytes, uint64_t elapsed_us)
     return rate > UINT32_MAX ? UINT32_MAX : (uint32_t)rate;
 }
 
+static esp_err_t hbprobe_la_run_word_rle_cpu_deint_bs_bench(
+    hbprobe_la_word_rle_bench_info_t *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_LA_WORD_RLE_BENCH_MAGIC;
+    info->version = 1U;
+    info->data_width = HBPROBE_LA_CHANNEL_COUNT;
+    info->layout = HBPROBE_LA_RLE_BENCH_LAYOUT_8CH_8S;
+    info->word_bits = s_word_rle_bench_word_bits;
+    info->iterations = s_word_rle_bench_iterations;
+    info->sample_rate_hz = s_rle_bench_sample_rate_hz ?
+        s_rle_bench_sample_rate_hz : HBPROBE_LA_RLE_BENCH_DEFAULT_SAMPLE_RATE_HZ;
+    info->active_channels = s_rle_bench_active_channels ?
+        s_rle_bench_active_channels : HBPROBE_LA_CHANNEL_COUNT;
+    if (info->active_channels > HBPROBE_LA_CHANNEL_COUNT) {
+        info->active_channels = HBPROBE_LA_CHANNEL_COUNT;
+    }
+    info->group_bytes = 16U;
+    info->samples_per_group = 8U;
+
+    if (s_active) {
+        info->last_error = (uint32_t)ESP_ERR_INVALID_STATE;
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (info->active_channels != HBPROBE_LA_CHANNEL_COUNT ||
+        (s_word_rle_bench_word_bits != 8U &&
+         s_word_rle_bench_word_bits != 16U &&
+         s_word_rle_bench_word_bits != 32U &&
+         s_word_rle_bench_word_bits != 64U)) {
+        info->last_error = (uint32_t)ESP_ERR_INVALID_ARG;
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t bytes_scanned = s_word_rle_bench_internal_bytes ?
+        s_word_rle_bench_internal_bytes : HBPROBE_LA_WORD_RLE_INTERNAL_CHUNK_BYTES;
+    if (bytes_scanned > HBPROBE_LA_WORD_RLE_INTERNAL_MAX_BYTES) {
+        bytes_scanned = HBPROBE_LA_WORD_RLE_INTERNAL_MAX_BYTES;
+    }
+    bytes_scanned = (bytes_scanned + HBPROBE_LA_CACHE_LINE_SIZE - 1U) &
+                    ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+    bytes_scanned &= ~15U;
+    if (bytes_scanned == 0U) {
+        info->last_error = (uint32_t)ESP_ERR_INVALID_SIZE;
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    uint32_t iterations = s_word_rle_bench_iterations;
+    if (iterations == 0U) {
+        iterations = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_ITERATIONS;
+    }
+    if (iterations > HBPROBE_LA_WORD_RLE_BENCH_MAX_ITERATIONS) {
+        iterations = HBPROBE_LA_WORD_RLE_BENCH_MAX_ITERATIONS;
+    }
+    info->iterations = iterations;
+
+    const uint32_t sample_count = bytes_scanned / 2U;
+    const uint32_t lane_bytes = sample_count;
+    const uint32_t lane_padded_bytes =
+        (lane_bytes + 7U + HBPROBE_LA_CACHE_LINE_SIZE - 1U) &
+        ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+    const uint32_t group_count = sample_count / 8U;
+    const uint32_t channel_bytes = group_count;
+    const uint32_t word_bytes = s_word_rle_bench_word_bits / 8U;
+    const uint32_t word_count_per_channel = channel_bytes / word_bytes;
+
+    uint8_t *raw16 = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                             bytes_scanned,
+                                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint8_t *lane_in = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                               lane_padded_bytes,
+                                               MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
+                                               MALLOC_CAP_8BIT);
+    uint8_t *lane_out = heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                                lane_padded_bytes,
+                                                MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
+                                                MALLOC_CAP_8BIT);
+    bitscrambler_handle_t bs = NULL;
+    esp_err_t ret = ESP_OK;
+
+    if (raw16 == NULL || lane_in == NULL || lane_out == NULL) {
+        ret = ESP_ERR_NO_MEM;
+        goto out;
+    }
+    memset(lane_in + lane_bytes, 0, lane_padded_bytes - lane_bytes);
+
+    hbprobe_la_word_rle_fill_spi_sample16(raw16, bytes_scanned, info->sample_rate_hz,
+                                          s_rle_bench_spi_clock_hz,
+                                          info->active_channels,
+                                          s_rle_bench_spi_burst_bytes,
+                                          s_rle_bench_spi_gap_bits);
+
+    ret = bitscrambler_loopback_create(&bs, SOC_BITSCRAMBLER_ATTACH_GPSPI2,
+                                       lane_padded_bytes);
+    if (ret != ESP_OK) {
+        goto out;
+    }
+    ret = bitscrambler_load_program(bs, s_la_rx_chmajor_8s_8ch_program);
+    if (ret != ESP_OK) {
+        goto out;
+    }
+
+    uint32_t checksum = hbprobe_la_checksum32(raw16, bytes_scanned);
+    for (uint32_t byte_index = 0; byte_index < 2U; byte_index++) {
+        size_t written = 0;
+        uint32_t mismatch_index = UINT32_MAX;
+        uint8_t expected = 0;
+        uint8_t actual = 0;
+        hbprobe_la_word_rle_deinterleave_sample16_lane(raw16, lane_in,
+                                                       sample_count, byte_index);
+        memset(lane_out, 0, lane_padded_bytes);
+        ret = bitscrambler_loopback_run(bs, lane_in, lane_padded_bytes, lane_out,
+                                        lane_padded_bytes, &written);
+        info->bytes_scanned = bytes_scanned;
+        info->payload_size = lane_bytes;
+        info->bytes_observed = (uint32_t)written;
+        info->descriptor_wrap_count = byte_index;
+        info->group_count = group_count;
+        info->sample_count = sample_count;
+        info->checksum = hbprobe_la_checksum32(lane_out, lane_bytes);
+        if (ret != ESP_OK ||
+            !hbprobe_la_word_rle_validate_8x8_loopback(lane_in, lane_out,
+                                                       sample_count,
+                                                       &mismatch_index,
+                                                       &expected, &actual)) {
+            info->word_change_count = mismatch_index;
+            info->ch0_runs = expected;
+            info->ch1_runs = actual;
+            ret = ret == ESP_OK ? ESP_ERR_INVALID_RESPONSE : ret;
+            goto out;
+        }
+        checksum ^= (uint32_t)((byte_index + 1U) *
+                               hbprobe_la_checksum32(lane_out, lane_bytes));
+    }
+
+    uint64_t total_us = 0;
+    uint64_t deint_total_us = 0;
+    uint64_t bs_total_us = 0;
+    uint32_t total_max_us = 0;
+    uint32_t deint_max_us = 0;
+    uint32_t bs_max_us = 0;
+
+    for (uint32_t iter = 0; iter < iterations; iter++) {
+        uint32_t iter_deint_us = 0;
+        uint32_t iter_bs_us = 0;
+        const int64_t iter_start = esp_timer_get_time();
+        for (uint32_t byte_index = 0; byte_index < 2U; byte_index++) {
+            size_t written = 0;
+            const int64_t deint_start = esp_timer_get_time();
+            hbprobe_la_word_rle_deinterleave_sample16_lane(raw16, lane_in,
+                                                           sample_count, byte_index);
+            iter_deint_us += (uint32_t)(esp_timer_get_time() - deint_start);
+
+            const int64_t bs_start = esp_timer_get_time();
+            ret = bitscrambler_loopback_run(bs, lane_in, lane_padded_bytes, lane_out,
+                                            lane_padded_bytes, &written);
+            iter_bs_us += (uint32_t)(esp_timer_get_time() - bs_start);
+            if (ret != ESP_OK) {
+                goto out;
+            }
+        }
+        const uint32_t iter_total_us = (uint32_t)(esp_timer_get_time() - iter_start);
+        deint_total_us += iter_deint_us;
+        bs_total_us += iter_bs_us;
+        total_us += iter_total_us;
+        if (iter_deint_us > deint_max_us) {
+            deint_max_us = iter_deint_us;
+        }
+        if (iter_bs_us > bs_max_us) {
+            bs_max_us = iter_bs_us;
+        }
+        if (iter_total_us > total_max_us) {
+            total_max_us = iter_total_us;
+        }
+    }
+
+    info->bytes_scanned = bytes_scanned;
+    info->payload_size = bytes_scanned;
+    info->bytes_observed = bytes_scanned;
+    info->descriptor_wrap_count = 0;
+    info->edata_out_of_range_count = 0;
+    info->group_count = group_count;
+    info->sample_count = sample_count;
+    info->channel_bytes = channel_bytes;
+    info->word_bytes = word_bytes;
+    info->word_count_per_channel = word_count_per_channel;
+    info->total_words = word_count_per_channel * info->active_channels;
+    info->raw_channel_count = info->active_channels;
+    info->raw_channel_mask = 0x0000FFFFU;
+    info->raw_payload_len =
+        info->active_channels * (HBPROBE_LA_CHANNEL_HEADER_SIZE + channel_bytes);
+    info->rle_payload_len = info->raw_payload_len;
+    info->compression_ratio_x1000 = 1000U;
+    info->scan_total_us = total_us > UINT32_MAX ? UINT32_MAX : (uint32_t)total_us;
+    info->scan_avg_us = iterations ? (uint32_t)(total_us / iterations) : 0U;
+    info->scan_max_us = total_max_us;
+    info->scan_bytes_per_sec =
+        hbprobe_la_rate_u32((uint64_t)bytes_scanned * iterations, total_us);
+    info->internal_chunk_bytes = bytes_scanned;
+    info->copy_avg_us = iterations ? (uint32_t)(deint_total_us / iterations) : 0U;
+    info->copy_max_us = deint_max_us;
+    info->copy_total_us = deint_total_us > UINT32_MAX ?
+        UINT32_MAX : (uint32_t)deint_total_us;
+    info->copy_bytes_per_sec =
+        hbprobe_la_rate_u32((uint64_t)bytes_scanned * iterations, deint_total_us);
+    info->rle_only_avg_us = iterations ? (uint32_t)(bs_total_us / iterations) : 0U;
+    info->rle_only_max_us = bs_max_us;
+    info->rle_only_total_us = bs_total_us > UINT32_MAX ?
+        UINT32_MAX : (uint32_t)bs_total_us;
+    info->rle_only_bytes_per_sec =
+        hbprobe_la_rate_u32((uint64_t)bytes_scanned * iterations, bs_total_us);
+    const uint64_t input_bps = (uint64_t)info->sample_rate_hz * 2ULL;
+    info->block_interval_us = input_bps ?
+        (uint32_t)(((uint64_t)bytes_scanned * 1000000ULL + input_bps - 1ULL) /
+                   input_bps) : 0U;
+    info->realtime_margin_x1000 = info->scan_avg_us ?
+        (uint32_t)(((uint64_t)info->block_interval_us * 1000ULL) /
+                   info->scan_avg_us) : 0U;
+    info->checksum = checksum;
+
+out:
+    if (bs != NULL) {
+        bitscrambler_free(bs);
+    }
+    heap_caps_free(raw16);
+    heap_caps_free(lane_in);
+    heap_caps_free(lane_out);
+    if (ret != ESP_OK) {
+        info->last_error = (uint32_t)ret;
+    }
+    return ret;
+}
+
 static esp_err_t hbprobe_la_run_word_rle_bench(hbprobe_la_word_rle_bench_info_t *info)
 {
+    if (s_word_rle_bench_path == HBPROBE_LA_WORD_RLE_PATH_CPU_DEINTERLEAVE_BS) {
+        return hbprobe_la_run_word_rle_cpu_deint_bs_bench(info);
+    }
+
     memset(info, 0, sizeof(*info));
     info->magic = HBPROBE_LA_WORD_RLE_BENCH_MAGIC;
     info->version = 1U;

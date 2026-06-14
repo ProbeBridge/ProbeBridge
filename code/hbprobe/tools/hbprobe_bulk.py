@@ -2132,6 +2132,10 @@ def la_word_rle_bench(args):
     layout_name = args.rle_layout
     layout = LA_RLE_LAYOUTS[layout_name]
     data_width = 8 if layout_name == "8x8" else 16
+    word_paths = {
+        "channel-major-direct": 0,
+        "cpu-deinterleave-bs": 1,
+    }
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
     ctrl_la_word_rle_bench_config(dev, 2, args.word_iterations)
@@ -2141,13 +2145,15 @@ def la_word_rle_bench(args):
     ctrl_la_word_rle_bench_config(dev, 6, args.spi_clock_hz)
     ctrl_la_word_rle_bench_config(dev, 7, args.spi_burst_bytes)
     ctrl_la_word_rle_bench_config(dev, 8, args.spi_gap_bits)
+    ctrl_la_word_rle_bench_config(dev, 9, word_paths[args.word_path])
     info = ctrl_la_word_rle_bench(dev, max(args.timeout_ms, 30000))
     print("la-word-rle-bench:", info)
     if info["last_error"] != 0:
         return
 
     print(
-        f"synthetic=spi-dense internal_ram=1 data_width={info['data_width']} layout={layout_name} "
+        f"synthetic=spi-dense internal_ram=1 word_path={args.word_path} "
+        f"data_width={info['data_width']} layout={layout_name} "
         f"word_bits={info['word_bits']} iterations={info['iterations']} "
         f"sample_rate={hz3(info['sample_rate_hz'])} spi_clock={hz3(args.spi_clock_hz)} "
         f"active_channels={info['active_channels']} lanes={(info['active_channels'] + 3) // 4} "
@@ -2181,9 +2187,12 @@ def la_word_rle_bench(args):
     print(
         f"time scan={info['scan_avg_us']}/{info['scan_max_us']}us "
         f"total={info['scan_total_us']}us scan_rate={rate3(info['scan_bytes_per_sec'])} "
-        f"rle_only={info['rle_only_avg_us']}/{info['rle_only_max_us']}us "
-        f"rle_rate={rate3(info['rle_only_bytes_per_sec'])} "
-        f"copy={info['copy_avg_us']}/{info['copy_max_us']}us "
+        f"{'bs_loopback' if args.word_path == 'cpu-deinterleave-bs' else 'rle_only'}="
+        f"{info['rle_only_avg_us']}/{info['rle_only_max_us']}us "
+        f"{'bs_rate' if args.word_path == 'cpu-deinterleave-bs' else 'rle_rate'}="
+        f"{rate3(info['rle_only_bytes_per_sec'])} "
+        f"{'cpu_deint' if args.word_path == 'cpu-deinterleave-bs' else 'copy'}="
+        f"{info['copy_avg_us']}/{info['copy_max_us']}us "
         f"block_interval={info['block_interval_us']}us "
         f"margin={info['realtime_margin_x1000'] / 1000:.3f}x"
     )
@@ -3032,6 +3041,10 @@ def main():
                         help="scan iterations for la-word-rle-bench")
     parser.add_argument("--word-buffer-bytes", type=int, default=32 * 1024,
                         help="internal RAM synthetic raw block size for la-word-rle-bench")
+    parser.add_argument("--word-path",
+                        choices=("channel-major-direct", "cpu-deinterleave-bs"),
+                        default="channel-major-direct",
+                        help="word-RLE benchmark path")
     parser.add_argument("--skip-capture", action="store_true",
                         help="deprecated no-op for la-word-rle-bench")
     parser.add_argument("--pattern-clock", action="store_true",
