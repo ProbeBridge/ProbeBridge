@@ -312,6 +312,7 @@ static void hbprobe_psram_bench(uint32_t buffer_bytes, uint32_t iterations,
     async_memcpy_handle_t dma = NULL;
     async_memcpy_config_t dma_config = ASYNC_MEMCPY_DEFAULT_CONFIG();
     dma_config.backlog = 1;
+    dma_config.dma_burst_size = 32;
 #if SOC_HAS(AXI_GDMA)
     esp_err_t dma_ret = esp_async_memcpy_install_gdma_axi(&dma_config, &dma);
 #else
