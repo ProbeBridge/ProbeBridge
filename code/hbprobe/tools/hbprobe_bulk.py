@@ -902,6 +902,14 @@ def drain_la_in(dev, chunk_size, max_reads=16, timeout_ms=50):
     return reads, drained
 
 
+def la_frame_timeout_ms(args):
+    if args.sample_rate_hz <= 0:
+        return args.timeout_ms
+    frame_interval_ms = (1024 * 1000.0) / args.sample_rate_hz
+    adaptive_ms = int(max(500.0, frame_interval_ms * 4.0 + 100.0))
+    return min(args.timeout_ms, adaptive_ms)
+
+
 def la_capture(args):
     dev = find_device(INTERFACE_LA, claim=True, configure=False)
     ctrl_la_reset(dev)
@@ -911,10 +919,17 @@ def la_capture(args):
     frames = 0
     total_raw = 0
     total_wire = 0
-    reader = LaFrameReader(dev, args.chunk_size, args.timeout_ms)
+    read_timeout_ms = la_frame_timeout_ms(args)
+    reader = LaFrameReader(dev, args.chunk_size, read_timeout_ms)
+    capture_error = None
+    stop_status = {}
     try:
         while time.perf_counter() < deadline:
-            data, frame = reader.read_frame()
+            try:
+                data, frame = reader.read_frame()
+            except usb.core.USBTimeoutError:
+                capture_error = f"LA IN timed out after {read_timeout_ms} ms"
+                break
             frames += 1
             total_raw += frame["raw_len"]
             total_wire += len(data)
@@ -958,6 +973,20 @@ def la_capture(args):
               f"avg frames/read: {frames / reader.bulk_reads:.2f}")
     if total_wire:
         print(f"aggregate compression ratio: {total_raw / total_wire:.2f}x over {frames} frames")
+    overflow = any(int(stop_status.get(name) or 0) for name in ("rx_overflow", "comp_overflow", "usb_overflow"))
+    if capture_error or overflow:
+        print(
+            "LA capture failed: compressed/packed stream did not keep up with the requested sample rate. "
+            f"reason={capture_error or 'overflow counters set'} "
+            f"rx_overflow={stop_status.get('rx_overflow')} "
+            f"comp_overflow={stop_status.get('comp_overflow')} "
+            f"usb_overflow={stop_status.get('usb_overflow')} "
+            f"raw_ring_high_watermark={stop_status.get('raw_ring_high_watermark')} "
+            f"comp_ring_high_watermark={stop_status.get('comp_ring_high_watermark')}. "
+            "Lower --sample-rate for streaming capture, or use la-bench-raw-mem/direct raw-buffer mode for bounded high-rate tests.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
 
 
 def la_capture_pattern(args):
