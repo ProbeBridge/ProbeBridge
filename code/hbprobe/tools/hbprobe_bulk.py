@@ -87,6 +87,9 @@ REQ_LA_GPIO_TRIGGER_SET_POST_BYTES = 0x50
 REQ_LA_RAW_MEM_RELEASE = 0x51
 REQ_LA_RLE_BENCH_CONFIG = 0x52
 REQ_LA_RLE_BENCH = 0x53
+REQ_LA_RAW_MEM_SET_FORMAT = 0x54
+REQ_LA_WORD_RLE_BENCH_CONFIG = 0x55
+REQ_LA_WORD_RLE_BENCH = 0x56
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -166,6 +169,8 @@ LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
 LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
+LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 56)
+LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
 PSRAM_DMA_RING_BENCH_FMT = "<IHH" + ("I" * 38) + ("Q" * 7)
@@ -607,6 +612,15 @@ def ctrl_la_raw_mem_set_rx_bytes(dev, rx_bytes):
                       rx_bytes & 0xFFFF, None)
 
 
+def ctrl_la_raw_mem_set_format(dev, data_width, layout):
+    if data_width not in (8, 16):
+        raise ValueError("--data-width must be 8 or 16")
+    if layout not in LA_RLE_LAYOUTS.values():
+        raise ValueError("--raw-layout must be 16x4 or 8x8")
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_FORMAT,
+                      data_width & 0xFFFF, layout & 0xFFFF, None)
+
+
 def ctrl_la_raw_mem_set_direct_buffer(dev, buffer_bytes):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_DIRECT_BUFFER,
                       (buffer_bytes >> 16) & 0xFFFF,
@@ -749,6 +763,41 @@ def ctrl_la_rle_bench(dev, layout, scenario, timeout_ms=None):
         "unit_rle_channel_mask", "unit_rle_mixed_unit_count",
         "unit_rle_transition_count", "entropy_estimated_runs_max",
         "entropy_estimated_runs_min",
+    )
+    return dict(zip(keys, values))
+
+
+def ctrl_la_word_rle_bench_config(dev, selector, value):
+    if value < 0 or value > 0x0FFFFFFF:
+        raise ValueError("word-RLE bench config value out of range")
+    w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
+    w_index = int(value) & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_WORD_RLE_BENCH_CONFIG, w_value, w_index, None)
+
+
+def ctrl_la_word_rle_bench(dev, timeout_ms=None):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_WORD_RLE_BENCH,
+                                  0, 0, struct.calcsize(LA_WORD_RLE_BENCH_FMT),
+                                  timeout_ms))
+    values = struct.unpack(LA_WORD_RLE_BENCH_FMT, raw)
+    if values[0] != LA_WORD_RLE_BENCH_MAGIC:
+        raise RuntimeError("bad LA word-RLE benchmark magic")
+    keys = (
+        "magic", "version", "data_width", "layout", "word_bits", "iterations",
+        "sample_rate_hz", "active_channels", "group_bytes", "samples_per_group",
+        "bytes_scanned", "payload_size", "bytes_observed", "descriptor_wrap_count",
+        "edata_out_of_range_count", "group_count", "sample_count", "channel_bytes",
+        "word_bytes", "word_count_per_channel", "total_words", "all_zero_words",
+        "all_one_words", "mixed_words", "word_change_count", "total_run_count",
+        "min_channel_runs", "max_channel_runs", "ch0_runs", "ch1_runs",
+        "ch2_runs", "ch3_runs", "rle_channel_count", "raw_channel_count",
+        "rle_channel_mask", "raw_channel_mask", "rle_payload_len",
+        "raw_payload_len", "compression_ratio_x1000", "scan_avg_us",
+        "scan_max_us", "scan_total_us", "scan_bytes_per_sec",
+        "internal_chunk_bytes", "copy_avg_us", "copy_max_us", "copy_total_us",
+        "copy_bytes_per_sec", "rle_only_avg_us", "rle_only_max_us",
+        "rle_only_total_us", "rle_only_bytes_per_sec",
+        "block_interval_us", "realtime_margin_x1000", "checksum", "last_error",
     )
     return dict(zip(keys, values))
 
@@ -1917,6 +1966,7 @@ def la_raw_pattern_verify(args):
     status = {}
     raw = b""
     try:
+        ctrl_la_raw_mem_set_format(dev, 16, LA_RLE_LAYOUTS["16x4"])
         ctrl_la_raw_mem_set_target(dev, target_bytes, True)
         ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
         ctrl_la_raw_mem_set_direct_buffer(dev, args.buffer_bytes)
@@ -1970,6 +2020,8 @@ def la_bench_raw_mem(args):
             "direct-internal-dma, or direct-psram-dma"
         )
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    data_width, layout, layout_name = raw_mem_format_from_args(args, 16, "16x4")
+    ctrl_la_raw_mem_set_format(dev, data_width, layout)
     target_bytes = args.target_bytes or 0
     ctrl_la_raw_mem_set_target(dev, target_bytes, args.auto_stop)
     ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
@@ -2005,7 +2057,8 @@ def la_bench_raw_mem(args):
         print(f"la-bench-raw-mem-start-error: {start_error}")
     print("la-bench-raw-mem-stop:", status)
     print(
-        f"mode={args.mode} sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
+        f"mode={args.mode} data_width={data_width} layout={layout_name} "
+        f"sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
         f"rx_bytes={status.get('raw_mem_rx_bytes')} "
         f"target={status.get('raw_mem_target_bytes')} auto_stop={status.get('raw_mem_auto_stop')} "
         f"reason={status.get('raw_mem_auto_stop_reason')} done={status.get('raw_mem_capture_done')} "
@@ -2074,6 +2127,68 @@ def la_bench_raw_mem(args):
     )
 
 
+def la_word_rle_bench(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    layout_name = args.rle_layout
+    layout = LA_RLE_LAYOUTS[layout_name]
+    data_width = 8 if layout_name == "8x8" else 16
+    ctrl_la_raw_mem_set_format(dev, data_width, layout)
+    ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
+    ctrl_la_word_rle_bench_config(dev, 2, args.word_iterations)
+    ctrl_la_word_rle_bench_config(dev, 3, args.sample_rate_hz)
+    ctrl_la_word_rle_bench_config(dev, 4, args.active_channels)
+    ctrl_la_word_rle_bench_config(dev, 5, args.word_buffer_bytes)
+    ctrl_la_word_rle_bench_config(dev, 6, args.spi_clock_hz)
+    ctrl_la_word_rle_bench_config(dev, 7, args.spi_burst_bytes)
+    ctrl_la_word_rle_bench_config(dev, 8, args.spi_gap_bits)
+    info = ctrl_la_word_rle_bench(dev, max(args.timeout_ms, 30000))
+    print("la-word-rle-bench:", info)
+    if info["last_error"] != 0:
+        return
+
+    print(
+        f"synthetic=spi-dense internal_ram=1 data_width={info['data_width']} layout={layout_name} "
+        f"word_bits={info['word_bits']} iterations={info['iterations']} "
+        f"sample_rate={hz3(info['sample_rate_hz'])} spi_clock={hz3(args.spi_clock_hz)} "
+        f"active_channels={info['active_channels']} lanes={(info['active_channels'] + 3) // 4} "
+        f"burst={args.spi_burst_bytes}B gap={args.spi_gap_bits}bits"
+    )
+    print(
+        f"buffer payload={info['payload_size']}B observed={info['bytes_observed']}B "
+        f"scanned={info['bytes_scanned']}B wraps={info['descriptor_wrap_count']} "
+        f"edata_oor={info['edata_out_of_range_count']} checksum=0x{info['checksum']:08x}"
+    )
+    print(
+        f"shape groups={info['group_count']} samples={info['sample_count']} "
+        f"channel_bytes={info['channel_bytes']} word_bytes={info['word_bytes']} "
+        f"words/ch={info['word_count_per_channel']} total_words={info['total_words']}"
+    )
+    print(
+        f"words zero={info['all_zero_words']} one={info['all_one_words']} "
+        f"mixed={info['mixed_words']} word_changes={info['word_change_count']} "
+        f"runs min/avg/max={info['min_channel_runs']}/"
+        f"{info['total_run_count'] / max(1, info['active_channels']):.1f}/"
+        f"{info['max_channel_runs']} "
+        f"ch0={info['ch0_runs']} ch1={info['ch1_runs']} "
+        f"ch2={info['ch2_runs']} ch3={info['ch3_runs']}"
+    )
+    print(
+        f"channels rle={info['rle_channel_count']} mask=0x{info['rle_channel_mask']:04x} "
+        f"raw={info['raw_channel_count']} mask=0x{info['raw_channel_mask']:04x} "
+        f"payload raw={info['raw_payload_len']}B rle_est={info['rle_payload_len']}B "
+        f"ratio={info['compression_ratio_x1000'] / 1000:.3f}x"
+    )
+    print(
+        f"time scan={info['scan_avg_us']}/{info['scan_max_us']}us "
+        f"total={info['scan_total_us']}us scan_rate={rate3(info['scan_bytes_per_sec'])} "
+        f"rle_only={info['rle_only_avg_us']}/{info['rle_only_max_us']}us "
+        f"rle_rate={rate3(info['rle_only_bytes_per_sec'])} "
+        f"copy={info['copy_avg_us']}/{info['copy_max_us']}us "
+        f"block_interval={info['block_interval_us']}us "
+        f"margin={info['realtime_margin_x1000'] / 1000:.3f}x"
+    )
+
+
 def la_capture_raw_buffer(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     if args.trigger not in ("none", "gpio"):
@@ -2081,10 +2196,12 @@ def la_capture_raw_buffer(args):
     payload_bytes = int(args.payload_bytes)
     if payload_bytes <= 0:
         raise SystemExit("--payload-bytes must be positive")
+    data_width, layout, layout_name = raw_mem_format_from_args(args, 16, "16x4")
+    bytes_per_sample = (data_width + 7) // 8
     if args.target_bytes:
         target_bytes = int(args.target_bytes)
     else:
-        target_bytes = int(args.seconds * la_estimated_raw_bytes_per_sec(args.sample_rate_hz))
+        target_bytes = int(args.seconds * args.sample_rate_hz * bytes_per_sample)
         if target_bytes <= 0:
             target_bytes = payload_bytes
         target_bytes = min(target_bytes, payload_bytes)
@@ -2093,6 +2210,7 @@ def la_capture_raw_buffer(args):
         raise SystemExit("--target-bytes or --seconds must request a non-zero capture")
 
     ctrl_la_raw_mem_release(dev)
+    ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_raw_mem_set_target(dev, target_bytes, True)
     ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
     ctrl_la_raw_mem_set_direct_buffer(dev, payload_bytes)
@@ -2102,7 +2220,9 @@ def la_capture_raw_buffer(args):
     try:
         ctrl_la_raw_mem_start(dev, "direct-psram-dma", args.sample_rate_hz, args.timeout_ms)
         if args.trigger == "gpio":
-            ctrl_la_gpio_trigger_set_post_bytes(dev, max(0, int(args.post_samples)) * 2)
+            ctrl_la_gpio_trigger_set_post_bytes(
+                dev, max(0, int(args.post_samples)) * bytes_per_sample
+            )
             ctrl_la_gpio_trigger_start(
                 dev, "capture", args.trigger_channel, args.edge,
                 trigger_gpio=args.trigger_gpio,
@@ -2137,6 +2257,8 @@ def la_capture_raw_buffer(args):
     print("la-capture-raw-buffer-stop:", status)
     print(
         "raw-buffer-summary:",
+        f"data_width={data_width}",
+        f"layout={layout_name}",
         f"sample_rate_hz={status.get('sample_rate_hz')}",
         f"theoretical={rate3(status.get('raw_mem_theoretical_bytes_per_sec'))}",
         f"callback_window={rate3(status.get('raw_mem_callback_window_bytes_per_sec'))}",
@@ -2560,6 +2682,20 @@ def hz3(value):
     return f"{value} Hz, {value / 1_000_000:.3f} MHz"
 
 
+def raw_mem_format_from_args(args, default_data_width=16, default_layout="16x4"):
+    data_width = args.data_width if args.data_width is not None else default_data_width
+    layout_name = args.raw_layout if args.raw_layout is not None else default_layout
+    layout = LA_RLE_LAYOUTS[layout_name]
+    if data_width == 16 and layout_name == "16x4":
+        return data_width, layout, layout_name
+    if data_width == 8 and layout_name == "8x8":
+        return data_width, layout, layout_name
+    raise SystemExit(
+        "raw-memory format must be either --data-width 16 --raw-layout 16x4 "
+        "or --data-width 8 --raw-layout 8x8"
+    )
+
+
 def test_out_ep(interface, ep_out, label, seconds, chunk_size, timeout_ms):
     dev = find_device(interface)
     ctrl_reset(dev)
@@ -2815,6 +2951,7 @@ def main():
         "swd-trace-idcode", "swd-bench-transfer",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench", "la-rle-bench",
+        "la-word-rle-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
         "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
         "la-debug-reorder",
@@ -2885,6 +3022,20 @@ def main():
     parser.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
                         default=4096,
                         help="PARLIO receive size for la-bench-raw-mem only")
+    parser.add_argument("--data-width", type=int, choices=(8, 16),
+                        help="benchmark-only PARLIO data width for raw-memory capture")
+    parser.add_argument("--raw-layout", choices=sorted(LA_RLE_LAYOUTS),
+                        help="benchmark-only BitScrambler raw-memory layout")
+    parser.add_argument("--word-bits", type=int, choices=(8, 16, 32, 64), default=64,
+                        help="word size for la-word-rle-bench")
+    parser.add_argument("--word-iterations", type=int, default=10,
+                        help="scan iterations for la-word-rle-bench")
+    parser.add_argument("--word-buffer-bytes", type=int, default=32 * 1024,
+                        help="internal RAM synthetic raw block size for la-word-rle-bench")
+    parser.add_argument("--skip-capture", action="store_true",
+                        help="deprecated no-op for la-word-rle-bench")
+    parser.add_argument("--pattern-clock", action="store_true",
+                        help="deprecated no-op for la-word-rle-bench")
     parser.add_argument("--base-hz", type=int, default=20_000_000,
                         help="base frequency for LA pattern clock output on GPIO26")
     parser.add_argument("--trigger-channel", type=int, default=0,
@@ -2937,19 +3088,19 @@ def main():
     parser.add_argument("--pack-pattern", choices=sorted(LA_PACK_PATTERNS), default="random",
                         help="synthetic raw block pattern for la-pack-bench")
     parser.add_argument("--rle-layout", choices=sorted(LA_RLE_LAYOUTS), default="16x4",
-                        help="synthetic BitScrambler layout model for la-rle-bench")
+                        help="synthetic BitScrambler layout model for la-rle-bench/la-word-rle-bench")
     parser.add_argument("--rle-scenario", choices=sorted(LA_RLE_SCENARIOS), default="spi-dense",
                         help="synthetic protocol waveform for la-rle-bench")
     parser.add_argument("--rle-impl", choices=sorted(LA_RLE_IMPLS), default="bitwise",
                         help="codec implementation for la-rle-bench")
     parser.add_argument("--active-channels", type=int, default=16,
-                        help="active channel count for la-rle-bench")
+                        help="active channel count for la-rle-bench/la-word-rle-bench")
     parser.add_argument("--spi-clock-hz", type=int, default=10_000_000,
-                        help="synthetic SPI clock for la-rle-bench")
+                        help="synthetic SPI clock for la-rle-bench/la-word-rle-bench")
     parser.add_argument("--spi-burst-bytes", type=int, default=64,
-                        help="SPI bytes per CS-low burst for la-rle-bench")
+                        help="SPI bytes per CS-low burst for la-rle-bench/la-word-rle-bench")
     parser.add_argument("--spi-gap-bits", type=int, default=8,
-                        help="CS-high gap in SPI bit times for la-rle-bench")
+                        help="CS-high gap in SPI bit times for la-rle-bench/la-word-rle-bench")
     parser.add_argument("--psram-buffer-bytes", type=int, default=1024 * 1024,
                         help="PSRAM ring size for la-rle-bench encoded output")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
@@ -3010,6 +3161,9 @@ def main():
         return
     if args.direction == "la-rle-bench":
         la_rle_bench(args)
+        return
+    if args.direction == "la-word-rle-bench":
+        la_word_rle_bench(args)
         return
     if args.direction == "psram-bench":
         psram_bench(args)

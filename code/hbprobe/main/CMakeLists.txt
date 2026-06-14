@@ -16,3 +16,4 @@ idf_component_register(
 )
 
 target_bitscrambler_add_src("la_rx_chmajor_4s_16ch.bsasm")
+target_bitscrambler_add_src("la_rx_chmajor_8s_8ch.bsasm")
