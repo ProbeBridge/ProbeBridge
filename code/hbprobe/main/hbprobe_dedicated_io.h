@@ -37,7 +37,21 @@ static inline bool IRAM_ATTR hbprobe_dedicated_io_fast_enabled(void)
 
 static inline uint32_t IRAM_ATTR hbprobe_dedicated_read_in(void)
 {
-    return dedic_gpio_cpu_ll_read_in();
+    uint32_t value;
+    asm volatile ("csrr %0, 0x804" : "=r"(value) :: "memory");
+    return value;
+}
+
+static inline uint32_t IRAM_ATTR hbprobe_dedicated_read_out(void)
+{
+    uint32_t value;
+    asm volatile ("csrr %0, 0x805" : "=r"(value) :: "memory");
+    return value;
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_write_all(uint32_t value)
+{
+    asm volatile ("csrw 0x805, %0" :: "rK"(value) : "memory");
 }
 
 static inline void IRAM_ATTR hbprobe_dedicated_write_mask(uint32_t mask, uint32_t value)
