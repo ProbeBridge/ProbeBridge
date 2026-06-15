@@ -24,6 +24,7 @@
 #define CMD_TRACE_GET_INFO ID_DAP_Vendor9
 #define CMD_TRACE_READ ID_DAP_Vendor10
 #define CMD_SWD_BENCH_SINGLE_TRANSFER ID_DAP_Vendor11
+#define CMD_SWD_BENCH_GENERIC_TRANSFER ID_DAP_Vendor12
 
 static const char *TAG = "hbprobe_vendor";
 static volatile bool s_boot_rom_pending;
@@ -177,6 +178,16 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
         uint32_t write_data = hbprobe_u32_le(&request[5]);
         uint32_t iterations = hbprobe_u32_le(&request[9]);
         hbprobe_swd_bench_single_transfer(swd_request, write_data, iterations, &result);
+        memcpy(&response[1], &result, sizeof(result));
+        return (13U << 16) | (uint32_t)(1U + sizeof(result));
+    }
+
+    case CMD_SWD_BENCH_GENERIC_TRANSFER: {
+        hbprobe_swd_bench_result_t result;
+        uint32_t swd_request = hbprobe_u32_le(&request[1]);
+        uint32_t write_data = hbprobe_u32_le(&request[5]);
+        uint32_t iterations = hbprobe_u32_le(&request[9]);
+        hbprobe_swd_bench_generic_transfer(swd_request, write_data, iterations, &result);
         memcpy(&response[1], &result, sizeof(result));
         return (13U << 16) | (uint32_t)(1U + sizeof(result));
     }

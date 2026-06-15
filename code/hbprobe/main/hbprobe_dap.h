@@ -57,6 +57,7 @@ typedef enum {
     HBPROBE_SWD_IO_SPI_RX32 = 3,
     HBPROBE_SWD_IO_SPI_BYTE = 4,
     HBPROBE_SWD_IO_DEDICATED = 5,
+    HBPROBE_SWD_IO_SPI_DATA32 = 6,
 } hbprobe_swd_io_mode_t;
 
 typedef struct __attribute__((packed)) {
@@ -136,6 +137,7 @@ void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
 void hbprobe_swd_io_clock_update(uint32_t clock_hz);
 hbprobe_swd_io_mode_t hbprobe_swd_io_mode_get(void);
+void hbprobe_swd_gpio_restore(uint32_t swdio_level);
 void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status);
 void hbprobe_swd_delay_auto_set(uint32_t clock_hz, uint32_t nominal_delay);
 void hbprobe_swd_delay_override_set(uint32_t selector, uint32_t delay);
@@ -157,3 +159,6 @@ uint32_t hbprobe_swd_trace_read(uint32_t offset, uint8_t *data, uint32_t length)
 void hbprobe_swd_bench_single_transfer(uint32_t request, uint32_t write_data,
                                        uint32_t iterations,
                                        hbprobe_swd_bench_result_t *result);
+void hbprobe_swd_bench_generic_transfer(uint32_t request, uint32_t write_data,
+                                        uint32_t iterations,
+                                        hbprobe_swd_bench_result_t *result);

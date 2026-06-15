@@ -38,6 +38,7 @@ IO_MODES = {
     "spi-req": 2,
     "spi-rx32": 3,
     "spi-byte": 4,
+    "spi-data32": 6,
 }
 
 SPI_STATUS_FIELDS = [

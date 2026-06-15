@@ -218,6 +218,20 @@ static inline void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
 }
 
+void IRAM_ATTR hbprobe_swd_gpio_restore(uint32_t swdio_level)
+{
+    hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
+    hbprobe_dap_output_signal(PIN_SWDIO_GPIO, SIG_GPIO_OUT_IDX);
+    s_swd_route = HBPROBE_SWD_ROUTE_GPIO;
+    GPIO.enable_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
+    if (swdio_level) {
+        GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+    } else {
+        GPIO.out_w1tc.val = PIN_SWDIO_MASK;
+    }
+    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+}
+
 static void hbprobe_swd_spi_state_clear(void)
 {
     s_swd_spi_enabled = false;
@@ -556,7 +570,7 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
 {
-    if (mode > HBPROBE_SWD_IO_DEDICATED) {
+    if (mode > HBPROBE_SWD_IO_SPI_DATA32) {
         mode = HBPROBE_DEFAULT_SWD_IO_MODE;
     }
 

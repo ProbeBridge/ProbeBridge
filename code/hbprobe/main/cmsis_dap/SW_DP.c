@@ -824,13 +824,23 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
   uint64_t bits_in;                                                             \
   hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();                    \
   uint32_t fast_gpio = ((io_mode != HBPROBE_SWD_IO_GPIO_ONLY) &&                \
-                        (io_mode != HBPROBE_SWD_IO_DEDICATED)) ? 1U : 0U;       \
+                        (io_mode != HBPROBE_SWD_IO_DEDICATED) &&                \
+                        (io_mode != HBPROBE_SWD_IO_SPI_DATA32)) ? 1U : 0U;      \
                                                                                  \
   uint32_t n;                                                                   \
+                                                                                \
+  if (io_mode == HBPROBE_SWD_IO_SPI_DATA32) {                                   \
+    hbprobe_swd_gpio_restore(1U);                                                \
+    if (request & DAP_TRANSFER_RnW) {                                            \
+      (void)hbprobe_swd_spi_prepare_data32_in();                                 \
+      hbprobe_swd_gpio_restore(1U);                                              \
+    }                                                                            \
+  }                                                                             \
                                                                                  \
   /* Packet Request */                                                          \
   if ((io_mode == HBPROBE_SWD_IO_GPIO_ONLY) ||                                  \
       (io_mode == HBPROBE_SWD_IO_DEDICATED) ||                                  \
+      (io_mode == HBPROBE_SWD_IO_SPI_DATA32) ||                                 \
       !hbprobe_swd_spi_request_out(request)) {                                  \
     parity = 0U;                                                                \
     SW_WRITE_BIT(1U);                   /* Start Bit */                         \
@@ -888,11 +898,11 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
     if (request & DAP_TRANSFER_RnW) {                                           \
       HBPROBE_SWD_MARKER_SET();                                                 \
       /* Read data */                                                           \
-      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && hbprobe_swd_spi_data32_in_parity(&val, &bit)) {\
+      if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE) || (io_mode == HBPROBE_SWD_IO_SPI_DATA32)) && hbprobe_swd_spi_data32_in_parity(&val, &bit)) {\
         if ((__builtin_parity(val) ^ bit) & 1U) {                               \
           ack = DAP_TRANSFER_ERROR;                                             \
         }                                                                       \
-      } else if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE)) && hbprobe_swd_spi_data32_in(&val)) {\
+      } else if (((io_mode == HBPROBE_SWD_IO_SPI_RX32) || (io_mode == HBPROBE_SWD_IO_SPI_BYTE) || (io_mode == HBPROBE_SWD_IO_SPI_DATA32)) && hbprobe_swd_spi_data32_in(&val)) {\
         SW_READ_BIT(bit);               /* Read Parity */                       \
         if ((__builtin_parity(val) ^ bit) & 1U) {                               \
           ack = DAP_TRANSFER_ERROR;                                             \
@@ -943,7 +953,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
       PIN_SWDIO_OUT_ENABLE();                                                   \
       /* Write data */                                                          \
       val = *data;                                                              \
-      if (io_mode == HBPROBE_SWD_IO_SPI_BYTE) {                                \
+      if ((io_mode == HBPROBE_SWD_IO_SPI_BYTE) || (io_mode == HBPROBE_SWD_IO_SPI_DATA32)) {\
         if (hbprobe_swd_spi_data32_out(val)) {                                  \
           if (fast_gpio) {                                                      \
             SW_WRITE_BIT_FAST(__builtin_parity(val) & 1U);                      \
@@ -1581,6 +1591,79 @@ void hbprobe_swd_bench_single_transfer(uint32_t request, uint32_t write_data,
     }
     if (data_cycles > result->data_max_cycles) {
       result->data_max_cycles = data_cycles;
+    }
+    result->last_ack = ack;
+    result->last_data = data;
+    hbprobe_swd_bench_count_ack(result, ack);
+  }
+
+  (void)overhead_sink;
+}
+
+void hbprobe_swd_bench_generic_transfer(uint32_t request, uint32_t write_data,
+                                        uint32_t iterations,
+                                        hbprobe_swd_bench_result_t *result)
+{
+  if (result == NULL) {
+    return;
+  }
+
+  uint32_t status = 0U;
+  if (iterations == 0U) {
+    iterations = 1U;
+  }
+  if (iterations > HBPROBE_SWD_BENCH_MAX_ITERATIONS) {
+    iterations = HBPROBE_SWD_BENCH_MAX_ITERATIONS;
+    status |= HBPROBE_SWD_BENCH_STATUS_CAPPED;
+  }
+
+  request &= (DAP_TRANSFER_APnDP | DAP_TRANSFER_RnW | DAP_TRANSFER_A2 | DAP_TRANSFER_A3);
+
+  *result = (hbprobe_swd_bench_result_t) {
+    .magic = HBPROBE_SWD_BENCH_MAGIC,
+    .version = HBPROBE_SWD_BENCH_VERSION,
+    .status = status,
+    .request = request,
+    .write_data = write_data,
+    .iterations = iterations,
+    .timer_freq_hz = hbprobe_swd_trace_timer_freq(),
+    .io_mode = (uint32_t)hbprobe_swd_io_mode_get(),
+    .dedicated_enabled = hbprobe_dedicated_io_enabled() ? 1U : 0U,
+    .fast_clock = DAP_Data.fast_clock,
+    .turnaround = DAP_Data.swd_conf.turnaround,
+    .idle_cycles = DAP_Data.transfer.idle_cycles,
+    .min_cycles = UINT32_MAX,
+    .overhead_min_cycles = UINT32_MAX,
+  };
+
+  hbprobe_swd_trace_disable();
+
+  volatile uint32_t overhead_sink = 0U;
+  for (uint32_t i = 0U; i < iterations; i++) {
+    uint32_t start = hbprobe_swd_trace_tick();
+    overhead_sink ^= i;
+    uint32_t cycles = hbprobe_swd_trace_tick() - start;
+    result->overhead_total_cycles += cycles;
+    if (cycles < result->overhead_min_cycles) {
+      result->overhead_min_cycles = cycles;
+    }
+    if (cycles > result->overhead_max_cycles) {
+      result->overhead_max_cycles = cycles;
+    }
+  }
+
+  for (uint32_t i = 0U; i < iterations; i++) {
+    uint32_t data = write_data;
+    uint32_t start = hbprobe_swd_trace_tick();
+    uint8_t ack = SWD_Transfer(request, &data);
+    uint32_t cycles = hbprobe_swd_trace_tick() - start;
+
+    result->total_cycles += cycles;
+    if (cycles < result->min_cycles) {
+      result->min_cycles = cycles;
+    }
+    if (cycles > result->max_cycles) {
+      result->max_cycles = cycles;
     }
     result->last_ack = ack;
     result->last_data = data;

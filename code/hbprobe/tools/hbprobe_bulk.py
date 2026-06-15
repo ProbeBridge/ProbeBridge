@@ -110,11 +110,13 @@ DAP_VENDOR_TRACE_CLEAR = 0x88
 DAP_VENDOR_TRACE_GET_INFO = 0x89
 DAP_VENDOR_TRACE_READ = 0x8A
 DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER = 0x8B
+DAP_VENDOR_SWD_BENCH_GENERIC_TRANSFER = 0x8C
 
 DAP_CONNECT = 0x02
 DAP_TRANSFER_CONFIGURE = 0x04
 DAP_TRANSFER = 0x05
 DAP_SWJ_CLOCK = 0x11
+DAP_SWJ_SEQUENCE = 0x12
 DAP_SWD_CONFIGURE = 0x13
 DAP_PORT_SWD = 0x01
 DAP_OK = 0x00
@@ -128,6 +130,7 @@ SWD_IO_MODES = {
     "spi-rx32": 3,
     "spi-byte": 4,
     "dedicated": 5,
+    "spi-data32": 6,
 }
 
 LA_PACK_PATTERNS = {
@@ -464,11 +467,17 @@ def ctrl_psram_reg_dump(dev):
 
 
 def ctrl_set_swd_io_mode(dev, mode, clock_khz):
-    dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_IO_MODE, mode, clock_khz, None)
+    value = (mode & 0x0F) | ((clock_khz >> 16) << 4)
+    index = clock_khz & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_IO_MODE, value, index, None)
 
 
 def ctrl_set_swd_spi_accel(dev, enabled, clock_khz):
-    dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_SPI_ACCEL, 1 if enabled else 0, clock_khz, None)
+    value = 1 if enabled else 0
+    if enabled:
+        value |= (clock_khz >> 16) << 1
+    index = clock_khz & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_SET_SWD_SPI_ACCEL, value, index, None)
 
 
 def ctrl_swd_status(dev):
@@ -2619,6 +2628,19 @@ def dap_expect_status(dev, cmd, packet, timeout_ms):
     return response
 
 
+def dap_swj_sequence(dev, bits, bit_count, timeout_ms):
+    dap_expect_status(dev, DAP_SWJ_SEQUENCE,
+                      [DAP_SWJ_SEQUENCE, bit_count & 0xFF] + list(bits),
+                      timeout_ms)
+
+
+def dap_swj_switch_to_swd(dev, timeout_ms):
+    dap_swj_sequence(dev, b"\xff" * 8, 64, timeout_ms)
+    dap_swj_sequence(dev, b"\x9e\xe7", 16, timeout_ms)
+    dap_swj_sequence(dev, b"\xff" * 8, 64, timeout_ms)
+    dap_swj_sequence(dev, b"\x00", 8, timeout_ms)
+
+
 def dap_trace_status_command(dev, cmd, timeout_ms):
     return dap_expect_status(dev, cmd, [cmd], timeout_ms)
 
@@ -2668,6 +2690,7 @@ def dap_swd_init(dev, clock_hz, timeout_ms):
     dap_expect_status(dev, DAP_SWJ_CLOCK,
                       [DAP_SWJ_CLOCK] + list(struct.pack("<I", clock_hz)),
                       timeout_ms)
+    dap_swj_switch_to_swd(dev, timeout_ms)
     dap_expect_status(dev, DAP_SWD_CONFIGURE, [DAP_SWD_CONFIGURE, 0x00], timeout_ms)
     dap_expect_status(dev, DAP_TRANSFER_CONFIGURE,
                       [DAP_TRANSFER_CONFIGURE, 0x00, 0x40, 0x00, 0x00, 0x00],
@@ -2690,12 +2713,13 @@ def dap_swd_read_dp_idcode(dev, timeout_ms):
     }
 
 
-def dap_swd_bench_single_transfer(dev, swd_request, write_data, iterations, timeout_ms):
-    packet = bytearray([DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER])
+def dap_swd_bench_single_transfer(dev, swd_request, write_data, iterations, timeout_ms,
+                                  command=DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER):
+    packet = bytearray([command])
     packet += struct.pack("<III", swd_request, write_data, iterations)
     response = dap_command(dev, packet, timeout_ms)
     size = struct.calcsize(SWD_BENCH_FMT)
-    if len(response) < 1 + size or response[0] != DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER:
+    if len(response) < 1 + size or response[0] != command:
         raise RuntimeError(f"SWD bench command failed: {response.hex()}")
     values = struct.unpack_from(SWD_BENCH_FMT, response, 1)
     keys = (
@@ -2772,6 +2796,28 @@ def swd_bench_transfer(dev, args):
         dev, args.swd_request, args.write_data, args.iterations, args.timeout_ms
     )
     print_swd_bench(result)
+
+
+def swd_bench_transfer_generic(dev, args):
+    restore_dedicated = (not args.skip_mode) and (not args.keep_mode)
+    if not args.skip_mode:
+        ctrl_set_swd_io_mode(dev, SWD_IO_MODES[args.mode], args.clock_khz)
+    try:
+        if not args.skip_dap_init:
+            dap_swd_init(dev, args.clock_khz * 1000, args.timeout_ms)
+
+        result = dap_swd_bench_single_transfer(
+            dev,
+            args.swd_request,
+            args.write_data,
+            args.iterations,
+            args.timeout_ms,
+            DAP_VENDOR_SWD_BENCH_GENERIC_TRANSFER,
+        )
+        print_swd_bench(result)
+    finally:
+        if restore_dedicated:
+            ctrl_set_swd_io_mode(dev, SWD_IO_MODES["dedicated"], args.clock_khz)
 
 
 def trace_bytes(dev, info, timeout_ms):
@@ -3292,7 +3338,7 @@ def main():
         "psram-reg-dump",
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
-        "swd-trace-idcode", "swd-bench-transfer",
+        "swd-trace-idcode", "swd-bench-transfer", "swd-bench-transfer-generic",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
@@ -3499,7 +3545,9 @@ def main():
     parser.add_argument("--skip-dap-init", action="store_true",
                         help="do not send CMSIS-DAP connect/clock/configure before IDCODE read")
     parser.add_argument("--skip-mode", action="store_true",
-                        help="do not force HBProbe SWD I/O mode to dedicated")
+                        help="do not force HBProbe SWD I/O mode before the command")
+    parser.add_argument("--keep-mode", action="store_true",
+                        help="for swd-bench-transfer-generic, leave the selected experimental mode active")
     args = parser.parse_args()
 
     if args.direction == "la-debug-reorder":
@@ -3693,6 +3741,8 @@ def main():
         swd_trace_idcode(dev, args)
     elif args.direction == "swd-bench-transfer":
         swd_bench_transfer(dev, args)
+    elif args.direction == "swd-bench-transfer-generic":
+        swd_bench_transfer_generic(dev, args)
     elif args.direction == "in":
         test_in(dev, args.seconds, args.chunk_size, args.timeout_ms)
     elif args.direction == "echo":
