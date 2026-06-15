@@ -96,6 +96,10 @@
 #define HBPROBE_REQ_LA_PRLE_BENCH_START              0x5E
 #define HBPROBE_REQ_LA_PRLE_BENCH_STOP               0x5F
 #define HBPROBE_REQ_LA_PRLE_BENCH_STATUS             0x60
+#define HBPROBE_REQ_LA_HW_PATTERN_CONFIG             0x61
+#define HBPROBE_REQ_LA_HW_PATTERN_START              0x62
+#define HBPROBE_REQ_LA_HW_PATTERN_STOP               0x63
+#define HBPROBE_REQ_LA_HW_PATTERN_INFO               0x64
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -919,6 +923,26 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_prle_bench_info_t;
 
 #define HBPROBE_LA_PRLE_BENCH_MAGIC 0x4C415052u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t enabled;
+    uint32_t kind;
+    uint32_t gpio0;
+    uint32_t gpio1;
+    uint32_t gpio2;
+    uint32_t gpio3;
+    uint32_t spi_clock_hz;
+    uint32_t uart_baud;
+    uint32_t tx_bytes;
+    uint32_t error_count;
+    uint32_t last_error;
+    uint32_t task_running;
+} hbprobe_la_hw_pattern_info_t;
+
+#define HBPROBE_LA_HW_PATTERN_MAGIC 0x4C414857u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

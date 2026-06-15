@@ -2,9 +2,11 @@
 import argparse
 import array
 import os
+import subprocess
 import struct
 import sys
 import time
+import zipfile
 
 import usb.core
 import usb.util
@@ -100,6 +102,10 @@ REQ_LA_PRLE_BENCH_CONFIG = 0x5D
 REQ_LA_PRLE_BENCH_START = 0x5E
 REQ_LA_PRLE_BENCH_STOP = 0x5F
 REQ_LA_PRLE_BENCH_STATUS = 0x60
+REQ_LA_HW_PATTERN_CONFIG = 0x61
+REQ_LA_HW_PATTERN_START = 0x62
+REQ_LA_HW_PATTERN_STOP = 0x63
+REQ_LA_HW_PATTERN_INFO = 0x64
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -199,6 +205,8 @@ LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
 LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 65) + ("Q" * 9)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
+LA_HW_PATTERN_FMT = "<IHH" + ("I" * 12)
+LA_HW_PATTERN_MAGIC = 0x4C414857
 LA_PRLE_BENCH_KEYS = (
     "magic", "version", "reserved", "active", "done", "sample_rate_hz",
     "active_channels", "channel_mask", "rx_bytes", "raw_block_bytes",
@@ -236,6 +244,11 @@ LA_PRLE_MODES = {
     "copy": 0,
     "copy-partial": 0,
     "direct-internal-pair": 1,
+}
+LA_HW_PATTERN_KINDS = {
+    "spi": 1,
+    "uart": 2,
+    "pwm": 3,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -1019,6 +1032,37 @@ def ctrl_la_prle_bench_status(dev, timeout_ms=None):
     if values[0] != LA_PRLE_BENCH_MAGIC:
         raise RuntimeError("bad LA PARLIO RLE PSRAM benchmark magic")
     return dict(zip(LA_PRLE_BENCH_KEYS, values))
+
+
+def ctrl_la_hw_pattern_config(dev, selector, value):
+    if value < 0 or value > 0x0FFFFFFF:
+        raise ValueError("LA hardware pattern config value out of range")
+    w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
+    w_index = int(value) & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_HW_PATTERN_CONFIG, w_value, w_index, None)
+
+
+def ctrl_la_hw_pattern_start(dev, kind):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_HW_PATTERN_START, int(kind) & 0xFFFF, 0, None)
+
+
+def ctrl_la_hw_pattern_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_HW_PATTERN_STOP, 0, 0, None)
+
+
+def ctrl_la_hw_pattern_info(dev, timeout_ms=None):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_HW_PATTERN_INFO, 0, 0,
+                                  struct.calcsize(LA_HW_PATTERN_FMT), timeout_ms))
+    values = struct.unpack(LA_HW_PATTERN_FMT, raw)
+    if values[0] != LA_HW_PATTERN_MAGIC:
+        raise RuntimeError("bad LA hardware pattern magic")
+    keys = (
+        "magic", "version", "reserved", "enabled", "kind",
+        "gpio0", "gpio1", "gpio2", "gpio3", "spi_clock_hz",
+        "uart_baud", "tx_bytes", "error_count", "last_error",
+        "task_running",
+    )
+    return dict(zip(keys, values))
 
 
 def ctrl_la_debug_capture_start(dev, sample_rate_hz):
@@ -2234,6 +2278,56 @@ def la_pattern_clock_stop(args):
     print("pattern clocks stopped")
 
 
+def la_hw_pattern_start(args):
+    kind = LA_HW_PATTERN_KINDS[args.hw_kind]
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_hw_pattern_config(dev, 1, kind)
+    if args.hw_kind == "uart":
+        ctrl_la_hw_pattern_config(dev, 3, args.uart_baud)
+    else:
+        ctrl_la_hw_pattern_config(dev, 2, args.base_hz if args.hw_kind == "pwm" else args.spi_clock_hz)
+    ctrl_la_hw_pattern_start(dev, kind)
+    info = ctrl_la_hw_pattern_info(dev, args.timeout_ms)
+    print("la-hw-pattern-start:", info)
+    if args.hw_kind == "spi":
+        print(
+            "pins: GPIO26=CS GPIO27=SCK GPIO28=MOSI GPIO29=LOW; "
+            "connect to GPIO39..42 for LA0..LA3"
+        )
+    elif args.hw_kind == "uart":
+        print(
+            "pins: GPIO26=UART_TX GPIO27..29=LOW; "
+            "connect GPIO26 to GPIO39 for LA0"
+        )
+    else:
+        print("pins: GPIO26=20MHz GPIO27=10MHz GPIO28=5MHz GPIO29=2.5MHz")
+
+
+def la_hw_pattern_stop(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_hw_pattern_stop(dev)
+    print("la-hw-pattern-stop:", ctrl_la_hw_pattern_info(dev, args.timeout_ms))
+
+
+def la_hw_pattern_info(args):
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    print("la-hw-pattern-info:", ctrl_la_hw_pattern_info(dev, args.timeout_ms))
+
+
+def la_raw_to_sr(args):
+    if not args.input:
+        raise SystemExit("la-raw-to-sr requires --input")
+    if not args.sr_output:
+        raise SystemExit("la-raw-to-sr requires --sr-output")
+    data_width, layout, _ = raw_mem_format_from_args(args, 16, "16x4")
+    if data_width != 16 or layout != LA_RLE_LAYOUTS["16x4"]:
+        raise SystemExit("la-raw-to-sr currently supports raw layout 16x4 only")
+    rc = raw_16x4_file_to_sr(args.input, args.sr_output,
+                             args.sample_rate_hz, args.sigrok_decode)
+    if rc:
+        raise SystemExit(rc)
+
+
 def decode_group_major_channels(raw, channel_count=4):
     sample_count = (len(raw) // 8) * 4
     channels = [[0] * sample_count for _ in range(channel_count)]
@@ -2251,6 +2345,68 @@ def decode_group_major_channels(raw, channel_count=4):
                 channels[3][sample_index + sample] = (group[1] >> (4 + sample)) & 1
         sample_index += 4
     return channels
+
+
+def decode_16x4_group_major_to_sigrok_logic(raw):
+    raw = raw[:len(raw) & ~7]
+    sample_count = (len(raw) // 8) * 4
+    logic = bytearray(sample_count * 2)
+    out = 0
+    for off in range(0, len(raw), 8):
+        group = raw[off:off + 8]
+        for sample in range(4):
+            word = 0
+            for pair, value in enumerate(group):
+                if value & (1 << sample):
+                    word |= 1 << (pair * 2)
+                if value & (1 << (4 + sample)):
+                    word |= 1 << (pair * 2 + 1)
+            logic[out] = word & 0xFF
+            logic[out + 1] = (word >> 8) & 0xFF
+            out += 2
+    return bytes(logic)
+
+
+def write_sigrok_sr(path, logic_data, sample_rate_hz, channel_count=16):
+    probes = "\n".join(f"probe{i + 1}=D{i}" for i in range(channel_count))
+    metadata = (
+        "[global]\n"
+        "sigrok version=0.6.0-git-hbprobe\n\n"
+        "[device 1]\n"
+        "capturefile=logic-1\n"
+        f"total probes={channel_count}\n"
+        f"samplerate={int(sample_rate_hz)} Hz\n"
+        "total analog=0\n"
+        f"{probes}\n"
+        "unitsize=2\n"
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("version", "2")
+        zf.writestr("metadata", metadata)
+        zf.writestr("logic-1-1", logic_data)
+
+
+def run_sigrok_decoder(sr_path, decoder_spec):
+    if not decoder_spec:
+        return 0
+    cmd = ["sigrok-cli", "-i", sr_path, "-P", decoder_spec]
+    print("sigrok-cli:", " ".join(cmd))
+    proc = subprocess.run(cmd, text=True, check=False)
+    if proc.returncode:
+        print(f"sigrok-cli exited with {proc.returncode}", file=sys.stderr)
+    return proc.returncode
+
+
+def raw_16x4_file_to_sr(raw_path, sr_path, sample_rate_hz, decoder_spec=None):
+    with open(raw_path, "rb") as f:
+        raw = f.read()
+    logic = decode_16x4_group_major_to_sigrok_logic(raw)
+    write_sigrok_sr(sr_path, logic, sample_rate_hz, 16)
+    print(
+        f"sigrok-sr: input={raw_path} raw_bytes={len(raw)} "
+        f"samples={len(logic) // 2} output={sr_path}"
+    )
+    return run_sigrok_decoder(sr_path, decoder_spec)
 
 
 def validate_square_channel(samples, sample_rate_hz, expected_freq_hz):
@@ -2318,6 +2474,7 @@ def la_raw_pattern_verify(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     target_bytes = args.target_bytes or 512 * 1024
     read_bytes = args.read_bytes or 64 * 1024
+    ctrl_la_raw_mem_release(dev)
     ctrl_la_pattern_clock_start(dev, args.base_hz)
     status = {}
     raw = b""
@@ -2699,8 +2856,24 @@ def la_capture_raw_buffer(args):
                     f"raw-buffer-readback: window={args.read_window} offset={offset} "
                     f"bytes={len(raw)} no --output provided"
                 )
+            if args.sr_output:
+                if data_width != 16 or layout != LA_RLE_LAYOUTS["16x4"]:
+                    raise SystemExit("--sr-output currently supports raw layout 16x4 only")
+                logic = decode_16x4_group_major_to_sigrok_logic(raw)
+                write_sigrok_sr(args.sr_output, logic, args.sample_rate_hz, 16)
+                print(
+                    f"sigrok-sr: raw_bytes={len(raw)} samples={len(logic) // 2} "
+                    f"output={args.sr_output}"
+                )
+                rc = run_sigrok_decoder(args.sr_output, args.sigrok_decode)
+                if rc:
+                    raise SystemExit(rc)
+            elif args.sigrok_decode:
+                print("--sigrok-decode ignored because --sr-output was not provided")
     elif args.output:
         print("raw-buffer-readback: --output ignored because --read-window=none")
+    elif args.sr_output:
+        print("sigrok-sr: --sr-output ignored because --read-window=none")
 
     if start_error is not None:
         raise SystemExit(2)
@@ -3300,6 +3473,7 @@ def la_ep_in_bench(args):
     errors = {}
     stop = False
     interfaces = []
+    output_file = None
 
     try:
         try:
@@ -3308,6 +3482,14 @@ def la_ep_in_bench(args):
             pass
         handle.claimInterface(INTERFACE_LA)
         interfaces.append(INTERFACE_LA)
+        if args.output:
+            output_file = open(args.output, "wb")
+            if ep_count > 1:
+                print(
+                    "warning: --output with --ep-count=2 records USB completion order; "
+                    "payload needs block sequence headers before it can be treated as waveform order",
+                    file=sys.stderr,
+                )
 
         ctrl_out(REQ_LA_EP_IN_BENCH_STOP)
         ctrl_cfg(3, LA_EP_IN_BENCH_SOURCES[args.source])
@@ -3327,9 +3509,12 @@ def la_ep_in_bench(args):
             status = transfer.getStatus()
             endpoint = transfer.getEndpoint()
             if status == usb1.TRANSFER_COMPLETED:
-                total += transfer.getActualLength()
+                actual = transfer.getActualLength()
+                total += actual
                 completed += 1
                 completed_by_ep[endpoint] = completed_by_ep.get(endpoint, 0) + 1
+                if output_file is not None and actual:
+                    output_file.write(bytes(transfer.getBuffer()[:actual]))
                 if time.perf_counter() < deadline:
                     transfer.submit()
                 else:
@@ -3392,6 +3577,7 @@ def la_ep_in_bench(args):
             f"by_ep={{{', '.join(f'0x{ep:02x}: {count}' for ep, count in completed_by_ep.items())}}}",
             f"errors={errors}",
             f"chunk_size={args.chunk_size}",
+            f"output={args.output or ''}",
         )
         print(
             "device:",
@@ -3427,6 +3613,8 @@ def la_ep_in_bench(args):
                 ctrl_out(REQ_LA_EP_IN_BENCH_STOP)
             except Exception:
                 pass
+            if output_file is not None:
+                output_file.close()
             for claimed_interface in reversed(interfaces):
                 try:
                     handle.releaseInterface(claimed_interface)
@@ -3551,7 +3739,9 @@ def main():
         "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
-        "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
+        "la-pattern-clock-start", "la-pattern-clock-stop",
+        "la-hw-pattern-start", "la-hw-pattern-stop", "la-hw-pattern-info",
+        "la-raw-pattern-verify", "la-raw-to-sr",
         "la-debug-reorder",
         "la-debug-pattern",
         "la-loopback-set", "la-loopback-off", "la-loopback-info",
@@ -3656,6 +3846,10 @@ def main():
                         help="deprecated no-op for la-word-rle-bench")
     parser.add_argument("--base-hz", type=int, default=20_000_000,
                         help="base frequency for LA pattern clock output on GPIO26")
+    parser.add_argument("--hw-kind", choices=sorted(LA_HW_PATTERN_KINDS), default="pwm",
+                        help="hardware pattern source for GPIO26..29")
+    parser.add_argument("--uart-baud", type=int, default=115200,
+                        help="UART baud rate for la-hw-pattern-start --hw-kind uart")
     parser.add_argument("--trigger-channel", type=int, default=0,
                         help="LA channel used as GPIO trigger source")
     parser.add_argument("--trigger-gpio", type=int,
@@ -3672,6 +3866,12 @@ def main():
                         help="optional raw-buffer readback window")
     parser.add_argument("--output",
                         help="output file for optional raw-buffer readback")
+    parser.add_argument("--input",
+                        help="input raw BitScrambler file for la-raw-to-sr")
+    parser.add_argument("--sr-output",
+                        help="write a sigrok .sr file from raw-buffer readback or la-raw-to-sr")
+    parser.add_argument("--sigrok-decode",
+                        help="optional sigrok-cli decoder spec, e.g. spi:wordsize=8:cs=D0:clk=D1:mosi=D2")
     parser.add_argument("--read-bytes", type=int, default=64 * 1024,
                         help="bytes to read back from raw memory for validation")
     parser.add_argument("--max-error-pct", type=float, default=5.0,
@@ -3824,8 +4024,20 @@ def main():
     if args.direction == "la-pattern-clock-stop":
         la_pattern_clock_stop(args)
         return
+    if args.direction == "la-hw-pattern-start":
+        la_hw_pattern_start(args)
+        return
+    if args.direction == "la-hw-pattern-stop":
+        la_hw_pattern_stop(args)
+        return
+    if args.direction == "la-hw-pattern-info":
+        la_hw_pattern_info(args)
+        return
     if args.direction == "la-raw-pattern-verify":
         la_raw_pattern_verify(args)
+        return
+    if args.direction == "la-raw-to-sr":
+        la_raw_to_sr(args)
         return
     if args.direction == "usb-debug-status":
         dev = find_device(claim=False, configure=False)
