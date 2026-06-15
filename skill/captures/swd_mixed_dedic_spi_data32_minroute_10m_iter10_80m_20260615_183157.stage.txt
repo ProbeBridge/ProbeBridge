@@ -1,0 +1,78 @@
+sr=skill\captures\swd_mixed_dedic_spi_data32_minroute_10m_iter10_80m_20260615_183157.sr
+samples=399710 samplerate=80.000MHz
+channels transfer=CH0 stage=CH3 swclk=CH9
+windows transfer=10 stage=20 swclk_rising=460
+CH0_high: n=10 min=9812.5ns median=9968.8ns max=11437.5ns
+CH0_low: n=9 min=925.0ns median=1000.0ns max=1087.5ns
+CH0_period: n=9 median=10975.0ns freq=0.091MHz
+CH3_high: n=20 min=750.0ns median=3850.0ns max=7437.5ns
+CH3_low: n=19 min=312.5ns median=312.5ns max=3287.5ns
+CH3_period: n=19 median=1225.0ns freq=0.816MHz
+transfer[0] start=980.187us width=11.438us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=912.5ns prev_gap=312.5ns next_gap=2037.5ns
+  ack_unpack_or_data_prep: width=7437.5ns prev_gap=625.0ns next_gap=125.0ns
+transfer[1] start=992.712us width=10.037us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=812.5ns prev_gap=300.0ns next_gap=1712.5ns
+  ack_unpack_or_data_prep: width=6875.0ns prev_gap=625.0ns next_gap=125.0ns
+transfer[2] start=1003.837us width=10.012us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=775.0ns prev_gap=312.5ns next_gap=1775.0ns
+  ack_unpack_or_data_prep: width=6950.0ns prev_gap=600.0ns next_gap=125.0ns
+transfer[3] start=1014.875us width=10.162us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=287.5ns next_gap=1775.0ns
+  ack_unpack_or_data_prep: width=7125.0ns prev_gap=587.5ns next_gap=125.0ns
+transfer[4] start=1026.000us width=9.825us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=287.5ns next_gap=1712.5ns
+  ack_unpack_or_data_prep: width=6812.5ns prev_gap=587.5ns next_gap=137.5ns
+transfer[5] start=1036.825us width=9.963us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=337.5ns next_gap=1762.5ns
+  ack_unpack_or_data_prep: width=6912.5ns prev_gap=587.5ns next_gap=137.5ns
+transfer[6] start=1047.725us width=9.887us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=312.5ns next_gap=1712.5ns
+  ack_unpack_or_data_prep: width=6837.5ns prev_gap=600.0ns next_gap=137.5ns
+transfer[7] start=1058.537us width=9.975us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=287.5ns next_gap=1825.0ns
+  ack_unpack_or_data_prep: width=6975.0ns prev_gap=587.5ns next_gap=125.0ns
+transfer[8] start=1069.513us width=9.912us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=287.5ns next_gap=1712.5ns
+  ack_unpack_or_data_prep: width=6912.5ns prev_gap=587.5ns next_gap=137.5ns
+transfer[9] start=1080.362us width=9.812us swclk_edges=46 stage_pulses=2
+  request_or_reqack: width=750.0ns prev_gap=312.5ns next_gap=1712.5ns
+  ack_unpack_or_data_prep: width=6787.5ns prev_gap=587.5ns next_gap=137.5ns
+transfer_width: n=10 min=9812.5ns median=9968.8ns max=11437.5ns
+transfer_gap: n=9 min=925.0ns median=1000.0ns max=1087.5ns
+transfer_swclk_edges: min=46 median=46.0 max=46
+phase_request_period: n=70 min=100.0ns median=112.5ns max=275.0ns
+phase_request_high: n=80 min=50.0ns median=75.0ns max=487.5ns
+phase_request_low: n=80 min=25.0ns median=37.5ns max=162.5ns
+phase_request_duty_pct: n=80 min=38.1 median=66.7 max=94.6
+phase_turnaround_ack_period: n=30 min=87.5ns median=106.2ns max=150.0ns
+phase_turnaround_ack_high: n=40 min=37.5ns median=56.2ns max=2287.5ns
+phase_turnaround_ack_low: n=40 min=37.5ns median=56.2ns max=100.0ns
+phase_turnaround_ack_duty_pct: n=40 min=33.3 median=50.0 max=97.3
+phase_data_period: n=310 min=125.0ns median=125.0ns max=125.0ns
+phase_data_high: n=320 min=62.5ns median=62.5ns max=1912.5ns
+phase_data_low: n=320 min=50.0ns median=62.5ns max=62.5ns
+phase_data_duty_pct: n=320 min=50.0 median=50.0 max=97.5
+phase_parity_period: n=0
+phase_parity_high: n=10 min=112.5ns median=112.5ns max=212.5ns
+phase_parity_low: n=10 min=37.5ns median=50.0ns max=50.0ns
+phase_parity_duty_pct: n=10 min=69.2 median=69.2 max=85.0
+phase_turnaround_out_period: n=0
+phase_turnaround_out_high: n=9 min=1462.5ns median=1537.5ns max=1712.5ns
+phase_turnaround_out_low: n=0
+phase_turnaround_out_duty_pct: n=0
+request_or_reqack_width: n=10 min=750.0ns median=750.0ns max=912.5ns
+request_or_reqack_prev_swclk_gap: n=10 min=287.5ns median=306.2ns max=337.5ns
+request_or_reqack_next_swclk_gap: n=10 min=1712.5ns median=1737.5ns max=2037.5ns
+ack_unpack_or_data_prep_width: n=10 min=6787.5ns median=6912.5ns max=7437.5ns
+ack_unpack_or_data_prep_prev_swclk_gap: n=10 min=587.5ns median=587.5ns max=625.0ns
+ack_unpack_or_data_prep_next_swclk_gap: n=10 min=125.0ns median=131.2ns max=137.5ns
+data_spi_route_width: n=0
+data_spi_route_prev_swclk_gap: n=0
+data_spi_route_next_swclk_gap: n=0
+data_done_to_parity_width: n=0
+data_done_to_parity_prev_swclk_gap: n=0
+data_done_to_parity_next_swclk_gap: n=0
+parity_to_output_restore_width: n=0
+parity_to_output_restore_prev_swclk_gap: n=0
+parity_to_output_restore_next_swclk_gap: n=0
