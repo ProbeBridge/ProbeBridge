@@ -859,6 +859,18 @@ typedef struct __attribute__((packed)) {
     uint32_t psram_segment_offset;
     uint32_t psram_segment_advance_count;
     uint32_t psram_segment_pad_bytes;
+    uint32_t direct_mode;
+    uint32_t direct_payload_bytes;
+    uint32_t direct_block_bytes;
+    uint32_t direct_block_count;
+    uint32_t direct_completed_blocks;
+    uint32_t direct_encoded_blocks;
+    uint32_t direct_overwrite_risk_count;
+    uint32_t direct_edata_out_of_range_count;
+    uint32_t dma2d_write_count;
+    uint32_t dma2d_write_avg_us;
+    uint32_t dma2d_write_max_us;
+    uint32_t dma2d_last_error;
     uint32_t partial_callback_count;
     uint32_t partial_min_bytes;
     uint32_t partial_avg_bytes;

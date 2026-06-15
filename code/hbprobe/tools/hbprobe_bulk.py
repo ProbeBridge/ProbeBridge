@@ -197,7 +197,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 53) + ("Q" * 9)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 65) + ("Q" * 9)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BENCH_KEYS = (
     "magic", "version", "reserved", "active", "done", "sample_rate_hz",
@@ -206,6 +206,11 @@ LA_PRLE_BENCH_KEYS = (
     "psram_wrap_count", "psram_segment_bytes", "psram_segment_count",
     "psram_segment_index", "psram_segment_offset",
     "psram_segment_advance_count", "psram_segment_pad_bytes",
+    "direct_mode", "direct_payload_bytes", "direct_block_bytes",
+    "direct_block_count", "direct_completed_blocks", "direct_encoded_blocks",
+    "direct_overwrite_risk_count", "direct_edata_out_of_range_count",
+    "dma2d_write_count", "dma2d_write_avg_us", "dma2d_write_max_us",
+    "dma2d_last_error",
     "partial_callback_count", "partial_min_bytes",
     "partial_avg_bytes", "partial_max_bytes", "raw_queue_high_watermark",
     "raw_overflow", "encode_overflow", "psram_overflow",
@@ -226,6 +231,11 @@ LA_EP_IN_BENCH_SOURCES = {
     "psram": 0,
     "internal": 1,
     "psram-ring": 2,
+}
+LA_PRLE_MODES = {
+    "copy": 0,
+    "copy-partial": 0,
+    "direct-internal-pair": 1,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -1619,6 +1629,18 @@ def la_capture_pattern(args):
 def la_parlio_rle_psram_bench(args):
     if not 9 <= int(args.active_channels) <= 16:
         raise SystemExit("--active-channels must be 9..16 for this benchmark")
+    mode_name = args.mode
+    if mode_name == "dedicated":
+        mode_name = "copy"
+    if mode_name not in LA_PRLE_MODES:
+        raise SystemExit("--mode for la-parlio-rle-psram-bench must be copy or direct-internal-pair")
+    mode_value = LA_PRLE_MODES[mode_name]
+    direct_payload_bytes = int(args.payload_bytes)
+    if mode_value == LA_PRLE_MODES["direct-internal-pair"]:
+        if direct_payload_bytes == 8 * 1024 * 1024:
+            direct_payload_bytes = 192 * 1024
+        if direct_payload_bytes < 32 * 1024 or direct_payload_bytes > 192 * 1024 or direct_payload_bytes % (32 * 1024):
+            raise SystemExit("--payload-bytes for direct-internal-pair must be a 32768-byte multiple up to 196608")
     target_bytes = int(args.target_bytes)
     if target_bytes <= 0:
         target_bytes = int(args.seconds * args.sample_rate_hz * 2)
@@ -1635,6 +1657,9 @@ def la_parlio_rle_psram_bench(args):
     ctrl_la_prle_bench_config(dev, 1, int(args.active_channels))
     ctrl_la_prle_bench_config(dev, 2, psram_bytes)
     ctrl_la_prle_bench_config(dev, 3, target_bytes)
+    ctrl_la_prle_bench_config(dev, 4, mode_value)
+    if mode_value == LA_PRLE_MODES["direct-internal-pair"]:
+        ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     deadline = time.monotonic() + max(args.seconds + 2.0, 3.0)
@@ -1662,6 +1687,21 @@ def la_parlio_rle_psram_bench(args):
         f"observed_rate={rate3(status.get('observed_bytes_per_sec'))}",
         f"encoded_rate={rate3(status.get('encoded_bytes_per_sec'))}",
         f"written_rate={rate3(status.get('written_bytes_per_sec'))}",
+    )
+    print(
+        "prle-direct:",
+        f"mode={status.get('direct_mode')}",
+        f"payload={status.get('direct_payload_bytes')}",
+        f"block={status.get('direct_block_bytes')}x"
+        f"{status.get('direct_block_count')}",
+        f"completed/encoded={status.get('direct_completed_blocks')}/"
+        f"{status.get('direct_encoded_blocks')}",
+        f"overwrite_risk={status.get('direct_overwrite_risk_count')}",
+        f"edata_oor={status.get('direct_edata_out_of_range_count')}",
+        f"dma2d_count={status.get('dma2d_write_count')}",
+        f"dma2d_avg/max={status.get('dma2d_write_avg_us')}/"
+        f"{status.get('dma2d_write_max_us')}us",
+        f"dma2d_err=0x{int(status.get('dma2d_last_error') or 0):08x}",
     )
     print(
         "prle-overflow:",
@@ -2458,6 +2498,7 @@ def la_word_rle_bench(args):
         "group-word-direct-dual-entropy": 6,
         "pair-word-direct": 7,
         "pair-word-direct-dual-entropy": 8,
+        "cpu-channel-major-pack": 9,
     }
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
@@ -2525,7 +2566,7 @@ def la_word_rle_bench(args):
         f"{info['rle_only_avg_us']}/{info['rle_only_max_us']}us "
         f"{'bs_rate' if args.word_path == 'cpu-deinterleave-bs' else 'rle_rate'}="
         f"{rate3(info['rle_only_bytes_per_sec'])} "
-        f"{'cpu_deint' if args.word_path == 'cpu-deinterleave-bs' else 'dma2d_gather' if args.word_path in ('dma2d-4bpp-gather', 'dma2d-pair-gather') else 'copy'}="
+        f"{'cpu_deint' if args.word_path == 'cpu-deinterleave-bs' else 'dma2d_gather' if args.word_path in ('dma2d-4bpp-gather', 'dma2d-pair-gather') else 'cpu_pack' if args.word_path == 'cpu-channel-major-pack' else 'copy'}="
         f"{info['copy_avg_us']}/{info['copy_max_us']}us "
         f"block_interval={info['block_interval_us']}us "
         f"margin={info['realtime_margin_x1000'] / 1000:.3f}x"
@@ -3533,7 +3574,7 @@ def main():
     parser.add_argument("--ep-count", type=int, choices=(1, 2), default=1,
                         help="number of LA IN endpoints for la-ep-in-bench")
     parser.add_argument("--mode", default="dedicated",
-                        help="SWD I/O mode, count/memcpy for la-bench-rx, or raw-memory benchmark mode")
+                        help="SWD I/O mode, LA RX/raw-memory mode, or PRLE mode copy/direct-internal-pair")
     parser.add_argument("--clock-khz", type=int, default=10000,
                         help="CMSIS-DAP/SWD adapter clock in kHz")
     parser.add_argument("--mode-clock-khz", type=int, default=0,
@@ -3605,7 +3646,8 @@ def main():
                                  "group-word-direct", "group-word-direct-dual",
                                  "group-word-direct-dual-entropy",
                                  "pair-word-direct",
-                                 "pair-word-direct-dual-entropy"),
+                                 "pair-word-direct-dual-entropy",
+                                 "cpu-channel-major-pack"),
                         default="channel-major-direct",
                         help="word-RLE benchmark path")
     parser.add_argument("--skip-capture", action="store_true",

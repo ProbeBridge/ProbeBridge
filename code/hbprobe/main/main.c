@@ -58,8 +58,8 @@ static const char *TAG = "hbprobe";
 #define LA_OPEN_BIT BIT2
 #define ANY_VENDOR_OPEN_BITS (DAP_OPEN_BIT | BRIDGE_OPEN_BIT | LA_OPEN_BIT)
 #define USB_ITF 0
-#define TX_CHUNK 65024
-#define RX_CHUNK 32768
+#define TX_CHUNK 32768
+#define RX_CHUNK 8192
 #define HBPROBE_TRACE_GPIO_ENABLE 0
 #define HBPROBE_DWC2_FS_REG_BASE 0x50040000UL
 #define HBPROBE_DWC2_HS_REG_BASE 0x50000000UL
@@ -124,21 +124,21 @@ static volatile uint32_t s_usb_debug_open_failures = 0;
 static volatile uint32_t s_usb_debug_dap_open_calls = 0;
 static volatile uint32_t s_usb_debug_bridge_open_calls = 0;
 static volatile uint32_t s_usb_debug_la_open_calls = 0;
-static volatile uint32_t s_usb_debug_last_open_itf = 0xFFFFFFFFU;
+static volatile uint32_t s_usb_debug_last_open_itf;
 static volatile uint32_t s_usb_debug_last_open_num_eps = 0;
 static volatile uint32_t s_usb_debug_last_open_return_len = 0;
 static volatile uint32_t s_usb_debug_last_open_failed_ep = 0;
 static volatile uint32_t s_usb_debug_opened_out_ep_mask = 0;
 static volatile uint32_t s_usb_debug_opened_in_ep_mask = 0;
 static hbprobe_stats_t s_stats;
-static DMA_ATTR uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
-static DMA_ATTR uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(4)));
-static DMA_ATTR DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
+static uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(64)));
+static DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
 static uint8_t s_dap_req_shadow[DAP_PACKET_SIZE] __attribute__((aligned(4)));
 static uint32_t s_psram_bench_chunk_bytes = HBPROBE_PSRAM_BENCH_DEFAULT_CHUNK_BYTES;
 static uint32_t s_psram_bench_dma_transfer_bytes = HBPROBE_PSRAM_BENCH_DEFAULT_DMA_TRANSFER_BYTES;
@@ -152,7 +152,7 @@ static uint32_t s_psram_dma_ring_data_burst_bytes = HBPROBE_PSRAM_DMA_RING_DEFAU
 static bool s_psram_dma_ring_link_in_psram = true;
 static uint32_t s_psram_dma_ring_priority = HBPROBE_PSRAM_DMA_RING_DEFAULT_PRIORITY;
 static uint32_t s_psram_dma_ring_weight = HBPROBE_PSRAM_DMA_RING_DEFAULT_WEIGHT;
-static volatile bool s_dap_response_idle = true;
+static volatile bool s_dap_response_idle;
 static esp_ldo_channel_handle_t s_ldo_vo4;
 
 static uint64_t hbprobe_elapsed_us(int64_t start_us, int64_t end_us)
@@ -4287,6 +4287,7 @@ void app_main(void)
 
     fill_tx_pattern();
     reset_stats();
+    s_usb_debug_last_open_itf = 0xFFFFFFFFU;
     DAP_queue_init(&s_dap_cmd_queue);
     s_dap_response_idle = true;
     target_uart_init();
