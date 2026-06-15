@@ -9,17 +9,86 @@ DSView does not load .dsl through sigrok's srzip reader. Its source code expects
 - each logic channel file bit-packs one channel, 8 samples per byte
 
 This tool reads a sigrok srzip .sr capture and emits that DSView layout.
+
+Decoder presets can be embedded, for example:
+
+  python3 skill/sr_to_dsview_fast.py capture.sr --decoder swd \
+    --map swclk=CH9 --map swdio=CH8 --force
 """
 
 from __future__ import annotations
 
 import argparse
 import configparser
+import json
 import math
 import sys
 import time
 import zipfile
 from pathlib import Path
+
+
+DECODER_CONFIG_VERSION = 2
+
+
+DECODER_PRESETS = {
+    "swd": {
+        "id": "swd",
+        "label": "SWD",
+        "required": ("swclk", "swdio"),
+        "optional": (),
+        "defaults": {"swclk": ("CH9", 1), "swdio": ("CH8", 0)},
+        "options": {"strict_start": "no"},
+    },
+    "spi": {
+        "id": "0:spi",
+        "label": "SPI",
+        "required": ("clk",),
+        "optional": ("miso", "mosi", "cs"),
+        "defaults": {"clk": ("CH0", 0), "miso": ("CH1", 1), "mosi": ("CH2", 2), "cs": ("CH3", 3)},
+        "options": {
+            "cs_polarity": "active-low",
+            "cpol": 0,
+            "cpha": 0,
+            "bitorder": "msb-first",
+            "wordsize": 8,
+        },
+    },
+    "i2c": {
+        "id": "0:i2c",
+        "label": "I2C",
+        "required": ("scl", "sda"),
+        "optional": (),
+        "defaults": {"scl": ("CH0", 0), "sda": ("CH1", 1)},
+        "options": {"address_format": "unshifted"},
+    },
+    "uart": {
+        "id": "0:uart",
+        "label": "UART",
+        "required": ("rxtx",),
+        "optional": (),
+        "defaults": {"rxtx": ("CH0", 0)},
+        "options": {
+            "baudrate": 115200,
+            "num_data_bits": 8,
+            "parity_type": "none",
+            "parity_check": "yes",
+            "num_stop_bits": 1.0,
+            "bit_order": "lsb-first",
+            "format": "hex",
+            "invert": "no",
+            "anno_startstop": "no",
+        },
+    },
+    "jtag": {
+        "id": "jtag",
+        "label": "JTAG",
+        "required": ("tdi", "tdo", "tck", "tms"),
+        "optional": ("trst", "srst", "rtck"),
+        "defaults": {"tdi": ("CH0", 0), "tdo": ("CH1", 1), "tck": ("CH2", 2), "tms": ("CH3", 3)},
+        "options": {},
+    },
+}
 
 
 def default_output_path(input_path: Path) -> Path:
@@ -71,6 +140,145 @@ def make_dsview_header(sample_rate: str, sample_count: int, channel_names: list[
     for idx, name in enumerate(channel_names):
         lines.append(f"probe{idx} = {name}")
     return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def parse_key_value(items: list[str], name: str) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"{name} expects KEY=VALUE, got {item!r}")
+        key, value = item.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            raise ValueError(f"{name} has an empty key in {item!r}")
+        parsed[key] = value
+    return parsed
+
+
+def parse_option_value(value: str) -> object:
+    lowered = value.lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    try:
+        if value.startswith(("0x", "0X")):
+            return int(value, 16)
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def resolve_channel(target: object, channel_names: list[str]) -> int:
+    if isinstance(target, int):
+        if 0 <= target < len(channel_names):
+            return target
+        raise ValueError(f"channel index {target} is outside 0..{len(channel_names) - 1}")
+
+    text = str(target).strip()
+    if text.isdigit():
+        return resolve_channel(int(text), channel_names)
+
+    lowered = text.lower()
+    for idx, name in enumerate(channel_names):
+        if name.lower() == lowered:
+            return idx
+
+    raise ValueError(f"channel {text!r} not found in capture channels: {', '.join(channel_names)}")
+
+
+def default_channel_for(role: str, preset: dict[str, object], channel_names: list[str]) -> int | None:
+    defaults = preset.get("defaults", {})
+    if not isinstance(defaults, dict) or role not in defaults:
+        return None
+    for candidate in defaults[role]:
+        try:
+            return resolve_channel(candidate, channel_names)
+        except ValueError:
+            continue
+    return None
+
+
+def make_decoder_config(
+    preset_name: str,
+    channel_names: list[str],
+    channel_map: dict[str, str],
+    option_overrides: dict[str, str],
+    view_index: int,
+) -> dict[str, object]:
+    preset = DECODER_PRESETS[preset_name]
+    channels = []
+
+    for role in preset["required"]:
+        if role in channel_map:
+            index = resolve_channel(channel_map[role], channel_names)
+        else:
+            index = default_channel_for(role, preset, channel_names)
+        if index is None:
+            raise ValueError(
+                f"decoder {preset_name!r} needs channel role {role!r}; pass --map {role}=CHANNEL"
+            )
+        channels.append({role: index})
+
+    for role in preset["optional"]:
+        index = None
+        if role in channel_map:
+            index = resolve_channel(channel_map[role], channel_names)
+        else:
+            index = default_channel_for(role, preset, channel_names)
+        if index is not None:
+            channels.append({role: index})
+
+    options = dict(preset["options"])
+    for key, value in option_overrides.items():
+        options[key] = parse_option_value(value)
+
+    decoder_id = preset["id"]
+    return {
+        "id": decoder_id,
+        "channel": channels,
+        "options": options,
+        "version": DECODER_CONFIG_VERSION,
+        "label": preset["label"],
+        "stacked decoders": [],
+        "view_index": view_index,
+        "show": {decoder_id: True},
+    }
+
+
+def load_json_file(path: Path) -> object:
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def make_decoders_json(
+    presets: list[str],
+    channel_names: list[str],
+    channel_map: dict[str, str],
+    option_overrides: dict[str, str],
+    decoder_json_paths: list[Path],
+) -> bytes:
+    decoders: list[object] = []
+    for view_index, preset_name in enumerate(presets):
+        decoders.append(
+            make_decoder_config(preset_name, channel_names, channel_map, option_overrides, view_index)
+        )
+
+    for path in decoder_json_paths:
+        raw = load_json_file(path)
+        if isinstance(raw, list):
+            decoders.extend(raw)
+        elif isinstance(raw, dict):
+            decoders.append(raw)
+        else:
+            raise ValueError(f"decoder JSON must be an object or array: {path}")
+
+    return json.dumps(decoders, indent=2, ensure_ascii=False).encode("utf-8")
 
 
 def pack_logic_channels_legacy(
@@ -192,7 +400,15 @@ def pack_logic_channels(
         return pack_logic_channels_legacy(zf, logic_names, src_unitsize, probes, sample_count)
 
 
-def convert(input_path: Path, output_path: Path) -> tuple[int, list[str], int]:
+def convert(
+    input_path: Path,
+    output_path: Path,
+    decoder_presets: list[str],
+    channel_map: dict[str, str],
+    option_overrides: dict[str, str],
+    decoder_json_paths: list[Path],
+    session_json_path: Path | None,
+) -> tuple[int, list[str], int, int]:
     with zipfile.ZipFile(input_path, "r") as zin:
         names = zin.namelist()
         if "metadata" not in names:
@@ -216,15 +432,27 @@ def convert(input_path: Path, output_path: Path) -> tuple[int, list[str], int]:
         padded_sample_count = math.ceil(raw_sample_count / 64) * 64
         channel_data = pack_logic_channels(zin, logic_names, src_unitsize, probes, raw_sample_count)
         header = make_dsview_header(sample_rate, padded_sample_count, channel_names)
+        decoders = make_decoders_json(
+            decoder_presets,
+            channel_names,
+            channel_map,
+            option_overrides,
+            decoder_json_paths,
+        )
+        session = (
+            json.dumps(load_json_file(session_json_path), indent=2, ensure_ascii=False).encode("utf-8")
+            if session_json_path
+            else b"{}"
+        )
 
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
         zout.writestr("header", header)
-        zout.writestr("decoders", b"[]")
-        zout.writestr("session", b"{}")
+        zout.writestr("decoders", decoders)
+        zout.writestr("session", session)
         for idx, data in enumerate(channel_data):
             zout.writestr(f"L-{idx}/0", data)
 
-    return padded_sample_count, channel_names, len(channel_data[0]) if channel_data else 0
+    return padded_sample_count, channel_names, len(channel_data[0]) if channel_data else 0, len(json.loads(decoders))
 
 
 def main() -> int:
@@ -234,6 +462,39 @@ def main() -> int:
     parser.add_argument("input", help="Input .sr capture file")
     parser.add_argument("-o", "--output", help="Output .dsl path. Defaults to the input path with .dsl suffix.")
     parser.add_argument("--force", action="store_true", help="Overwrite output file if it already exists.")
+    parser.add_argument(
+        "--decoder",
+        action="append",
+        choices=sorted(DECODER_PRESETS),
+        default=[],
+        help="Embed a DSView decoder preset. Repeatable. Choices: %(choices)s.",
+    )
+    parser.add_argument(
+        "--map",
+        action="append",
+        default=[],
+        metavar="ROLE=CHANNEL",
+        help="Bind decoder role to capture channel index/name, e.g. --map swclk=CH9 --map swdio=CH8.",
+    )
+    parser.add_argument(
+        "--decoder-option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override decoder option by option id, e.g. --decoder-option strict_start=yes.",
+    )
+    parser.add_argument(
+        "--decoder-json",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Append raw HBView/DSView decoder JSON object or array.",
+    )
+    parser.add_argument(
+        "--session-json",
+        metavar="FILE",
+        help="Embed raw HBView/DSView session JSON object instead of {}.",
+    )
     args = parser.parse_args()
 
     input_path = Path(args.input).resolve()
@@ -250,7 +511,15 @@ def main() -> int:
         return 2
 
     try:
-        sample_count, channel_names, channel_bytes = convert(input_path, output_path)
+        sample_count, channel_names, channel_bytes, decoder_count = convert(
+            input_path,
+            output_path,
+            args.decoder,
+            parse_key_value(args.map, "--map"),
+            parse_key_value(args.decoder_option, "--decoder-option"),
+            [Path(p).resolve() for p in args.decoder_json],
+            Path(args.session_json).resolve() if args.session_json else None,
+        )
     except Exception as exc:
         print(f"Conversion failed: {exc}", file=sys.stderr)
         return 1
@@ -260,6 +529,7 @@ def main() -> int:
     print(f"Sample count: {sample_count}")
     print(f"Channels: {', '.join(channel_names)}")
     print(f"Per-channel packed bytes: {channel_bytes}")
+    print(f"Embedded decoders: {decoder_count}")
     return 0
 
 
