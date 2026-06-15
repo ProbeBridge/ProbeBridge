@@ -58,6 +58,9 @@ typedef enum {
     HBPROBE_SWD_IO_SPI_BYTE = 4,
     HBPROBE_SWD_IO_DEDICATED = 5,
     HBPROBE_SWD_IO_SPI_DATA32 = 6,
+    HBPROBE_SWD_IO_DEDICATED_SPI_DATA32 = 7,
+    HBPROBE_SWD_IO_DEDICATED_SPI_DATA33 = 8,
+    HBPROBE_SWD_IO_DEDICATED_SPI_DATA34 = 9,
 } hbprobe_swd_io_mode_t;
 
 typedef struct __attribute__((packed)) {
@@ -147,9 +150,11 @@ bool hbprobe_swd_spi_request_out(uint32_t request);
 bool hbprobe_swd_spi_write_data_out(uint32_t data);
 bool hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits);
 bool hbprobe_swd_spi_prepare_data32_in(void);
+bool hbprobe_swd_spi_prepare_data_in_bits(uint32_t bit_count);
 bool hbprobe_swd_spi_data32_in(uint32_t *data);
 bool hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit);
 bool hbprobe_swd_spi_data32_out(uint32_t data);
+bool hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *bits);
 bool hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out);
 void hbprobe_swd_trace_enable_idcode_once(void);
 void hbprobe_swd_trace_disable(void);

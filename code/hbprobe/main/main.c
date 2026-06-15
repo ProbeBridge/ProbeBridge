@@ -104,6 +104,7 @@ static const char *TAG = "hbprobe";
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM 1U
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL 2U
 #define HBPROBE_ENABLE_PSRAM_BENCHMARKS 0U
+#define HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS 0U
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -1836,6 +1837,7 @@ static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
     }
 }
 
+#if HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS
 #define HBPROBE_DEDIC_BENCH_DEFAULT_ITERATIONS 4096U
 #define HBPROBE_DEDIC_BENCH_MAX_ITERATIONS 65535U
 #define HBPROBE_DEDIC_BENCH_MODE_TOGGLE_SETCLR 0U
@@ -3141,6 +3143,7 @@ static void NOINLINE_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t ite
                                      ((uint64_t)info->cycles * 1000ULL));
     }
 }
+#endif
 
 static esp_err_t hbprobe_gpio_pin_test(uint32_t gpio_num, uint32_t mode)
 {
@@ -3711,15 +3714,23 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 #endif
 
     case HBPROBE_REQ_DEDIC_IO_BENCH: {
+#if HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS
         static hbprobe_dedic_io_bench_info_t info;
         hbprobe_dedic_io_bench_run(request->wValue, request->wIndex, &info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
+#else
+        return false;
+#endif
     }
 
     case HBPROBE_REQ_DEDIC_IO_ALIGN_BENCH: {
+#if HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS
         static hbprobe_dedic_io_bench_info_t info;
         hbprobe_dedic_io_align_bench_run(request->wValue, request->wIndex, &info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
+#else
+        return false;
+#endif
     }
 
     case HBPROBE_REQ_PSRAM_REG_DUMP: {

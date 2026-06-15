@@ -131,6 +131,9 @@ SWD_IO_MODES = {
     "spi-byte": 4,
     "dedicated": 5,
     "spi-data32": 6,
+    "dedic-spi-data32": 7,
+    "dedic-spi-data33": 8,
+    "dedic-spi-data34": 9,
 }
 
 LA_PACK_PATTERNS = {

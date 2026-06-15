@@ -43,6 +43,16 @@ def run_cmd(cmd: str, timeout: float | None = None) -> subprocess.CompletedProce
     return cp
 
 
+def run_cmd_capture(cmd: str, output: Path, timeout: float | None = None) -> int:
+    print(cmd)
+    cp = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, shell=True)
+    text = (cp.stdout or "") + (cp.stderr or "")
+    output.write_text(text, encoding="utf-8", errors="replace")
+    if text:
+        print(text, end="" if text.endswith("\n") else "\n")
+    return cp.returncode
+
+
 def openocd_scripts_dir() -> Path | None:
     exe = shutil.which("openocd")
     if not exe:
@@ -71,11 +81,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Capture H750 SWD/SWO waveform and convert SR to DSView DSL.")
     parser.add_argument("--name", default="h750_swd")
     parser.add_argument("--output-dir", default=r"G:\agent_test_project\daplinkv2_hw\capture\h750_swd")
-    parser.add_argument("--samplerate", default="100MHz")
+    parser.add_argument("--samplerate", default="80MHz",
+                        help="Default is 8x the current 10MHz SWCLK test rate; override near 8x for other SWCLK rates.")
     parser.add_argument("--samples", default="10000000")
     parser.add_argument("--duration-sec", type=float, default=None,
                         help="Override --samples with samplerate * duration. Useful for no-trigger long captures.")
-    parser.add_argument("--threshold", default="0.9-0.9")
+    parser.add_argument("--threshold", default="1.4-1.4")
     parser.add_argument("--capture-ratio", type=int, default=1)
     parser.add_argument("--driver", default="auto")
     parser.add_argument("--channels", default="CH8,CH9,CH10,CH11")
@@ -149,9 +160,21 @@ def main() -> int:
         raise SystemExit(f"capture did not create SR file: {sr}")
 
     run_cmd(f'"{sys.executable}" .\\skill\\sr_to_dsview_fast.py "{sr}" --force')
+    channel_set = {ch.strip() for ch in args.channels.split(",")}
+    if {"CH8", "CH9"}.issubset(channel_set):
+        swd_txt = sr.with_suffix(".swd.txt")
+        swd_ret = run_cmd_capture(
+            f'sigrok-cli -i "{sr}" -P swd:swclk=CH9:swdio=CH8 '
+            f'--protocol-decoder-samplenum --protocol-decoder-ann-class',
+            swd_txt,
+            timeout=args.capture_timeout,
+        )
+        if swd_ret != 0:
+            print(f"SWD decode failed ret={swd_ret}, log={swd_txt}")
+        else:
+            print(f"SWD={swd_txt}")
     run_cmd(f'"{sys.executable}" G:\\agent_test_project\\rpi_pico\\skill\\pico-i2c-bridge\\scripts\\analyze_edges.py '
             f'"{sr}" --channels {args.channels} --limit 32')
-    channel_set = {ch.strip() for ch in args.channels.split(",")}
     if {"CH8", "CH9"}.issubset(channel_set):
         run_cmd(f'"{sys.executable}" .\\skill\\analyze_swd_timing.py "{sr}"')
     if {"CH0", "CH3", "CH9"}.issubset(channel_set):

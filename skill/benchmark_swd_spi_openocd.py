@@ -39,6 +39,9 @@ IO_MODES = {
     "spi-rx32": 3,
     "spi-byte": 4,
     "spi-data32": 6,
+    "dedic-spi-data32": 7,
+    "dedic-spi-data33": 8,
+    "dedic-spi-data34": 9,
 }
 
 SPI_STATUS_FIELDS = [
