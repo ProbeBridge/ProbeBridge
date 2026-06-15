@@ -96,6 +96,10 @@ REQ_LA_EP_IN_BENCH_START = 0x59
 REQ_LA_EP_IN_BENCH_STOP = 0x5A
 REQ_LA_EP_IN_BENCH_STATUS = 0x5B
 REQ_USB_DWC2_STATUS = 0x5C
+REQ_LA_PRLE_BENCH_CONFIG = 0x5D
+REQ_LA_PRLE_BENCH_START = 0x5E
+REQ_LA_PRLE_BENCH_STOP = 0x5F
+REQ_LA_PRLE_BENCH_STATUS = 0x60
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -193,6 +197,31 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 53) + ("Q" * 9)
+LA_PRLE_BENCH_MAGIC = 0x4C415052
+LA_PRLE_BENCH_KEYS = (
+    "magic", "version", "reserved", "active", "done", "sample_rate_hz",
+    "active_channels", "channel_mask", "rx_bytes", "raw_block_bytes",
+    "raw_block_count", "psram_buffer_bytes", "psram_write_offset",
+    "psram_wrap_count", "psram_segment_bytes", "psram_segment_count",
+    "psram_segment_index", "psram_segment_offset",
+    "psram_segment_advance_count", "psram_segment_pad_bytes",
+    "partial_callback_count", "partial_min_bytes",
+    "partial_avg_bytes", "partial_max_bytes", "raw_queue_high_watermark",
+    "raw_overflow", "encode_overflow", "psram_overflow",
+    "late_callback_count", "frame_count", "rle_frame_count",
+    "raw_frame_count", "last_rle_mask", "last_raw_mask",
+    "last_frame_bytes", "min_frame_bytes", "avg_frame_bytes",
+    "max_frame_bytes", "compression_ratio_x1000", "encode_avg_us",
+    "encode_max_us", "psram_write_avg_us", "psram_write_max_us",
+    "total_avg_us", "total_max_us", "callback_avg_us", "callback_max_us",
+    "capture_elapsed_us", "stop_requested", "stop_completed", "checksum",
+    "last_error", "internal_free_bytes", "internal_largest_free_block",
+    "psram_free_bytes", "psram_largest_free_block", "target_bytes",
+    "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
+    "observed_bytes_per_sec", "copied_bytes_per_sec",
+    "encoded_bytes_per_sec", "written_bytes_per_sec",
+)
 LA_EP_IN_BENCH_SOURCES = {
     "psram": 0,
     "internal": 1,
@@ -954,6 +983,34 @@ def ctrl_la_ep_in_bench_status(dev, timeout_ms=None):
     return la_ep_in_bench_decode(raw)
 
 
+def ctrl_la_prle_bench_config(dev, selector, value):
+    if value < 0 or value > 0x0FFFFFFF:
+        raise ValueError("PRLE bench config value out of range")
+    w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
+    w_index = int(value) & 0xFFFF
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PRLE_BENCH_CONFIG, w_value, w_index, None)
+
+
+def ctrl_la_prle_bench_start(dev, sample_rate_hz, timeout_ms=None):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PRLE_BENCH_START,
+                      (sample_rate_hz >> 16) & 0xFFFF,
+                      sample_rate_hz & 0xFFFF, None, timeout_ms)
+
+
+def ctrl_la_prle_bench_stop(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PRLE_BENCH_STOP, 0, 0, None)
+
+
+def ctrl_la_prle_bench_status(dev, timeout_ms=None):
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_PRLE_BENCH_STATUS,
+                                  0, 0, struct.calcsize(LA_PRLE_BENCH_FMT),
+                                  timeout_ms))
+    values = struct.unpack(LA_PRLE_BENCH_FMT, raw)
+    if values[0] != LA_PRLE_BENCH_MAGIC:
+        raise RuntimeError("bad LA PARLIO RLE PSRAM benchmark magic")
+    return dict(zip(LA_PRLE_BENCH_KEYS, values))
+
+
 def ctrl_la_debug_capture_start(dev, sample_rate_hz):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_DEBUG_CAPTURE_START,
                       (sample_rate_hz >> 16) & 0xFFFF,
@@ -1557,6 +1614,107 @@ def la_capture_pattern(args):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         ctrl_la_pattern_stop(dev)
         print("pattern-stop:", ctrl_la_pattern_info(dev))
+
+
+def la_parlio_rle_psram_bench(args):
+    if not 9 <= int(args.active_channels) <= 16:
+        raise SystemExit("--active-channels must be 9..16 for this benchmark")
+    target_bytes = int(args.target_bytes)
+    if target_bytes <= 0:
+        target_bytes = int(args.seconds * args.sample_rate_hz * 2)
+    target_bytes &= ~127
+    if target_bytes <= 0:
+        raise SystemExit("--seconds/--target-bytes produced zero target bytes")
+    if target_bytes > 0x0FFFFFFF:
+        raise SystemExit("--target-bytes is too large for the current control encoding")
+    psram_bytes = int(args.psram_buffer_bytes)
+    if psram_bytes < 8192:
+        raise SystemExit("--psram-buffer-bytes must be at least 8192")
+
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_prle_bench_config(dev, 1, int(args.active_channels))
+    ctrl_la_prle_bench_config(dev, 2, psram_bytes)
+    ctrl_la_prle_bench_config(dev, 3, target_bytes)
+    ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
+
+    deadline = time.monotonic() + max(args.seconds + 2.0, 3.0)
+    status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    if not args.quiet:
+        print("la-parlio-rle-psram-start:", status)
+    while not status.get("done") and time.monotonic() < deadline:
+        time.sleep(0.01)
+        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    if not status.get("done") and status.get("active"):
+        ctrl_la_prle_bench_stop(dev)
+        time.sleep(0.05)
+        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+
+    print("la-parlio-rle-psram-stop:", status)
+    print(
+        "prle-summary:",
+        f"sample_rate={hz3(status.get('sample_rate_hz'))}",
+        f"active_channels={status.get('active_channels')}",
+        f"target={status.get('target_bytes')}",
+        f"observed={status.get('bytes_observed')}",
+        f"copied={status.get('bytes_copied')}",
+        f"encoded_raw={status.get('raw_bytes_encoded')}",
+        f"written={status.get('bytes_written')}",
+        f"observed_rate={rate3(status.get('observed_bytes_per_sec'))}",
+        f"encoded_rate={rate3(status.get('encoded_bytes_per_sec'))}",
+        f"written_rate={rate3(status.get('written_bytes_per_sec'))}",
+    )
+    print(
+        "prle-overflow:",
+        f"raw={status.get('raw_overflow')}",
+        f"encode={status.get('encode_overflow')}",
+        f"psram={status.get('psram_overflow')}",
+        f"late_cb={status.get('late_callback_count')}",
+        f"queue_high={status.get('raw_queue_high_watermark')}/"
+        f"{status.get('raw_block_count')}",
+        f"callbacks={status.get('partial_callback_count')}",
+        f"partial={status.get('partial_min_bytes')}/"
+        f"{status.get('partial_avg_bytes')}/"
+        f"{status.get('partial_max_bytes')}B",
+    )
+    print(
+        "prle-encode:",
+        f"frames={status.get('frame_count')}",
+        f"rle_frames={status.get('rle_frame_count')}",
+        f"raw_frames={status.get('raw_frame_count')}",
+        f"rle_mask=0x{int(status.get('last_rle_mask') or 0):04x}",
+        f"raw_mask=0x{int(status.get('last_raw_mask') or 0):04x}",
+        f"frame_min/avg/max={status.get('min_frame_bytes')}/"
+        f"{status.get('avg_frame_bytes')}/"
+        f"{status.get('max_frame_bytes')}B",
+        f"ratio_x1000={status.get('compression_ratio_x1000')}",
+        f"encode_avg/max={status.get('encode_avg_us')}/"
+        f"{status.get('encode_max_us')}us",
+        f"psram_avg/max={status.get('psram_write_avg_us')}/"
+        f"{status.get('psram_write_max_us')}us",
+        f"total_avg/max={status.get('total_avg_us')}/"
+        f"{status.get('total_max_us')}us",
+    )
+    print(
+        "prle-memory:",
+        f"psram_ring={status.get('psram_buffer_bytes')}",
+        f"segment={status.get('psram_segment_bytes')}x"
+        f"{status.get('psram_segment_count')}",
+        f"segment_pos={status.get('psram_segment_index')}:"
+        f"{status.get('psram_segment_offset')}",
+        f"segment_advances={status.get('psram_segment_advance_count')}",
+        f"segment_pad={status.get('psram_segment_pad_bytes')}",
+        f"offset={status.get('psram_write_offset')}",
+        f"wraps={status.get('psram_wrap_count')}",
+        f"checksum=0x{int(status.get('checksum') or 0):08x}",
+        f"internal_free/largest={status.get('internal_free_bytes')}/"
+        f"{status.get('internal_largest_free_block')}",
+        f"psram_free/largest={status.get('psram_free_bytes')}/"
+        f"{status.get('psram_largest_free_block')}",
+        f"last_error=0x{int(status.get('last_error') or 0):08x}",
+    )
+    if any(int(status.get(name) or 0) for name in
+           ("raw_overflow", "encode_overflow", "psram_overflow")):
+        raise SystemExit(2)
 
 
 def la_pack_bench(args):
@@ -3348,7 +3506,8 @@ def main():
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer", "swd-bench-transfer-generic",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
-        "la-capture", "la-capture-pattern", "la-capture-raw-buffer", "la-pack-bench", "la-rle-bench",
+        "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
+        "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
         "la-pattern-clock-start", "la-pattern-clock-stop", "la-raw-pattern-verify",
@@ -3574,6 +3733,9 @@ def main():
         return
     if args.direction == "la-capture-raw-buffer":
         la_capture_raw_buffer(args)
+        return
+    if args.direction == "la-parlio-rle-psram-bench":
+        la_parlio_rle_psram_bench(args)
         return
     if args.direction == "la-pack-bench":
         la_pack_bench(args)

@@ -92,6 +92,10 @@
 #define HBPROBE_REQ_LA_EP_IN_BENCH_STOP              0x5A
 #define HBPROBE_REQ_LA_EP_IN_BENCH_STATUS            0x5B
 #define HBPROBE_REQ_USB_DWC2_STATUS                  0x5C
+#define HBPROBE_REQ_LA_PRLE_BENCH_CONFIG             0x5D
+#define HBPROBE_REQ_LA_PRLE_BENCH_START              0x5E
+#define HBPROBE_REQ_LA_PRLE_BENCH_STOP               0x5F
+#define HBPROBE_REQ_LA_PRLE_BENCH_STATUS             0x60
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -833,6 +837,76 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_ep_in_bench_info_t;
 
 #define HBPROBE_LA_EP_IN_BENCH_MAGIC 0x4C414550u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t active;
+    uint32_t done;
+    uint32_t sample_rate_hz;
+    uint32_t active_channels;
+    uint32_t channel_mask;
+    uint32_t rx_bytes;
+    uint32_t raw_block_bytes;
+    uint32_t raw_block_count;
+    uint32_t psram_buffer_bytes;
+    uint32_t psram_write_offset;
+    uint32_t psram_wrap_count;
+    uint32_t psram_segment_bytes;
+    uint32_t psram_segment_count;
+    uint32_t psram_segment_index;
+    uint32_t psram_segment_offset;
+    uint32_t psram_segment_advance_count;
+    uint32_t psram_segment_pad_bytes;
+    uint32_t partial_callback_count;
+    uint32_t partial_min_bytes;
+    uint32_t partial_avg_bytes;
+    uint32_t partial_max_bytes;
+    uint32_t raw_queue_high_watermark;
+    uint32_t raw_overflow;
+    uint32_t encode_overflow;
+    uint32_t psram_overflow;
+    uint32_t late_callback_count;
+    uint32_t frame_count;
+    uint32_t rle_frame_count;
+    uint32_t raw_frame_count;
+    uint32_t last_rle_mask;
+    uint32_t last_raw_mask;
+    uint32_t last_frame_bytes;
+    uint32_t min_frame_bytes;
+    uint32_t avg_frame_bytes;
+    uint32_t max_frame_bytes;
+    uint32_t compression_ratio_x1000;
+    uint32_t encode_avg_us;
+    uint32_t encode_max_us;
+    uint32_t psram_write_avg_us;
+    uint32_t psram_write_max_us;
+    uint32_t total_avg_us;
+    uint32_t total_max_us;
+    uint32_t callback_avg_us;
+    uint32_t callback_max_us;
+    uint32_t capture_elapsed_us;
+    uint32_t stop_requested;
+    uint32_t stop_completed;
+    uint32_t checksum;
+    uint32_t last_error;
+    uint32_t internal_free_bytes;
+    uint32_t internal_largest_free_block;
+    uint32_t psram_free_bytes;
+    uint32_t psram_largest_free_block;
+    uint64_t target_bytes;
+    uint64_t bytes_observed;
+    uint64_t bytes_copied;
+    uint64_t raw_bytes_encoded;
+    uint64_t bytes_written;
+    uint64_t observed_bytes_per_sec;
+    uint64_t copied_bytes_per_sec;
+    uint64_t encoded_bytes_per_sec;
+    uint64_t written_bytes_per_sec;
+} hbprobe_la_prle_bench_info_t;
+
+#define HBPROBE_LA_PRLE_BENCH_MAGIC 0x4C415052u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
