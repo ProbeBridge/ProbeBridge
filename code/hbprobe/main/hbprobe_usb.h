@@ -45,6 +45,7 @@
 #define HBPROBE_REQ_PSRAM_BENCH_CONFIG 0x15
 #define HBPROBE_REQ_PSRAM_DMA_RING_BENCH 0x16
 #define HBPROBE_REQ_PSRAM_DMA2D_BENCH 0x17
+#define HBPROBE_REQ_DEDIC_IO_BENCH 0x18
 #define HBPROBE_REQ_LA_START   0x30
 #define HBPROBE_REQ_LA_STOP    0x31
 #define HBPROBE_REQ_LA_STATUS  0x32
@@ -839,3 +840,22 @@ typedef struct __attribute__((packed)) {
 } hbprobe_gpio_pin_read_info_t;
 
 #define HBPROBE_GPIO_PIN_READ_MAGIC 0x4750494Fu
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t mode;
+    uint32_t status;
+    uint32_t iterations;
+    uint32_t bits;
+    uint32_t cpu_hz;
+    uint32_t cycles;
+    uint32_t cycles_per_bit_x1000;
+    uint32_t swclk_khz;
+    uint32_t checksum;
+    uint32_t dedicated_out_mask;
+    uint32_t dedicated_in_mask;
+    int32_t dedicated_init_err;
+} hbprobe_dedic_io_bench_info_t;
+
+#define HBPROBE_DEDIC_IO_BENCH_MAGIC 0x4442494Fu

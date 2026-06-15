@@ -1,0 +1,27 @@
+{
+  "timestamp": "2026-06-15T11:50:32",
+  "vid": 3368,
+  "pid": 517,
+  "iterations_requested": 4096,
+  "results": [
+    {
+      "magic": 1145194831,
+      "version": 1,
+      "mode": 0,
+      "status": 0,
+      "iterations": 4096,
+      "bits": 131072,
+      "cpu_hz": 360000000,
+      "cycles": 1331277,
+      "cycles_per_bit_x1000": 10156,
+      "swclk_khz": 35444,
+      "checksum": 1,
+      "dedicated_out_mask": 7,
+      "dedicated_in_mask": 7,
+      "dedicated_init_err": 0,
+      "mode_name": "toggle-setclr",
+      "swclk_mhz": 35.444,
+      "cycles_per_bit": 10.156
+    }
+  ]
+}

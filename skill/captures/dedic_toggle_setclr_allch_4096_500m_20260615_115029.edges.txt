@@ -1,0 +1,17 @@
+samplerate=500000000.0 samples=50002261
+CH0 bit=0 edges=2 rising=1 falling=1
+CH1 bit=1 edges=0 rising=0 falling=0
+CH2 bit=2 edges=0 rising=0 falling=0
+CH3 bit=3 edges=0 rising=0 falling=0
+CH4 bit=4 edges=0 rising=0 falling=0
+CH5 bit=5 edges=0 rising=0 falling=0
+CH6 bit=6 edges=0 rising=0 falling=0
+CH7 bit=7 edges=0 rising=0 falling=0
+CH8 bit=8 edges=0 rising=0 falling=0
+CH9 bit=9 edges=0 rising=0 falling=0
+CH10 bit=10 edges=0 rising=0 falling=0
+CH11 bit=11 edges=0 rising=0 falling=0
+CH12 bit=12 edges=0 rising=0 falling=0
+CH13 bit=13 edges=0 rising=0 falling=0
+CH14 bit=14 edges=0 rising=0 falling=0
+CH15 bit=15 edges=0 rising=0 falling=0
