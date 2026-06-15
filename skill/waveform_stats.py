@@ -336,7 +336,9 @@ class CheckResult:
 
 
 def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float, gap_factor: float,
-                   signal: Optional[str], max_report_items: int) -> CheckResult:
+                   signal: Optional[str], max_report_items: int,
+                   skip_before_s: float = 0.0,
+                   skip_after_s: Optional[float] = None) -> CheckResult:
     expected_period = 1.0 / expected_freq_hz
     min_period = expected_period * (1.0 - tolerance_percent / 100.0)
     max_period = expected_period * (1.0 + tolerance_percent / 100.0)
@@ -402,6 +404,10 @@ def check_waveform(path: Path, expected_freq_hz: float, tolerance_percent: float
         burst_rise_count = 0
 
     for t, v in sample_iter(path, signal):
+        if t < skip_before_s:
+            continue
+        if skip_after_s is not None and t > skip_after_s:
+            break
         edges += 1
         if prev_t is None:
             prev_t, prev_v = t, v
@@ -491,6 +497,10 @@ def main() -> int:
     parser.add_argument("--tolerance-percent", type=float, default=5.0, help="Period deviation statistic threshold, default 5%%")
     parser.add_argument("--gap-factor", type=float, default=1.5, help="A period above expected*factor is counted as gap")
     parser.add_argument("--max-report-items", type=int, default=200, help="Maximum burst/gap detail lines to retain")
+    parser.add_argument("--skip-before-s", type=float, default=0.0,
+                        help="Ignore edges before this absolute capture time in seconds")
+    parser.add_argument("--skip-after-s", type=float, default=None,
+                        help="Ignore edges after this absolute capture time in seconds")
     args = parser.parse_args()
 
     expected_hz = args.expected_mhz * 1_000_000.0
@@ -499,13 +509,16 @@ def main() -> int:
 
     path = Path(args.capture_file)
     result = check_waveform(path, expected_hz, args.tolerance_percent, args.gap_factor, args.signal,
-                            max(1, args.max_report_items))
+                            max(1, args.max_report_items),
+                            max(0.0, args.skip_before_s), args.skip_after_s)
     expected_period_ns = 1e9 / expected_hz
 
     print("========== Clock Continuity Report ==========")
     print(f"file: {path}")
     if args.signal:
         print(f"signal: {args.signal}")
+    if args.skip_before_s or args.skip_after_s is not None:
+        print(f"window: skip_before_s={args.skip_before_s:.9f}, skip_after_s={args.skip_after_s}")
     print(f"expected: {args.expected_mhz:.6f} MHz, period={expected_period_ns:.3f} ns")
     print(f"deviation threshold: +/-{args.tolerance_percent:.3f}%, gap threshold: {expected_period_ns * args.gap_factor:.3f} ns")
     print(f"edges processed: {result.sample_edges}")
