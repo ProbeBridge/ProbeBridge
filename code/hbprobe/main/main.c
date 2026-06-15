@@ -99,6 +99,7 @@ static const char *TAG = "hbprobe";
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_PSRAM 0U
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM 1U
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL 2U
+#define HBPROBE_ENABLE_PSRAM_BENCHMARKS 0U
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -338,6 +339,7 @@ static void hbprobe_psram_reg_dump(hbprobe_psram_reg_dump_t *out)
          SPI_MEM_C_FDIN_OCT | SPI_MEM_C_FDOUT_OCT | SPI_MEM_C_FASTRD_MODE);
 }
 
+#if HBPROBE_ENABLE_PSRAM_BENCHMARKS
 static uint32_t hbprobe_psram_bench_limit_buffer_bytes(uint32_t requested)
 {
     if (requested < 64U * 1024U) {
@@ -1815,6 +1817,7 @@ done:
     out->psram_largest_after =
         (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 }
+#endif
 
 static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
 {
@@ -2297,6 +2300,7 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_xfer(rhport, request, &status, sizeof(status));
     }
 
+#if HBPROBE_ENABLE_PSRAM_BENCHMARKS
     case HBPROBE_REQ_PSRAM_BENCH: {
         static hbprobe_psram_bench_result_t result;
         uint32_t buffer_bytes = (uint32_t)request->wValue * 1024U;
@@ -2388,6 +2392,13 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         hbprobe_psram_dma2d_bench(buffer_bytes, iterations, verify, &result);
         return tud_control_xfer(rhport, request, &result, sizeof(result));
     }
+#else
+    case HBPROBE_REQ_PSRAM_BENCH:
+    case HBPROBE_REQ_PSRAM_BENCH_CONFIG:
+    case HBPROBE_REQ_PSRAM_DMA_RING_BENCH:
+    case HBPROBE_REQ_PSRAM_DMA2D_BENCH:
+        return false;
+#endif
 
     case HBPROBE_REQ_PSRAM_REG_DUMP: {
         static hbprobe_psram_reg_dump_t dump;

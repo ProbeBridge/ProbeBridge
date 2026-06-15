@@ -113,6 +113,13 @@ const char *info_get_version(void)
 
 void hbprobe_dap_port_setup(void)
 {
+    const bool dedicated_mode = (s_swd_io_mode == HBPROBE_SWD_IO_DEDICATED);
+
+    if (dedicated_mode) {
+        hbprobe_dedicated_io_set_enabled(false);
+        hbprobe_dedicated_io_release();
+    }
+
     gpio_reset_pin(PIN_SWCLK_GPIO);
     gpio_reset_pin(PIN_SWDIO_GPIO);
     gpio_reset_pin(PIN_nRESET_GPIO);
@@ -169,6 +176,19 @@ void hbprobe_dap_port_setup(void)
     gpio_set_level(PIN_SWDIO_GPIO, 1);
     gpio_set_level(PIN_nRESET_GPIO, 1);
     s_swd_route = HBPROBE_SWD_ROUTE_GPIO;
+
+    if (dedicated_mode && hbprobe_dedicated_io_init() == ESP_OK) {
+        hbprobe_dedicated_io_set_enabled(true);
+        hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK |
+                                     HBPROBE_DEDIC_SWDIO_MASK |
+                                     HBPROBE_DEDIC_NRESET_MASK,
+                                     HBPROBE_DEDIC_SWCLK_MASK |
+                                     HBPROBE_DEDIC_SWDIO_MASK |
+                                     HBPROBE_DEDIC_NRESET_MASK);
+        hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
+                                        HBPROBE_DEDIC_SWDIO_MASK |
+                                        HBPROBE_DEDIC_NRESET_MASK);
+    }
 }
 
 static inline void IRAM_ATTR hbprobe_dap_output_signal(gpio_num_t gpio, uint32_t signal_idx)

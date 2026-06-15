@@ -27,6 +27,13 @@ uint32_t hbprobe_dedicated_io_out_mask(void);
 uint32_t hbprobe_dedicated_io_in_mask(void);
 esp_err_t hbprobe_dedicated_io_init_error(void);
 
+extern volatile uint32_t g_hbprobe_dedicated_io_enabled;
+
+static inline bool IRAM_ATTR hbprobe_dedicated_io_fast_enabled(void)
+{
+    return g_hbprobe_dedicated_io_enabled != 0U;
+}
+
 static inline uint32_t IRAM_ATTR hbprobe_dedicated_read_in(void)
 {
     return dedic_gpio_cpu_ll_read_in();
