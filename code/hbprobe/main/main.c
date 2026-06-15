@@ -1860,6 +1860,8 @@ static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
 #define HBPROBE_DEDIC_VERIFY_OPT_UNROLL_SHIFT 11U
 #define HBPROBE_DEDIC_VERIFY_OPT_UNROLL_MASK (7U << HBPROBE_DEDIC_VERIFY_OPT_UNROLL_SHIFT)
 #define HBPROBE_DEDIC_VERIFY_OPT_FLASH BIT(14)
+#define HBPROBE_DEDIC_ALIGN_ITERATIONS 32768U
+#define HBPROBE_DEDIC_ALIGN_PAD_MAX 31U
 #define HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL BIT(0)
 #define HBPROBE_DEDIC_BENCH_STATUS_NOT_ENABLED BIT(1)
 #define HBPROBE_DEDIC_BENCH_STATUS_BAD_MODE BIT(2)
@@ -2388,6 +2390,181 @@ static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_write_mask_alt
     return esp_cpu_get_cycle_count() - start;
 }
 
+typedef void (*hbprobe_dedic_align_exec_fn_t)(uint32_t iterations, uint32_t low, uint32_t high);
+
+#define HBPROBE_DEDIC_ALIGN_CODE_BYTES 512U
+#define HBPROBE_RV_REG_A0 10U
+#define HBPROBE_RV_REG_A1 11U
+#define HBPROBE_RV_REG_A2 12U
+#define HBPROBE_RV_OPCODE_SYSTEM 0x73U
+#define HBPROBE_RV_OPCODE_OP_IMM 0x13U
+#define HBPROBE_RV_OPCODE_BRANCH 0x63U
+#define HBPROBE_RV_CSR_FUNCT3_CSRRW 1U
+#define HBPROBE_RV_CSR_FUNCT3_CSRRSI 6U
+#define HBPROBE_RV_CSR_FUNCT3_CSRRCI 7U
+
+static uint32_t *s_hbprobe_dedic_align_code;
+static size_t s_hbprobe_dedic_align_code_bytes;
+
+static inline uint32_t hbprobe_rv_nop(void)
+{
+    return 0x00000013U;
+}
+
+static inline uint32_t hbprobe_rv_ret(void)
+{
+    return 0x00008067U;
+}
+
+static inline uint32_t hbprobe_rv_csr_imm(uint32_t funct3, uint32_t zimm)
+{
+    return (0x805U << 20) |
+           ((zimm & 0x1FU) << 15) |
+           ((funct3 & 0x7U) << 12) |
+           HBPROBE_RV_OPCODE_SYSTEM;
+}
+
+static inline uint32_t hbprobe_rv_csr_reg(uint32_t funct3, uint32_t rs1)
+{
+    return (0x805U << 20) |
+           ((rs1 & 0x1FU) << 15) |
+           ((funct3 & 0x7U) << 12) |
+           HBPROBE_RV_OPCODE_SYSTEM;
+}
+
+static inline uint32_t hbprobe_rv_addi(uint32_t rd, uint32_t rs1, int32_t imm)
+{
+    return (((uint32_t)imm & 0xFFFU) << 20) |
+           ((rs1 & 0x1FU) << 15) |
+           ((rd & 0x1FU) << 7) |
+           HBPROBE_RV_OPCODE_OP_IMM;
+}
+
+static inline uint32_t hbprobe_rv_bne(uint32_t rs1, uint32_t rs2, int32_t offset)
+{
+    const uint32_t imm = (uint32_t)offset;
+    return (((imm >> 12) & 0x1U) << 31) |
+           (((imm >> 5) & 0x3FU) << 25) |
+           ((rs2 & 0x1FU) << 20) |
+           ((rs1 & 0x1FU) << 15) |
+           (1U << 12) |
+           (((imm >> 1) & 0xFU) << 8) |
+           (((imm >> 11) & 0x1U) << 7) |
+           HBPROBE_RV_OPCODE_BRANCH;
+}
+
+static esp_err_t hbprobe_dedic_align_ensure_code_buffer(void)
+{
+    if (s_hbprobe_dedic_align_code != NULL) {
+        return ESP_OK;
+    }
+    s_hbprobe_dedic_align_code = (uint32_t *)heap_caps_aligned_alloc(
+        64U, HBPROBE_DEDIC_ALIGN_CODE_BYTES, MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_hbprobe_dedic_align_code == NULL) {
+        s_hbprobe_dedic_align_code = (uint32_t *)heap_caps_aligned_alloc(
+            64U, HBPROBE_DEDIC_ALIGN_CODE_BYTES, MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL);
+    }
+    if (s_hbprobe_dedic_align_code == NULL) {
+        s_hbprobe_dedic_align_code_bytes = 0U;
+        return ESP_ERR_NO_MEM;
+    }
+    s_hbprobe_dedic_align_code_bytes = HBPROBE_DEDIC_ALIGN_CODE_BYTES;
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_dedic_align_generate_code(uint32_t raw_mode,
+                                                   uint32_t edge_mask,
+                                                   uint32_t padding,
+                                                   uintptr_t *first_csr_addr)
+{
+    if (padding > HBPROBE_DEDIC_ALIGN_PAD_MAX ||
+        hbprobe_dedic_align_ensure_code_buffer() != ESP_OK) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t *code = s_hbprobe_dedic_align_code;
+    size_t idx = 0U;
+    for (uint32_t i = 0; i < padding; i++) {
+        code[idx++] = hbprobe_rv_nop();
+    }
+    const size_t loop_idx = idx;
+
+    switch (raw_mode) {
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_SET:
+        for (uint32_t i = 0; i < 64U; i++) {
+            code[idx++] = hbprobe_rv_csr_imm(HBPROBE_RV_CSR_FUNCT3_CSRRSI, 1U);
+        }
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_CLEAR:
+        for (uint32_t i = 0; i < 64U; i++) {
+            code[idx++] = hbprobe_rv_csr_imm(HBPROBE_RV_CSR_FUNCT3_CSRRCI, 1U);
+        }
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_ALT:
+        if (edge_mask != 0x1U && edge_mask != 0x3U && edge_mask != 0xFU) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        for (uint32_t i = 0; i < 32U; i++) {
+            code[idx++] = hbprobe_rv_csr_imm(HBPROBE_RV_CSR_FUNCT3_CSRRCI, edge_mask);
+            code[idx++] = hbprobe_rv_csr_imm(HBPROBE_RV_CSR_FUNCT3_CSRRSI, edge_mask);
+        }
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSRW_ALT:
+        for (uint32_t i = 0; i < 32U; i++) {
+            code[idx++] = hbprobe_rv_csr_reg(HBPROBE_RV_CSR_FUNCT3_CSRRW, HBPROBE_RV_REG_A1);
+            code[idx++] = hbprobe_rv_csr_reg(HBPROBE_RV_CSR_FUNCT3_CSRRW, HBPROBE_RV_REG_A2);
+        }
+        break;
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    code[idx++] = hbprobe_rv_addi(HBPROBE_RV_REG_A0, HBPROBE_RV_REG_A0, -1);
+    const size_t branch_idx = idx;
+    const int32_t branch_offset = (int32_t)((intptr_t)loop_idx - (intptr_t)branch_idx) * 4;
+    code[idx++] = hbprobe_rv_bne(HBPROBE_RV_REG_A0, 0U, branch_offset);
+    code[idx++] = hbprobe_rv_ret();
+
+    if ((idx * sizeof(uint32_t)) > s_hbprobe_dedic_align_code_bytes) {
+        return ESP_ERR_NO_MEM;
+    }
+    for (size_t i = idx; i < (s_hbprobe_dedic_align_code_bytes / sizeof(uint32_t)); i++) {
+        code[i] = hbprobe_rv_nop();
+    }
+
+    esp_err_t ret = esp_cache_msync(code, s_hbprobe_dedic_align_code_bytes,
+                                    ESP_CACHE_MSYNC_FLAG_DIR_C2M |
+                                    ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                                    ESP_CACHE_MSYNC_FLAG_INVALIDATE);
+    if (ret != ESP_OK && ret != ESP_ERR_NOT_SUPPORTED) {
+        return ret;
+    }
+    ret = esp_cache_msync(code, s_hbprobe_dedic_align_code_bytes,
+                          ESP_CACHE_MSYNC_FLAG_DIR_M2C |
+                          ESP_CACHE_MSYNC_FLAG_TYPE_INST);
+    if (ret != ESP_OK && ret != ESP_ERR_NOT_SUPPORTED) {
+        return ret;
+    }
+
+    *first_csr_addr = (uintptr_t)&code[loop_idx];
+    return ESP_OK;
+}
+
+static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_align_hot_iram(hbprobe_dedic_align_exec_fn_t fn,
+                                                                     uint32_t iterations,
+                                                                     uint32_t low,
+                                                                     uint32_t high)
+{
+    uint32_t old_mstatus = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+    HBPROBE_SWD_STAGE_SET();
+    const uint32_t start = esp_cpu_get_cycle_count();
+    fn(iterations, low, high);
+    const uint32_t cycles = esp_cpu_get_cycle_count() - start;
+    HBPROBE_SWD_STAGE_CLR();
+    RV_SET_CSR(mstatus, old_mstatus & MSTATUS_MIE);
+    return cycles;
+}
+
 static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_hot_iram(uint32_t raw_mode,
                                                                       uint32_t iterations,
                                                                       uint32_t unroll,
@@ -2619,6 +2796,79 @@ static void hbprobe_dedic_io_bench_run_verify(uint32_t encoded_mode, uint32_t it
                                     HBPROBE_DEDIC_NRESET_MASK);
     hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
     info->checksum = checksum ^ 0x07070000U ^ raw_mode;
+    hbprobe_dedic_verify_finalize(info, total_ops, total_periods);
+}
+
+static void NOINLINE_ATTR hbprobe_dedic_io_align_bench_run(uint32_t encoded_mode, uint32_t padding,
+                                                           hbprobe_dedic_io_bench_info_t *info)
+{
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_DEDIC_IO_BENCH_MAGIC;
+    info->version = 4U;
+    info->mode = (uint16_t)encoded_mode;
+    info->iterations = HBPROBE_DEDIC_ALIGN_ITERATIONS;
+    info->cpu_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_CPU);
+    info->current_core = (uint32_t)esp_cpu_get_core_id();
+    info->bench_gpio = PIN_SWCLK_GPIO;
+    if (info->cpu_hz == 0U) {
+        info->cpu_hz = CPU_CLOCK;
+    }
+
+    const uint32_t raw_mode = encoded_mode & 0xFFU;
+    const uint32_t edge_mask = hbprobe_dedic_verify_mask_from_mode(encoded_mode);
+    if ((encoded_mode & (HBPROBE_DEDIC_VERIFY_OPT_GPIO48 | HBPROBE_DEDIC_VERIFY_OPT_FLASH)) != 0U) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_BAD_MODE;
+        info->checksum = 0xA11F0000U | raw_mode;
+        return;
+    }
+    uintptr_t first_csr_addr = 0U;
+    esp_err_t gen_ret = hbprobe_dedic_align_generate_code(raw_mode, edge_mask, padding, &first_csr_addr);
+    if (gen_ret != ESP_OK) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_BAD_MODE;
+        info->dedicated_init_err = (int32_t)gen_ret;
+        info->checksum = 0xA11E0000U | ((padding & 0xFFU) << 8) | raw_mode;
+        return;
+    }
+
+    hbprobe_swd_io_mode_set(HBPROBE_SWD_IO_DEDICATED, DAP_DEFAULT_SWJ_CLOCK / 1000U);
+    esp_err_t init_ret = hbprobe_dedicated_io_init();
+    info->dedicated_init_err = (int32_t)init_ret;
+    info->dedicated_out_mask = hbprobe_dedicated_io_out_mask();
+    info->dedicated_in_mask = hbprobe_dedicated_io_in_mask();
+    info->dedicated_core = hbprobe_dedicated_io_core_id();
+    if (init_ret != ESP_OK) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL;
+        return;
+    }
+    hbprobe_dedicated_io_set_enabled(true);
+    if (!hbprobe_dedicated_io_enabled()) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_NOT_ENABLED;
+        return;
+    }
+
+    const uint32_t base_high = HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK |
+                               HBPROBE_DEDIC_NRESET_MASK | edge_mask;
+    const uint32_t low = base_high & ~edge_mask;
+    const uint32_t high = base_high | edge_mask;
+    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
+                                    HBPROBE_DEDIC_SWDIO_MASK |
+                                    HBPROBE_DEDIC_NRESET_MASK);
+    hbprobe_dedic_bench_write_all(base_high);
+    hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
+
+    info->cycles = hbprobe_dedic_align_hot_iram((hbprobe_dedic_align_exec_fn_t)s_hbprobe_dedic_align_code,
+                                                HBPROBE_DEDIC_ALIGN_ITERATIONS, low, high);
+    hbprobe_dedic_bench_write_all(base_high);
+    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
+                                    HBPROBE_DEDIC_SWDIO_MASK |
+                                    HBPROBE_DEDIC_NRESET_MASK);
+    hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
+
+    const uint32_t total_ops = 64U * HBPROBE_DEDIC_ALIGN_ITERATIONS;
+    const uint32_t total_periods = (raw_mode == HBPROBE_DEDIC_VERIFY_MODE_CSR_SET ||
+                                    raw_mode == HBPROBE_DEDIC_VERIFY_MODE_CSR_CLEAR) ?
+                                   0U : (32U * HBPROBE_DEDIC_ALIGN_ITERATIONS);
+    info->checksum = (uint32_t)first_csr_addr;
     hbprobe_dedic_verify_finalize(info, total_ops, total_periods);
 }
 
@@ -3396,6 +3646,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_DEDIC_IO_BENCH: {
         static hbprobe_dedic_io_bench_info_t info;
         hbprobe_dedic_io_bench_run(request->wValue, request->wIndex, &info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+
+    case HBPROBE_REQ_DEDIC_IO_ALIGN_BENCH: {
+        static hbprobe_dedic_io_bench_info_t info;
+        hbprobe_dedic_io_align_bench_run(request->wValue, request->wIndex, &info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
     }
 

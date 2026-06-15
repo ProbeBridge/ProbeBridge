@@ -1,0 +1,31 @@
+========== Clock Continuity Report ==========
+file: G:\agent_test_project\daplinkv2_hw\skill\captures\dedic_gpio_alignment_sweep_20260615_140446\dedic_gpio48_csr_alt128_onebit_20260615_140520.sr
+signal: CH0
+window: skip_before_s=0.001194930, skip_after_s=None
+expected: 29.805899 MHz, period=33.550 ns
+deviation threshold: +/-10.000%, gap threshold: 50.326 ns
+edges processed: 524920
+cycles measured: 262458
+
+[frequency]
+mean=29.879351 MHz, min=20.833333 MHz, max=31.250000 MHz, stdev=1.391801 MHz
+
+[period]
+mean=33.558 ns, min=32.000 ns, max=48.000 ns, stdev=1.961 ns
+
+[duty]
+mean=52.261%, min=47.059%, max=69.565%
+
+[bursts]
+burst count: 1
+burst 1: rises=262459, periods=262458, estimated_duration=8805.606 us, start=0.001194962s, last_rise=0.010002526s
+
+[inter-burst gaps]
+none
+
+[continuity]
+cycles outside deviation threshold: 4101
+gap cycles: 0
+estimated missing cycles: 0
+first deviation: cycle=2, t=0.001195038s, period=42.000ns, freq=23.809524MHz
+RESULT: PASS (continuous, no gap detected)

@@ -1,0 +1,50 @@
+========== Clock Continuity Report ==========
+file: G:\agent_test_project\daplinkv2_hw\skill\captures\dedic_gpio_alignment_sweep_20260615_140446\dedic_gpio48_csr_alt128_onebit_20260615_140520.sr
+signal: CH0
+expected: 29.805899 MHz, period=33.550 ns
+deviation threshold: +/-10.000%, gap threshold: 50.326 ns
+edges processed: 525047
+cycles measured: 262522
+
+[frequency]
+mean=29.878708 MHz, min=0.003884 MHz, max=31.250000 MHz, stdev=1.396609 MHz
+
+[period]
+mean=34.687 ns, min=32.000 ns, max=257486.000 ns, stdev=508.116 ns
+
+[duty]
+mean=52.260%, min=24.242%, max=99.959%
+
+[bursts]
+burst count: 11
+burst 1: rises=1, periods=0, estimated_duration=0.034 us, start=0.000896428s, last_rise=0.000896428s
+burst 2: rises=1, periods=0, estimated_duration=0.034 us, start=0.001153914s, last_rise=0.001153914s
+burst 3: rises=5, periods=4, estimated_duration=0.168 us, start=0.001192626s, last_rise=0.001192760s
+burst 4: rises=8, periods=7, estimated_duration=0.268 us, start=0.001192830s, last_rise=0.001193062s
+burst 5: rises=8, periods=7, estimated_duration=0.268 us, start=0.001193130s, last_rise=0.001193362s
+burst 6: rises=8, periods=7, estimated_duration=0.268 us, start=0.001193430s, last_rise=0.001193662s
+burst 7: rises=8, periods=7, estimated_duration=0.268 us, start=0.001193730s, last_rise=0.001193962s
+burst 8: rises=8, periods=7, estimated_duration=0.268 us, start=0.001194030s, last_rise=0.001194264s
+burst 9: rises=8, periods=7, estimated_duration=0.268 us, start=0.001194330s, last_rise=0.001194564s
+burst 10: rises=8, periods=7, estimated_duration=0.268 us, start=0.001194630s, last_rise=0.001194864s
+burst 11: rises=262460, periods=262459, estimated_duration=8805.639 us, start=0.001194930s, last_rise=0.010002526s
+
+[inter-burst gaps]
+gap 1->2: rise_to_rise=257486.000 ns, extra_gap=257452.450 ns
+gap 2->3: rise_to_rise=38712.000 ns, extra_gap=38678.450 ns
+gap 3->4: rise_to_rise=70.000 ns, extra_gap=36.450 ns
+gap 4->5: rise_to_rise=68.000 ns, extra_gap=34.450 ns
+gap 5->6: rise_to_rise=68.000 ns, extra_gap=34.450 ns
+gap 6->7: rise_to_rise=68.000 ns, extra_gap=34.450 ns
+gap 7->8: rise_to_rise=68.000 ns, extra_gap=34.450 ns
+gap 8->9: rise_to_rise=66.000 ns, extra_gap=32.450 ns
+gap 9->10: rise_to_rise=66.000 ns, extra_gap=32.450 ns
+gap 10->11: rise_to_rise=66.000 ns, extra_gap=32.450 ns
+
+[continuity]
+cycles outside deviation threshold: 4111
+gap cycles: 10
+estimated missing cycles: 8835
+first deviation: cycle=1, t=0.001153914s, period=257486.000ns, freq=0.003884MHz
+first gap: cycle=1, t=0.001153914s, period=257486.000ns, estimated_missing_cycles=7674
+RESULT: FAIL (gap detected)
