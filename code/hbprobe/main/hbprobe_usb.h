@@ -100,6 +100,7 @@
 #define HBPROBE_REQ_LA_HW_PATTERN_START              0x62
 #define HBPROBE_REQ_LA_HW_PATTERN_STOP               0x63
 #define HBPROBE_REQ_LA_HW_PATTERN_INFO               0x64
+#define HBPROBE_REQ_LA_PRLE_BENCH_READ               0x65
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -911,6 +912,22 @@ typedef struct __attribute__((packed)) {
     uint32_t internal_largest_free_block;
     uint32_t psram_free_bytes;
     uint32_t psram_largest_free_block;
+    uint32_t psram_block_bytes;
+    uint32_t psram_block_header_bytes;
+    uint32_t psram_block_payload_bytes;
+    uint32_t psram_block_count;
+    uint32_t psram_block_write_index;
+    uint32_t psram_block_ready_count;
+    uint32_t psram_block_free_count;
+    uint32_t psram_block_filling;
+    uint32_t psram_block_finalized_count;
+    uint32_t psram_block_header_write_count;
+    uint32_t psram_block_header_error_count;
+    uint32_t psram_block_frame_split_count;
+    uint32_t psram_block_padding_bytes;
+    uint32_t psram_block_overflow_count;
+    uint32_t psram_block_last_sequence_low;
+    uint32_t psram_block_last_payload_bytes;
     uint64_t target_bytes;
     uint64_t bytes_observed;
     uint64_t bytes_copied;

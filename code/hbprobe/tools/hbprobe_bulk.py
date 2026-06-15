@@ -106,6 +106,7 @@ REQ_LA_HW_PATTERN_CONFIG = 0x61
 REQ_LA_HW_PATTERN_START = 0x62
 REQ_LA_HW_PATTERN_STOP = 0x63
 REQ_LA_HW_PATTERN_INFO = 0x64
+REQ_LA_PRLE_BENCH_READ = 0x65
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -203,8 +204,10 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 65) + ("Q" * 9)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 81) + ("Q" * 9)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
+LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
+LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
 LA_HW_PATTERN_FMT = "<IHH" + ("I" * 12)
 LA_HW_PATTERN_MAGIC = 0x4C414857
 LA_PRLE_BENCH_KEYS = (
@@ -230,7 +233,16 @@ LA_PRLE_BENCH_KEYS = (
     "total_avg_us", "total_max_us", "callback_avg_us", "callback_max_us",
     "capture_elapsed_us", "stop_requested", "stop_completed", "checksum",
     "last_error", "internal_free_bytes", "internal_largest_free_block",
-    "psram_free_bytes", "psram_largest_free_block", "target_bytes",
+    "psram_free_bytes", "psram_largest_free_block",
+    "psram_block_bytes", "psram_block_header_bytes",
+    "psram_block_payload_bytes", "psram_block_count",
+    "psram_block_write_index", "psram_block_ready_count",
+    "psram_block_free_count", "psram_block_filling",
+    "psram_block_finalized_count", "psram_block_header_write_count",
+    "psram_block_header_error_count", "psram_block_frame_split_count",
+    "psram_block_padding_bytes", "psram_block_overflow_count",
+    "psram_block_last_sequence_low", "psram_block_last_payload_bytes",
+    "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
     "encoded_bytes_per_sec", "written_bytes_per_sec",
@@ -1034,6 +1046,44 @@ def ctrl_la_prle_bench_status(dev, timeout_ms=None):
     return dict(zip(LA_PRLE_BENCH_KEYS, values))
 
 
+def ctrl_la_prle_bench_read(dev, offset, length, timeout_ms=None):
+    out = bytearray()
+    pos = int(offset)
+    remaining = int(length)
+    while remaining > 0:
+        chunk = min(remaining, 1024)
+        raw = bytes(dev.ctrl_transfer(
+            CTRL_IN, REQ_LA_PRLE_BENCH_READ,
+            (pos >> 16) & 0xFFFF, pos & 0xFFFF,
+            chunk, timeout_ms))
+        if not raw:
+            break
+        out.extend(raw)
+        pos += len(raw)
+        remaining -= len(raw)
+        if len(raw) < chunk:
+            break
+    return bytes(out)
+
+
+def decode_la_prle_block_header(raw):
+    size = struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)
+    if len(raw) < size:
+        raise RuntimeError(f"short PRLE block header: {len(raw)} bytes")
+    values = struct.unpack_from(LA_PRLE_BLOCK_HEADER_FMT, raw, 0)
+    keys = (
+        "magic", "version", "header_bytes", "flags", "mode", "sequence",
+        "block_idx", "block_bytes", "payload_bytes", "frame_count",
+        "sample_rate_hz", "channel_mask", "bytes_observed",
+        "raw_bytes_encoded",
+    )
+    header = dict(zip(keys, values))
+    if header["magic"] != LA_PRLE_BLOCK_HEADER_MAGIC:
+        raise RuntimeError(
+            f"bad PRLE block header magic: 0x{header['magic']:08x}")
+    return header
+
+
 def ctrl_la_hw_pattern_config(dev, selector, value):
     if value < 0 or value > 0x0FFFFFFF:
         raise ValueError("LA hardware pattern config value out of range")
@@ -1781,6 +1831,26 @@ def la_parlio_rle_psram_bench(args):
     print(
         "prle-memory:",
         f"psram_ring={status.get('psram_buffer_bytes')}",
+        f"block={status.get('psram_block_bytes')}x"
+        f"{status.get('psram_block_count')}",
+        f"block_header={status.get('psram_block_header_bytes')}",
+        f"block_payload={status.get('psram_block_payload_bytes')}",
+        f"block_pos={status.get('psram_block_write_index')}:"
+        f"{status.get('psram_segment_offset')}",
+        f"ready/free/filling={status.get('psram_block_ready_count')}/"
+        f"{status.get('psram_block_free_count')}/"
+        f"{status.get('psram_block_filling')}",
+        f"finalized={status.get('psram_block_finalized_count')}",
+        f"splits={status.get('psram_block_frame_split_count')}",
+        f"pad={status.get('psram_block_padding_bytes')}",
+        f"block_overflow={status.get('psram_block_overflow_count')}",
+        f"header_writes/errors={status.get('psram_block_header_write_count')}/"
+        f"{status.get('psram_block_header_error_count')}",
+        f"last_seq={status.get('psram_block_last_sequence_low')}",
+        f"last_payload={status.get('psram_block_last_payload_bytes')}",
+    )
+    print(
+        "prle-memory-legacy:",
         f"segment={status.get('psram_segment_bytes')}x"
         f"{status.get('psram_segment_count')}",
         f"segment_pos={status.get('psram_segment_index')}:"
@@ -1796,8 +1866,31 @@ def la_parlio_rle_psram_bench(args):
         f"{status.get('psram_largest_free_block')}",
         f"last_error=0x{int(status.get('last_error') or 0):08x}",
     )
+    if int(status.get("psram_block_finalized_count") or 0) > 0:
+        header_len = int(status.get("psram_block_header_bytes") or 64)
+        header_len = min(max(header_len, struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)), 1024)
+        header_raw = ctrl_la_prle_bench_read(dev, 0, header_len, args.timeout_ms)
+        header = decode_la_prle_block_header(header_raw)
+        print(
+            "prle-block-header:",
+            f"magic=0x{header['magic']:08x}",
+            f"version={header['version']}",
+            f"header={header['header_bytes']}",
+            f"flags=0x{header['flags']:08x}",
+            f"mode={header['mode']}",
+            f"sequence={header['sequence']}",
+            f"block={header['block_idx']}",
+            f"block_bytes={header['block_bytes']}",
+            f"payload={header['payload_bytes']}",
+            f"frames={header['frame_count']}",
+            f"sample_rate={header['sample_rate_hz']}",
+            f"mask=0x{header['channel_mask']:04x}",
+            f"observed={header['bytes_observed']}",
+            f"encoded={header['raw_bytes_encoded']}",
+        )
     if any(int(status.get(name) or 0) for name in
-           ("raw_overflow", "encode_overflow", "psram_overflow")):
+           ("raw_overflow", "encode_overflow", "psram_overflow",
+            "psram_block_overflow_count", "psram_block_header_error_count")):
         raise SystemExit(2)
 
 
