@@ -2815,8 +2815,9 @@ static void NOINLINE_ATTR hbprobe_dedic_io_align_bench_run(uint32_t encoded_mode
     }
 
     const uint32_t raw_mode = encoded_mode & 0xFFU;
+    const bool use_gpio48 = (encoded_mode & HBPROBE_DEDIC_VERIFY_OPT_GPIO48) != 0U;
     const uint32_t edge_mask = hbprobe_dedic_verify_mask_from_mode(encoded_mode);
-    if ((encoded_mode & (HBPROBE_DEDIC_VERIFY_OPT_GPIO48 | HBPROBE_DEDIC_VERIFY_OPT_FLASH)) != 0U) {
+    if ((encoded_mode & HBPROBE_DEDIC_VERIFY_OPT_FLASH) != 0U) {
         info->status |= HBPROBE_DEDIC_BENCH_STATUS_BAD_MODE;
         info->checksum = 0xA11F0000U | raw_mode;
         return;
@@ -2827,6 +2828,72 @@ static void NOINLINE_ATTR hbprobe_dedic_io_align_bench_run(uint32_t encoded_mode
         info->status |= HBPROBE_DEDIC_BENCH_STATUS_BAD_MODE;
         info->dedicated_init_err = (int32_t)gen_ret;
         info->checksum = 0xA11E0000U | ((padding & 0xFFU) << 8) | raw_mode;
+        return;
+    }
+
+    if (use_gpio48) {
+        info->bench_gpio = 48U;
+        hbprobe_dedicated_io_set_enabled(false);
+        hbprobe_dedicated_io_release();
+
+        gpio_reset_pin(GPIO_NUM_48);
+        gpio_set_pull_mode(GPIO_NUM_48, GPIO_FLOATING);
+        gpio_set_drive_capability(GPIO_NUM_48, GPIO_DRIVE_CAP_3);
+
+        const int gpio_array[] = {
+            GPIO_NUM_48,
+        };
+        const dedic_gpio_bundle_config_t config = {
+            .gpio_array = gpio_array,
+            .array_size = 1,
+            .flags = {
+                .in_en = 1,
+                .out_en = 1,
+            },
+        };
+        dedic_gpio_bundle_handle_t bundle = NULL;
+        esp_err_t init_ret = dedic_gpio_new_bundle(&config, &bundle);
+        info->dedicated_init_err = (int32_t)init_ret;
+        info->dedicated_core = (int32_t)esp_cpu_get_core_id();
+        if (init_ret != ESP_OK) {
+            info->status |= HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL;
+            return;
+        }
+
+        uint32_t out_mask = 0U;
+        uint32_t in_mask = 0U;
+        ESP_ERROR_CHECK(dedic_gpio_get_out_mask(bundle, &out_mask));
+        ESP_ERROR_CHECK(dedic_gpio_get_in_mask(bundle, &in_mask));
+        info->dedicated_out_mask = out_mask;
+        info->dedicated_in_mask = in_mask;
+
+        const uint32_t base_high = edge_mask;
+        const uint32_t low = base_high & ~edge_mask;
+        const uint32_t high = base_high | edge_mask;
+        hbprobe_dedic_bench_write_all(base_high);
+        hbprobe_dedicated_output_enable(edge_mask);
+        hbprobe_dedic_verify_fill_gpio_info(info, 48U);
+
+        info->cycles = hbprobe_dedic_align_hot_iram((hbprobe_dedic_align_exec_fn_t)s_hbprobe_dedic_align_code,
+                                                    HBPROBE_DEDIC_ALIGN_ITERATIONS, low, high);
+        hbprobe_dedic_bench_write_all(base_high);
+        hbprobe_dedic_verify_fill_gpio_info(info, 48U);
+
+        const uint32_t total_ops = 64U * HBPROBE_DEDIC_ALIGN_ITERATIONS;
+        const uint32_t total_periods = (raw_mode == HBPROBE_DEDIC_VERIFY_MODE_CSR_SET ||
+                                        raw_mode == HBPROBE_DEDIC_VERIFY_MODE_CSR_CLEAR) ?
+                                       0U : (32U * HBPROBE_DEDIC_ALIGN_ITERATIONS);
+        info->checksum = (uint32_t)first_csr_addr;
+        hbprobe_dedic_verify_finalize(info, total_ops, total_periods);
+
+        esp_err_t del_ret = dedic_gpio_del_bundle(bundle);
+        if (del_ret != ESP_OK) {
+            info->status |= HBPROBE_DEDIC_BENCH_STATUS_RESTORE_FAIL;
+        }
+        hbprobe_swd_io_mode_set(HBPROBE_SWD_IO_DEDICATED, DAP_DEFAULT_SWJ_CLOCK / 1000U);
+        if (!hbprobe_dedicated_io_enabled()) {
+            info->status |= HBPROBE_DEDIC_BENCH_STATUS_RESTORE_FAIL;
+        }
         return;
     }
 

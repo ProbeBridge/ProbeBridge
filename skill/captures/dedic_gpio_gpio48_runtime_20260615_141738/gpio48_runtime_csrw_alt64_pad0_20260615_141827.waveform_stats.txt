@@ -1,0 +1,42 @@
+========== Clock Continuity Report ==========
+file: G:\agent_test_project\daplinkv2_hw\skill\captures\dedic_gpio_gpio48_runtime_20260615_141738\gpio48_runtime_csrw_alt64_pad0_20260615_141827.sr
+signal: CH0
+expected: 35.555335 MHz, period=28.125 ns
+deviation threshold: +/-10.000%, gap threshold: 42.188 ns
+edges processed: 639214
+cycles measured: 319606
+
+[frequency]
+mean=35.690210 MHz, min=0.033476 MHz, max=38.461538 MHz, stdev=2.009863 MHz
+
+[period]
+mean=28.231 ns, min=26.000 ns, max=29872.000 ns, stdev=52.941 ns
+
+[duty]
+mean=52.825%, min=25.926%, max=98.991%
+
+[bursts]
+burst count: 7
+burst 1: rises=1, periods=0, estimated_duration=0.028 us, start=0.000979624s, last_rise=0.000979624s
+burst 2: rises=1, periods=0, estimated_duration=0.028 us, start=0.001009496s, last_rise=0.001009496s
+burst 3: rises=6, periods=5, estimated_duration=0.169 us, start=0.001011478s, last_rise=0.001011618s
+burst 4: rises=8, periods=7, estimated_duration=0.225 us, start=0.001011672s, last_rise=0.001011870s
+burst 5: rises=8, periods=7, estimated_duration=0.225 us, start=0.001011922s, last_rise=0.001012120s
+burst 6: rises=8, periods=7, estimated_duration=0.225 us, start=0.001012172s, last_rise=0.001012370s
+burst 7: rises=319575, periods=319574, estimated_duration=8988.103 us, start=0.001012424s, last_rise=0.010002522s
+
+[inter-burst gaps]
+gap 1->2: rise_to_rise=29872.000 ns, extra_gap=29843.875 ns
+gap 2->3: rise_to_rise=1982.000 ns, extra_gap=1953.875 ns
+gap 3->4: rise_to_rise=54.000 ns, extra_gap=25.875 ns
+gap 4->5: rise_to_rise=52.000 ns, extra_gap=23.875 ns
+gap 5->6: rise_to_rise=52.000 ns, extra_gap=23.875 ns
+gap 6->7: rise_to_rise=54.000 ns, extra_gap=25.875 ns
+
+[continuity]
+cycles outside deviation threshold: 9996
+gap cycles: 6
+estimated missing cycles: 1134
+first deviation: cycle=1, t=0.001009496s, period=29872.000ns, freq=0.033476MHz
+first gap: cycle=1, t=0.001009496s, period=29872.000ns, estimated_missing_cycles=1061
+RESULT: FAIL (gap detected)
