@@ -30,8 +30,64 @@ TRM facts:
 Interpretation:
 
 - Moving the same CPU CSR loop from GPIO7 to GPIO48 changes the pad and matrix destination, not the number of CPU instructions or the CSR read/write dependency chain.
-- The 90 MHz estimate assumed a complete SWD read bit could be reduced to roughly four CPU cycles. The TRM does not support that assumption. A read bit has the dedicated input's two-cycle sensing latency plus CSR output writes, CSR input read, data packing, parity, and loop control.
-- Therefore the observed GPIO48 result around 29.7 MHz for a clock-only set/clear loop and around 19.3 MHz for read-style loops is consistent with a CPU/CSR instruction-throughput limit, not an LP-vs-HP pad limit.
+- The TRM states the dedicated GPIO CSRs can be accessed in one instruction. It does not state that each CSR instruction has one CPU-cycle throughput.
+- The TRM's "no latency for driving output ports" is interpreted as no GPIO-matrix/APB propagation latency after the CPU-side CSR update, not a guarantee that `csrci/csrsi 0x805` retires every CPU tick.
+- A complete SWD read bit has the dedicated input's two-cycle sensing latency plus CSR output writes, CSR input read, data packing, parity, and loop control.
+- Therefore the observed GPIO48 result is consistent with a CPU/custom-CSR throughput limit, not an LP-vs-HP pad limit.
+
+## 2026-06-15 Correction: Benchmark Had Been Inlined into Flash
+
+The first GPIO48 benchmark result was still not a clean upper bound. Although `hbprobe_dedic_io_bench_run()` was marked `IRAM_ATTR`, the compiler inlined the benchmark body into `tud_vendor_control_xfer_cb`, which is in `.flash.text` at `0x4000e...`.
+
+Fix:
+
+- Add `NOINLINE_ATTR` to `hbprobe_dedic_io_bench_run()` and `hbprobe_dedic_io_bench_run_gpio48()`.
+- Rebuild and verify with `objdump`:
+  - `hbprobe_dedic_io_bench_run_gpio48.constprop.0`: `.iram0.text`, address `0x4ff02116`
+  - `hbprobe_dedic_io_bench_run.constprop.0`: `.iram0.text`, address `0x4ff023d6`
+
+The corrected IRAM hot loop for `toggle-setclr` is exactly 64 dedicated GPIO CSR writes plus 2 loop-control instructions per 32 output periods:
+
+```text
+4ff02574: csrci 0x805,1
+4ff02578: csrsi 0x805,1
+...
+4ff02670: csrsi 0x805,1
+4ff02674: lw    a4,12(sp)
+4ff02676: addi  a5,a5,1
+4ff02678: bne   a4,a5,4ff02574
+```
+
+Corrected direct benchmark after rebuild and flash:
+
+```text
+toggle-setclr        status=0x00000000 bits=131072 cycles=1331292 cycles/bit=10.156 swclk=35.443MHz core=1/1 gpio=7  oe=1/1
+toggle-writeall      status=0x00000000 bits=131072 cycles=1589357 cycles/bit=12.125 swclk=29.688MHz core=1/1 gpio=7  oe=1/1
+read-setclr          status=0x00000000 bits=131072 cycles=2359644 cycles/bit=18.002 swclk=19.997MHz core=1/1 gpio=7  oe=1/1
+read-writeall        status=0x00000000 bits=131072 cycles=2388320 cycles/bit=18.221 swclk=19.756MHz core=1/1 gpio=7  oe=1/1
+write-writeall       status=0x00000000 bits=131072 cycles=2095119 cycles/bit=15.984 swclk=22.521MHz core=1/1 gpio=7  oe=1/1
+write-setclr-track   status=0x00000000 bits=131072 cycles=2731603 cycles/bit=20.840 swclk=17.274MHz core=1/1 gpio=7  oe=1/1
+gpio48-toggle-setclr status=0x00000000 bits=131072 cycles=1331239 cycles/bit=10.156 swclk=35.445MHz core=1/1 gpio=48 oe=1/0
+```
+
+Corrected GPIO48 waveform capture:
+
+- Capture: `skill/captures/dedic_gpio48_toggle_setclr_iram_ch0_500m_20260615_122831.sr`
+- DSView: `skill/captures/dedic_gpio48_toggle_setclr_iram_ch0_500m_20260615_122831.dsl`
+- Firmware result: `35.445 MHz`
+- Largest burst analysis:
+
+```text
+rises: 131041
+duration: 3697.714 us
+period mean: 28.218 ns
+period min: 26.000 ns
+period max: 42.000 ns
+frequency: 35.438 MHz
+gap periods above 1.5x nominal: 0
+```
+
+This proves the residual gap from the ideal 90 MHz/180 MHz estimate is not caused by flash fetch or loop overhead. The measured throughput is about 10.16 CPU cycles per full low/high output period. Since the loop contains about two dedicated GPIO CSR writes per period, the effective throughput of back-to-back `csrci/csrsi 0x805` is about 5 CPU cycles per CSR write on this silicon/toolchain path.
 
 ## Firmware Fixes
 
@@ -48,7 +104,9 @@ Interpretation:
   - tested GPIO number
 - Add `gpio48-toggle-setclr` mode. This temporarily releases the SWD bundle, creates a one-pin dedicated GPIO bundle on GPIO48, runs the same CSR clock loop, deletes the temporary bundle, then restores default SWD dedicated mode.
 
-## GPIO7 / GPIO48 Results
+## Initial GPIO7 / GPIO48 Results Before NOINLINE Fix
+
+These results are kept for traceability only. They were taken before the benchmark functions were marked `NOINLINE_ATTR`, so the hot loop had been inlined into `.flash.text`.
 
 Build and flash passed on COM23.
 
@@ -85,7 +143,7 @@ gap periods above 1.5x nominal: 0
 
 No, not with this CPU-driven dedicated GPIO CSR loop.
 
-GPIO48 produces the same class of result as GPIO7, around 29 to 35 MHz depending on the exact CSR sequence. This means the measured limit is dominated by CPU dedicated-GPIO CSR instruction cost and serialization, not by the LP/HP pad domain alone.
+GPIO48 produces the same class of result as GPIO7. After the `NOINLINE_ATTR` fix, the clean IRAM `toggle-setclr` loop reaches about 35.44 MHz. This means the measured limit is dominated by CPU dedicated-GPIO CSR instruction throughput and serialization, not by the LP/HP pad domain alone.
 
 Changing to a better pad can improve edge quality and analyzer visibility, but the firmware cycle counter and GPIO48 waveform both show that it does not turn this path into a 90 MHz SWCLK engine.
 
@@ -96,8 +154,8 @@ The current SWD data phase around 7.8 MHz is below the raw dedicated IO limit, b
 Primary causes:
 
 1. Dedicated GPIO CSR operations are not single-cycle in this measured path.
-   - Best clock-only CSR loop is about 10.2 cycles/bit in the current `writeall` mode, around 35 MHz.
-   - Read-style loop is about 18.6 cycles/bit, around 19.3 MHz.
+   - Best clock-only CSR loop is about 10.16 cycles per full low/high output period in the current `toggle-setclr` mode, around 35.44 MHz.
+   - Read-style loop is about 18.0 cycles per full low/high output period, around 20.0 MHz.
 
 2. SWD read data phase does more work per bit than the raw read benchmark.
    - Each bit does clock low, optional delay branch, SWDIO read, clock high, optional delay branch.

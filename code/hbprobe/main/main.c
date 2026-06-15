@@ -2010,8 +2010,8 @@ static inline uint32_t IRAM_ATTR hbprobe_dedic_bench_read_in(void)
     HBPROBE_DEDIC_BENCH_SETCLR_TRACK_BIT(31, pattern, level);     \
 } while (0)
 
-static void IRAM_ATTR hbprobe_dedic_io_bench_run_gpio48(uint32_t iterations,
-                                                        hbprobe_dedic_io_bench_info_t *info)
+static void IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_io_bench_run_gpio48(uint32_t iterations,
+                                                                      hbprobe_dedic_io_bench_info_t *info)
 {
     info->bench_gpio = 48U;
     hbprobe_dedicated_io_set_enabled(false);
@@ -2083,8 +2083,8 @@ static void IRAM_ATTR hbprobe_dedic_io_bench_run_gpio48(uint32_t iterations,
     }
 }
 
-static void IRAM_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t iterations,
-                                                 hbprobe_dedic_io_bench_info_t *info)
+static void IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t iterations,
+                                                               hbprobe_dedic_io_bench_info_t *info)
 {
     memset(info, 0, sizeof(*info));
     info->magic = HBPROBE_DEDIC_IO_BENCH_MAGIC;

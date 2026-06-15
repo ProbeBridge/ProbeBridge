@@ -1,0 +1,38 @@
+{
+  "sr": "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\dedic_gpio48_toggle_setclr_iram_ch0_500m_20260615_122831.sr",
+  "driver": "kingst-la2016:conn=1.20",
+  "capture_cmd": [
+    "sigrok-cli",
+    "--driver",
+    "kingst-la2016:conn=1.20",
+    "--config",
+    "samplerate=500MHz",
+    "--config",
+    "voltage_threshold=0.9-0.9",
+    "--config",
+    "captureratio=10",
+    "--channels",
+    "CH0,CH3",
+    "--samples",
+    "5000000",
+    "--output-file",
+    "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\dedic_gpio48_toggle_setclr_iram_ch0_500m_20260615_122831.sr",
+    "--triggers",
+    "CH0=f"
+  ],
+  "bench_cmd": [
+    "C:\\Python313\\python.exe",
+    "G:\\agent_test_project\\daplinkv2_hw\\skill\\dedicated_io_benchmark.py",
+    "--mode",
+    "gpio48-toggle-setclr",
+    "--iterations",
+    "4096",
+    "--json-out",
+    "G:\\agent_test_project\\daplinkv2_hw\\skill\\captures\\dedic_gpio48_toggle_setclr_iram_ch0_500m_20260615_122831.bench.json"
+  ],
+  "channels": "CH0,CH3",
+  "trigger": "CH0=f",
+  "samplerate": "500MHz",
+  "samples": "5000000",
+  "threshold": "0.9-0.9"
+}
