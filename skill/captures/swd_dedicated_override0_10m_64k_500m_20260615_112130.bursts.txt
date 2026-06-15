@@ -1,0 +1,64 @@
+sr=skill\captures\swd_dedicated_override0_10m_64k_500m_20260615_112130.sr
+samples=9999930 samplerate=500.000MHz
+edges=28692 rising=14346 falling=14346 segments=423
+in_burst_period=median=110.0ns min=72.0ns max=300.0ns
+gaps=count=422 min=0.302us median=0.522us p95=150.152us max=1305.008us
+top_gaps_us=1305.008, 561.646, 281.420, 239.584, 238.932, 222.064, 197.554, 184.512, 181.492, 179.610, 175.432, 174.520
+spi_high=n:13923 min:30.0ns median:60.0ns max:248.0ns
+spi_low=n:13923 min:26.0ns median:46.0ns max:170.0ns
+gap_after_high=n:422 min:186.0ns median:484.0ns max:1304936.0ns
+gap_after_low=n:422 min:30.0ns median:48.0ns max:136.0ns
+classes=gpio-bit=32, slow-burst=27, spi=363, spi-8=1
+
+segments:
+000 spi        t=  198.142us count=136 period= 100.0ns freq= 10.000MHz prev=      n/a next=281.420 us bits=111111111111111111111111111111111111111111111111
+001 spi        t=  494.048us count= 46 period= 132.0ns freq=  7.576MHz prev=281.420 us next=174.520 us bits=1010010111001110111000100100000001011101011011
+002 spi        t=  675.168us count= 46 period= 136.0ns freq=  7.353MHz prev=174.520 us next= 566.0 ns bits=1000000111000011110000000000000000000000000000
+003 spi        t=  682.444us count= 46 period= 128.0ns freq=  7.812MHz prev= 566.0 ns next=131.096 us bits=1011110111001100000000000000110000000000000001
+004 spi        t=  819.068us count= 46 period= 130.0ns freq=  7.692MHz prev=131.096 us next= 606.0 ns bits=1000110111001000000000000000000000000000000000
+005 spi        t=  825.922us count= 46 period= 106.0ns freq=  9.434MHz prev= 606.0 ns next= 572.0 ns bits=1001010111001010001000000000000000000000010100
+006 spi        t=  831.436us count= 46 period= 128.0ns freq=  7.812MHz prev= 572.0 ns next= 578.0 ns bits=1011000111000000001000000000000000000001111101
+007 spi        t=  837.704us count= 46 period=  94.0ns freq= 10.638MHz prev= 578.0 ns next= 498.0 ns bits=1001010111000000000000000000000000000000010100
+008 spi        t=  842.738us count= 46 period=  98.0ns freq= 10.204MHz prev= 498.0 ns next=124.326 us bits=1011000111000000001000000000000000000001111100
+009 spi        t=  971.674us count= 46 period= 128.0ns freq=  7.812MHz prev=124.326 us next=135.648 us bits=1011000111000000001000000000000000000001111101
+010 spi        t= 1113.462us count= 46 period= 128.0ns freq=  7.812MHz prev=135.648 us next= 686.0 ns bits=1011000111000000001000000000000000000001111101
+011 spi        t= 1120.154us count= 46 period= 122.0ns freq=  8.197MHz prev= 686.0 ns next= 620.0 ns bits=1001010111001000000000000000000000000000010100
+012 spi        t= 1126.854us count= 46 period=  98.0ns freq= 10.204MHz prev= 620.0 ns next=120.040 us bits=1011000111000000001000000000000000000001111100
+013 spi        t= 1251.600us count= 46 period= 128.0ns freq=  7.812MHz prev=120.040 us next= 718.0 ns bits=1000110111001000011110000000000000000010000001
+014 spi        t= 1258.980us count= 46 period= 128.0ns freq=  7.812MHz prev= 718.0 ns next= 594.0 ns bits=1111010111001100000000000000110000000000000001
+015 spi        t= 1265.174us count= 46 period=  98.0ns freq= 10.204MHz prev= 594.0 ns next= 450.0 ns bits=1011110111000000000000000000000000000000000000
+016 spi        t= 1270.266us count= 46 period=  98.0ns freq= 10.204MHz prev= 450.0 ns next=181.492 us bits=1011110111000000000000000000000000000000000000
+017 spi        t= 1456.286us count= 46 period= 122.0ns freq=  8.197MHz prev=181.492 us next= 658.0 ns bits=1000110111001000011110000000000000000000000000
+018 spi        t= 1463.234us count= 46 period= 126.0ns freq=  7.937MHz prev= 658.0 ns next= 616.0 ns bits=1111010111000000000000000000000000000000000001
+019 spi        t= 1469.372us count= 46 period=  98.0ns freq= 10.204MHz prev= 616.0 ns next= 440.0 ns bits=1011110111000000000000000000000000000000000000
+020 spi        t= 1474.426us count= 46 period=  98.0ns freq= 10.204MHz prev= 440.0 ns next=124.082 us bits=1011110111000000000000000000000000000000000000
+021 spi        t= 1603.042us count= 24 period= 136.0ns freq=  7.353MHz prev=124.082 us next= 5.262 us bits=100011011100100000000000
+022 spi        t= 1612.002us count= 22 period= 112.0ns freq=  8.929MHz prev= 5.262 us next= 728.0 ns bits=0000000000000000000000
+023 spi        t= 1615.196us count= 46 period= 112.0ns freq=  8.929MHz prev= 728.0 ns next= 500.0 ns bits=1100010111001010010000000000000000000010101010
+024 spi        t= 1620.840us count= 46 period=  94.0ns freq= 10.638MHz prev= 500.0 ns next= 564.0 ns bits=1101000111000000000001011011100000000000001111
+025 spi        t= 1625.866us count= 13 period=  96.0ns freq= 10.417MHz prev= 564.0 ns next= 478.0 ns bits=1111100110101
+026 spi        t= 1627.766us count= 46 period= 128.0ns freq=  7.812MHz prev= 478.0 ns next= 588.0 ns bits=1111100111000000000000000000000000000000000001
+027 spi        t= 1633.858us count= 46 period=  98.0ns freq= 10.204MHz prev= 588.0 ns next= 444.0 ns bits=1011110111001000111001000011111110001000001000
+028 spi        t= 1638.840us count= 46 period=  98.0ns freq= 10.204MHz prev= 444.0 ns next=561.646 us bits=1011110111001000111001000011111110001000001000
+029 spi        t= 2205.016us count= 46 period= 146.0ns freq=  6.849MHz prev=561.646 us next= 702.0 ns bits=1101000111001000000101111011100000000000001111
+030 spi        t= 2212.552us count= 13 period= 107.0ns freq=  9.346MHz prev= 702.0 ns next= 422.0 ns bits=1111100110101
+031 spi        t= 2214.512us count= 46 period= 126.0ns freq=  7.937MHz prev= 422.0 ns next= 614.0 ns bits=1111100111001000111001000011111110001000001001
+032 spi        t= 2220.566us count= 46 period=  98.0ns freq= 10.204MHz prev= 614.0 ns next= 416.0 ns bits=1011110111001000010001000000100010000000100000
+033 spi        t= 2225.604us count= 46 period=  98.0ns freq= 10.204MHz prev= 416.0 ns next=120.206 us bits=1011110111001000010001000000100010000000100000
+034 spi        t= 2350.348us count= 46 period= 128.0ns freq=  7.812MHz prev=120.206 us next= 634.0 ns bits=1111100111001000010001000000100010000000100001
+035 spi        t= 2357.182us count= 46 period=  98.0ns freq= 10.204MHz prev= 634.0 ns next= 434.0 ns bits=1011110111001000100000000000000000000100100000
+036 spi        t= 2362.294us count= 46 period=  98.0ns freq= 10.204MHz prev= 434.0 ns next=118.984 us bits=1011110111001000100000000000000000000100100000
+037 spi        t= 2485.824us count= 46 period= 142.0ns freq=  7.042MHz prev=118.984 us next= 684.0 ns bits=1101000111001000011111011011100000000000001111
+038 spi        t= 2493.258us count= 12 period= 104.0ns freq=  9.615MHz prev= 684.0 ns next= 320.0 ns bits=111110011010
+039 gpio-bit   t= 2494.762us count=  1 period=   0.0ns freq=  0.000MHz prev= 320.0 ns next= 414.0 ns bits=1
+040 spi        t= 2495.176us count= 46 period= 126.0ns freq=  7.937MHz prev= 414.0 ns next= 578.0 ns bits=1111100111001000100000000000000000000100100000
+041 spi        t= 2501.188us count= 46 period=  98.0ns freq= 10.204MHz prev= 578.0 ns next= 442.0 ns bits=1011110111001100000000000000110000000000000000
+042 spi        t= 2506.272us count= 46 period=  98.0ns freq= 10.204MHz prev= 442.0 ns next=95.680 us bits=1011110111001100000000000000110000000000000000
+043 slow-burst t= 2606.530us count=  4 period= 152.0ns freq=  6.579MHz prev=95.680 us next= 4.558 us bits=1101
+044 spi-8      t= 2611.610us count=  8 period= 124.0ns freq=  8.065MHz prev= 4.558 us next= 314.0 ns bits=00011100
+045 spi        t= 2612.938us count= 34 period= 144.0ns freq=  6.944MHz prev= 314.0 ns next= 630.0 ns bits=1000011101011011100000000000001110
+046 spi        t= 2618.272us count= 12 period= 122.0ns freq=  8.197MHz prev= 630.0 ns next= 348.0 ns bits=100011011010
+047 gpio-bit   t= 2620.018us count=  1 period=   0.0ns freq=  0.000MHz prev= 348.0 ns next= 424.0 ns bits=1
+
+request_decode:
+none
