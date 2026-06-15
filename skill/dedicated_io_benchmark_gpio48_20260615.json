@@ -1,0 +1,34 @@
+{
+  "timestamp": "2026-06-15T12:12:19",
+  "vid": 3368,
+  "pid": 517,
+  "iterations_requested": 4096,
+  "results": [
+    {
+      "magic": 1145194831,
+      "version": 1,
+      "mode": 6,
+      "status": 0,
+      "iterations": 4096,
+      "bits": 131072,
+      "cpu_hz": 360000000,
+      "cycles": 1599576,
+      "cycles_per_bit_x1000": 12203,
+      "swclk_khz": 29499,
+      "checksum": 1,
+      "dedicated_out_mask": 1,
+      "dedicated_in_mask": 1,
+      "dedicated_init_err": 0,
+      "current_core": 1,
+      "dedicated_core": 1,
+      "swclk_out_sel": 222,
+      "swdio_out_sel": 0,
+      "swclk_output_enabled": 1,
+      "swdio_output_enabled": 0,
+      "bench_gpio": 48,
+      "mode_name": "gpio48-toggle-setclr",
+      "swclk_mhz": 29.499,
+      "cycles_per_bit": 12.203
+    }
+  ]
+}

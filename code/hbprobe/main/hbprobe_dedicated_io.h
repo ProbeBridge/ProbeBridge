@@ -23,6 +23,7 @@ void hbprobe_dedicated_io_release(void);
 bool hbprobe_dedicated_io_ready(void);
 void hbprobe_dedicated_io_set_enabled(bool enabled);
 bool hbprobe_dedicated_io_enabled(void);
+int hbprobe_dedicated_io_core_id(void);
 uint32_t hbprobe_dedicated_io_out_mask(void);
 uint32_t hbprobe_dedicated_io_in_mask(void);
 esp_err_t hbprobe_dedicated_io_init_error(void);

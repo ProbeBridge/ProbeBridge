@@ -19,7 +19,7 @@ except ImportError:
 VID = 0x0D28
 PID = 0x0205
 REQ_DEDIC_IO_BENCH = 0x18
-INFO_FORMAT = "<IHHIIIIIIIIIIi"
+INFO_FORMAT = "<IHHIIIIIIIIIIiIiIIIII"
 INFO_FIELDS = [
     "magic",
     "version",
@@ -35,6 +35,13 @@ INFO_FIELDS = [
     "dedicated_out_mask",
     "dedicated_in_mask",
     "dedicated_init_err",
+    "current_core",
+    "dedicated_core",
+    "swclk_out_sel",
+    "swdio_out_sel",
+    "swclk_output_enabled",
+    "swdio_output_enabled",
+    "bench_gpio",
 ]
 INFO_SIZE = struct.calcsize(INFO_FORMAT)
 MAGIC = 0x4442494F
@@ -46,6 +53,7 @@ MODES = {
     "read-writeall": 3,
     "write-writeall": 4,
     "write-setclr-track": 5,
+    "gpio48-toggle-setclr": 6,
 }
 MODE_NAMES = {value: key for key, value in MODES.items()}
 
@@ -112,6 +120,9 @@ def main() -> int:
             f"bits={result['bits']} cycles={result['cycles']} "
             f"cycles/bit={result['cycles_per_bit']:.3f} "
             f"swclk={result['swclk_mhz']:.3f}MHz "
+            f"core={result['current_core']}/{result['dedicated_core']} "
+            f"gpio={result['bench_gpio']} "
+            f"oe={result['swclk_output_enabled']}/{result['swdio_output_enabled']} "
             f"checksum=0x{result['checksum']:08x}"
         )
 

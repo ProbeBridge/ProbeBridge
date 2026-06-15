@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "driver/dedic_gpio.h"
 #include "driver/uart.h"
 #include "esp_async_memcpy.h"
 #include "esp_attr.h"
@@ -1843,9 +1844,11 @@ static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
 #define HBPROBE_DEDIC_BENCH_MODE_READ_WRITEALL 3U
 #define HBPROBE_DEDIC_BENCH_MODE_WRITE_WRITEALL 4U
 #define HBPROBE_DEDIC_BENCH_MODE_WRITE_SETCLR_TRACK 5U
+#define HBPROBE_DEDIC_BENCH_MODE_GPIO48_TOGGLE_SETCLR 6U
 #define HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL BIT(0)
 #define HBPROBE_DEDIC_BENCH_STATUS_NOT_ENABLED BIT(1)
 #define HBPROBE_DEDIC_BENCH_STATUS_BAD_MODE BIT(2)
+#define HBPROBE_DEDIC_BENCH_STATUS_RESTORE_FAIL BIT(3)
 
 #define HBPROBE_DEDIC_BENCH_CSR_OUT "0x805"
 #define HBPROBE_DEDIC_BENCH_CSR_IN  "0x804"
@@ -2007,6 +2010,79 @@ static inline uint32_t IRAM_ATTR hbprobe_dedic_bench_read_in(void)
     HBPROBE_DEDIC_BENCH_SETCLR_TRACK_BIT(31, pattern, level);     \
 } while (0)
 
+static void IRAM_ATTR hbprobe_dedic_io_bench_run_gpio48(uint32_t iterations,
+                                                        hbprobe_dedic_io_bench_info_t *info)
+{
+    info->bench_gpio = 48U;
+    hbprobe_dedicated_io_set_enabled(false);
+    hbprobe_dedicated_io_release();
+
+    gpio_reset_pin(GPIO_NUM_48);
+    gpio_set_pull_mode(GPIO_NUM_48, GPIO_FLOATING);
+    gpio_set_drive_capability(GPIO_NUM_48, GPIO_DRIVE_CAP_3);
+
+    const int gpio_array[] = {
+        GPIO_NUM_48,
+    };
+    const dedic_gpio_bundle_config_t config = {
+        .gpio_array = gpio_array,
+        .array_size = 1,
+        .flags = {
+            .in_en = 1,
+            .out_en = 1,
+        },
+    };
+    dedic_gpio_bundle_handle_t bundle = NULL;
+    esp_err_t init_ret = dedic_gpio_new_bundle(&config, &bundle);
+    info->dedicated_init_err = (int32_t)init_ret;
+    info->dedicated_core = (int32_t)esp_cpu_get_core_id();
+    info->current_core = (uint32_t)esp_cpu_get_core_id();
+    if (init_ret != ESP_OK) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL;
+        return;
+    }
+
+    uint32_t out_mask = 0;
+    uint32_t in_mask = 0;
+    ESP_ERROR_CHECK(dedic_gpio_get_out_mask(bundle, &out_mask));
+    ESP_ERROR_CHECK(dedic_gpio_get_in_mask(bundle, &in_mask));
+    info->dedicated_out_mask = out_mask;
+    info->dedicated_in_mask = in_mask;
+    info->swclk_out_sel = GPIO.func_out_sel_cfg[GPIO_NUM_48].out_sel;
+    info->swdio_out_sel = 0U;
+    info->swclk_output_enabled = (GPIO.enable1.val & BIT(GPIO_NUM_48 - 32)) ? 1U : 0U;
+    info->swdio_output_enabled = 0U;
+
+    uint32_t old_mstatus = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+    HBPROBE_SWD_MARKER_SET();
+    hbprobe_dedic_bench_swclk_seti();
+    uint32_t start = esp_cpu_get_cycle_count();
+    for (uint32_t i = 0; i < iterations; i++) {
+        HBPROBE_DEDIC_BENCH_REPEAT_32(HBPROBE_DEDIC_BENCH_TOGGLE_SETCLR_STEP());
+    }
+    uint32_t end = esp_cpu_get_cycle_count();
+    HBPROBE_SWD_MARKER_CLR();
+    RV_SET_CSR(mstatus, old_mstatus & MSTATUS_MIE);
+
+    hbprobe_dedic_bench_swclk_seti();
+    info->cycles = end - start;
+    info->checksum = 1U;
+    if (info->bits != 0U && info->cycles != 0U && info->cpu_hz != 0U) {
+        info->cycles_per_bit_x1000 = (uint32_t)(((uint64_t)info->cycles * 1000ULL) / info->bits);
+        info->swclk_khz = (uint32_t)(((uint64_t)info->cpu_hz * info->bits) /
+                                     ((uint64_t)info->cycles * 1000ULL));
+    }
+
+    esp_err_t del_ret = dedic_gpio_del_bundle(bundle);
+    if (del_ret != ESP_OK) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_RESTORE_FAIL;
+    }
+    hbprobe_swd_io_mode_set(HBPROBE_SWD_IO_DEDICATED, DAP_DEFAULT_SWJ_CLOCK / 1000U);
+    if (!hbprobe_dedicated_io_enabled()) {
+        info->status |= HBPROBE_DEDIC_BENCH_STATUS_RESTORE_FAIL;
+    }
+}
+
 static void IRAM_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t iterations,
                                                  hbprobe_dedic_io_bench_info_t *info)
 {
@@ -2023,8 +2099,15 @@ static void IRAM_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t iterati
     info->iterations = iterations;
     info->bits = iterations * 32U;
     info->cpu_hz = hbprobe_clk_freq_hz(SOC_MOD_CLK_CPU);
+    info->current_core = (uint32_t)esp_cpu_get_core_id();
+    info->bench_gpio = PIN_SWCLK_GPIO;
     if (info->cpu_hz == 0U) {
         info->cpu_hz = CPU_CLOCK;
+    }
+
+    if (mode == HBPROBE_DEDIC_BENCH_MODE_GPIO48_TOGGLE_SETCLR) {
+        hbprobe_dedic_io_bench_run_gpio48(iterations, info);
+        return;
     }
 
     hbprobe_swd_io_mode_set(HBPROBE_SWD_IO_DEDICATED, DAP_DEFAULT_SWJ_CLOCK / 1000U);
@@ -2032,6 +2115,11 @@ static void IRAM_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t iterati
     info->dedicated_init_err = (int32_t)init_ret;
     info->dedicated_out_mask = hbprobe_dedicated_io_out_mask();
     info->dedicated_in_mask = hbprobe_dedicated_io_in_mask();
+    info->dedicated_core = hbprobe_dedicated_io_core_id();
+    info->swclk_out_sel = GPIO.func_out_sel_cfg[PIN_SWCLK_GPIO].out_sel;
+    info->swdio_out_sel = GPIO.func_out_sel_cfg[PIN_SWDIO_GPIO].out_sel;
+    info->swclk_output_enabled = (GPIO.enable.val & PIN_SWCLK_MASK) ? 1U : 0U;
+    info->swdio_output_enabled = (GPIO.enable.val & PIN_SWDIO_MASK) ? 1U : 0U;
     if (init_ret != ESP_OK) {
         info->status |= HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL;
         return;
@@ -2106,6 +2194,8 @@ static void IRAM_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t iterati
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
                                     HBPROBE_DEDIC_NRESET_MASK);
+    info->swclk_output_enabled = (GPIO.enable.val & PIN_SWCLK_MASK) ? 1U : 0U;
+    info->swdio_output_enabled = (GPIO.enable.val & PIN_SWDIO_MASK) ? 1U : 0U;
 
     info->cycles = end - start;
     info->checksum = checksum ^ swdio_level;

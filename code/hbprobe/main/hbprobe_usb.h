@@ -856,6 +856,13 @@ typedef struct __attribute__((packed)) {
     uint32_t dedicated_out_mask;
     uint32_t dedicated_in_mask;
     int32_t dedicated_init_err;
+    uint32_t current_core;
+    int32_t dedicated_core;
+    uint32_t swclk_out_sel;
+    uint32_t swdio_out_sel;
+    uint32_t swclk_output_enabled;
+    uint32_t swdio_output_enabled;
+    uint32_t bench_gpio;
 } hbprobe_dedic_io_bench_info_t;
 
 #define HBPROBE_DEDIC_IO_BENCH_MAGIC 0x4442494Fu

@@ -39,7 +39,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Capture HBProbe dedicated GPIO benchmark waveform.")
     parser.add_argument("--mode", default="toggle-setclr",
                         choices=["toggle-setclr", "toggle-writeall", "read-setclr",
-                                 "read-writeall", "write-writeall", "write-setclr-track"])
+                                 "read-writeall", "write-writeall", "write-setclr-track",
+                                 "gpio48-toggle-setclr"])
     parser.add_argument("--iterations", type=int, default=4096)
     parser.add_argument("--driver", default="auto")
     parser.add_argument("--channels", default="CH0,CH3,CH8,CH9")

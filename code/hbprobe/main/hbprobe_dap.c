@@ -568,7 +568,12 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
     if (mode == HBPROBE_SWD_IO_DEDICATED) {
         hbprobe_swd_spi_state_clear();
         hbprobe_dap_restore_swd_gpio(1);
-        if (hbprobe_dedicated_io_init() == ESP_OK) {
+        esp_err_t dedic_err = hbprobe_dedicated_io_init();
+        if (dedic_err != ESP_OK && hbprobe_dedicated_io_core_id() >= 0) {
+            hbprobe_dedicated_io_release();
+            dedic_err = hbprobe_dedicated_io_init();
+        }
+        if (dedic_err == ESP_OK) {
             hbprobe_dedicated_io_set_enabled(true);
             s_swd_io_mode = HBPROBE_SWD_IO_DEDICATED;
         } else {
@@ -1697,7 +1702,13 @@ void hbprobe_dap_init(void)
     }
     hbprobe_dap_port_setup();
     DAP_Setup();
-    hbprobe_swd_io_mode_set(HBPROBE_DEFAULT_SWD_IO_MODE, HBPROBE_DEFAULT_SWD_SPI_CLOCK_KHZ);
+    /*
+     * Dedicated GPIO bundles are CPU-core local. app_main runs before TinyUSB
+     * handles DAP traffic, so do not create the default dedicated bundle here.
+     * The first DAP_Connect/vendor mode command will initialize it on the task
+     * core that actually executes the SWD hot path.
+     */
+    s_swd_io_mode = HBPROBE_DEFAULT_SWD_IO_MODE;
 }
 
 size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,
