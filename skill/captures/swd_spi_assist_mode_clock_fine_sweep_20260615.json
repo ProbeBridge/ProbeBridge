@@ -1,0 +1,82 @@
+[
+  {
+    "label": "data34_spi26m",
+    "clock_khz": 26000,
+    "returncode": 0,
+    "ack": [
+      500,
+      0,
+      0,
+      0,
+      0
+    ],
+    "avg_cycles": 2349.282,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=500 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=500/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2349.282,2308,4022,6525.8,6411.1,11172.2\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.034,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi28m",
+    "clock_khz": 28000,
+    "returncode": 0,
+    "ack": [
+      500,
+      0,
+      0,
+      0,
+      0
+    ],
+    "avg_cycles": 2343.73,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=500 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=500/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2343.730,2301,3988,6510.4,6391.7,11077.8\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.038,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi30m",
+    "clock_khz": 30000,
+    "returncode": 0,
+    "ack": [
+      0,
+      0,
+      0,
+      500,
+      0
+    ],
+    "avg_cycles": 2318.796,
+    "last_data": "6b800077",
+    "stdout": "request=0x02 iterations=500 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=0/0/0/500/0 last_ack=0x08 last_data=0x6b800077\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2318.796,2271,3965,6441.1,6308.3,11013.9\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.040,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi32m",
+    "clock_khz": 32000,
+    "returncode": 0,
+    "ack": [
+      500,
+      0,
+      0,
+      0,
+      0
+    ],
+    "avg_cycles": 2343.342,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=500 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=500/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2343.342,2300,3998,6509.3,6388.9,11105.6\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.018,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi36m",
+    "clock_khz": 36000,
+    "returncode": 0,
+    "ack": [
+      500,
+      0,
+      0,
+      0,
+      0
+    ],
+    "avg_cycles": 2182.766,
+    "last_data": "d74048ef",
+    "stdout": "request=0x02 iterations=500 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=500/0/0/0/0 last_ack=0x01 last_data=0xd74048ef\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2182.766,2130,3788,6063.2,5916.7,10522.2\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.024,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  }
+]

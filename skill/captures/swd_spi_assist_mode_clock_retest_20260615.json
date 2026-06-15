@@ -1,0 +1,68 @@
+[
+  {
+    "label": "dedicated_10m",
+    "returncode": 0,
+    "elapsed_s": 1.5769574642181396,
+    "ack": null,
+    "avg_cycles": null,
+    "avg_ns": null,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=1000 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=1000/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=5 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,1733.081,1719,3456,4814.1,4775.0,9600.0\nrequest,298.559,292,1587,829.3,811.1,4408.3\nturnaround_ack,132.295,129,214,367.5,358.3,594.4\ndata_parity_turnaround,1209.352,1201,2928,3359.3,3336.1,8133.3\nmeasure_overhead,8.020,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data32_spi24m",
+    "returncode": 0,
+    "elapsed_s": 1.560316562652588,
+    "ack": null,
+    "avg_cycles": null,
+    "avg_ns": null,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=1000 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=1000/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=7 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2417.588,2379,3729,6715.5,6608.3,10358.3\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.021,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data33_spi24m",
+    "returncode": 0,
+    "elapsed_s": 1.578660488128662,
+    "ack": null,
+    "avg_cycles": null,
+    "avg_ns": null,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=1000 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=1000/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=8 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2417.766,2379,4021,6716.0,6608.3,11169.4\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.027,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi24m",
+    "returncode": 0,
+    "elapsed_s": 1.5561401844024658,
+    "ack": null,
+    "avg_cycles": null,
+    "avg_ns": null,
+    "last_data": "6ba02477",
+    "stdout": "request=0x02 iterations=1000 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=1000/0/0/0/0 last_ack=0x01 last_data=0x6ba02477\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2417.862,2364,4297,6716.3,6566.7,11936.1\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.022,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi40m",
+    "returncode": 0,
+    "elapsed_s": 1.5706896781921387,
+    "ack": null,
+    "avg_cycles": null,
+    "avg_ns": null,
+    "last_data": "d74048ef",
+    "stdout": "request=0x02 iterations=300 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=300/0/0/0/0 last_ack=0x01 last_data=0xd74048ef\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,2198.447,2145,3932,6106.8,5958.3,10922.2\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.017,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  },
+  {
+    "label": "data34_spi80m",
+    "returncode": 0,
+    "elapsed_s": 1.5646591186523438,
+    "ack": null,
+    "avg_cycles": null,
+    "avg_ns": null,
+    "last_data": "00000000",
+    "stdout": "request=0x02 iterations=300 status=0x00000000 timer=360000000Hz\nack ok/wait/fault/error/protocol=1/0/0/0/299 last_ack=0x07 last_data=0x00000000\nio_mode=9 dedicated=1 fast_clock=0 turnaround=1 idle=0\nphase,avg_cycles,min_cycles,max_cycles,avg_ns,min_ns,max_ns\ntotal,1914.743,1799,3597,5318.7,4997.2,9991.7\nrequest,0.000,0,0,0.0,0.0,0.0\nturnaround_ack,0.000,0,0,0.0,0.0,0.0\ndata_parity_turnaround,0.000,0,0,0.0,0.0,0.0\nmeasure_overhead,8.040,8,9,22.3,22.2,25.0\n",
+    "stderr": ""
+  }
+]

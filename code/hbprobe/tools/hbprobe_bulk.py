@@ -2803,11 +2803,16 @@ def swd_bench_transfer(dev, args):
 
 def swd_bench_transfer_generic(dev, args):
     restore_dedicated = (not args.skip_mode) and (not args.keep_mode)
+    mode_clock_khz = int(args.mode_clock_khz or args.clock_khz)
     if not args.skip_mode:
-        ctrl_set_swd_io_mode(dev, SWD_IO_MODES[args.mode], args.clock_khz)
+        init_mode = "dedicated" if args.mode_clock_khz and not args.skip_dap_init else args.mode
+        init_clock_khz = args.clock_khz if init_mode == "dedicated" else mode_clock_khz
+        ctrl_set_swd_io_mode(dev, SWD_IO_MODES[init_mode], init_clock_khz)
     try:
         if not args.skip_dap_init:
             dap_swd_init(dev, args.clock_khz * 1000, args.timeout_ms)
+        if not args.skip_mode and args.mode_clock_khz:
+            ctrl_set_swd_io_mode(dev, SWD_IO_MODES[args.mode], mode_clock_khz)
 
         result = dap_swd_bench_single_transfer(
             dev,
@@ -3371,7 +3376,9 @@ def main():
     parser.add_argument("--mode", default="dedicated",
                         help="SWD I/O mode, count/memcpy for la-bench-rx, or raw-memory benchmark mode")
     parser.add_argument("--clock-khz", type=int, default=10000,
-                        help="SWD SPI assist clock in kHz where applicable")
+                        help="CMSIS-DAP/SWD adapter clock in kHz")
+    parser.add_argument("--mode-clock-khz", type=int, default=0,
+                        help="for swd-bench-transfer-generic, set experimental SWD I/O mode clock separately")
     parser.add_argument("--sample-rate-hz", type=int, default=10_000_000,
                         help="LA PARLIO sample rate in Hz")
     parser.add_argument("--sample-rate", dest="sample_rate_hz", type=int,
