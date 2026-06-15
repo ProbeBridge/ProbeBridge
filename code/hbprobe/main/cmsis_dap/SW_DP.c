@@ -36,6 +36,20 @@
 
 static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 
+/*
+ * Keep SW_DP hot kernels out of IRAM by default while LA internal RAM pressure
+ * is being tuned. Set to 1 when revisiting high-speed SWD dedicated GPIO timing.
+ */
+#ifndef HBPROBE_SWD_HOT_CODE_IRAM
+#define HBPROBE_SWD_HOT_CODE_IRAM 0
+#endif
+
+#if HBPROBE_SWD_HOT_CODE_IRAM
+#define HBPROBE_SWD_HOT_ATTR IRAM_ATTR
+#else
+#define HBPROBE_SWD_HOT_ATTR
+#endif
+
 #define HBPROBE_SWD_TRACE_BUFFER_SIZE 128U
 #define HBPROBE_SWD_BENCH_MAGIC 0x5344424dU
 #define HBPROBE_SWD_BENCH_VERSION 1U
@@ -68,12 +82,12 @@ static uint32_t s_swd_bench_request_cycles;
 static uint32_t s_swd_bench_ack_cycles;
 static uint32_t s_swd_bench_data_cycles;
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_trace_tick(void)
+static inline uint32_t HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_tick(void)
 {
   return esp_cpu_get_cycle_count();
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_trace_is_idcode_read(uint32_t request)
+static inline bool HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_is_idcode_read(uint32_t request)
 {
   return (request & (DAP_TRANSFER_APnDP |
                      DAP_TRANSFER_RnW |
@@ -81,7 +95,7 @@ static inline bool IRAM_ATTR hbprobe_swd_trace_is_idcode_read(uint32_t request)
                      DAP_TRANSFER_A3)) == DAP_TRANSFER_RnW;
 }
 
-static inline void IRAM_ATTR hbprobe_swd_trace_put(uint16_t tag, uint16_t arg)
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_put(uint16_t tag, uint16_t arg)
 {
   if (!s_swd_trace_active) {
     return;
@@ -100,7 +114,7 @@ static inline void IRAM_ATTR hbprobe_swd_trace_put(uint16_t tag, uint16_t arg)
   }
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_trace_begin_if_armed(uint32_t request)
+static inline bool HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_begin_if_armed(uint32_t request)
 {
   if (!s_swd_trace_enabled || !s_swd_trace_armed_once || s_swd_trace_captured ||
       !hbprobe_swd_trace_is_idcode_read(request)) {
@@ -113,7 +127,7 @@ static inline bool IRAM_ATTR hbprobe_swd_trace_begin_if_armed(uint32_t request)
   return true;
 }
 
-static inline void IRAM_ATTR hbprobe_swd_trace_finish(uint8_t ack)
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_finish(uint8_t ack)
 {
   if (!s_swd_trace_active) {
     return;
@@ -456,7 +470,7 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
 #define DEDIC_SWDIO_FAST_IN()       hbprobe_dedicated_swdio_in()
 #define DEDIC_SWDIO_OUT_ENABLE()    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWDIO_MASK)
 #define DEDIC_SWDIO_OUT_DISABLE()   hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK)
-static void IRAM_ATTR __attribute__((noinline)) hbprobe_swd_dedicated_delay(uint32_t delay)
+static void HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) hbprobe_swd_dedicated_delay(uint32_t delay)
 {
   while (delay-- != 0U) {
     __NOP();
@@ -556,7 +570,7 @@ static void IRAM_ATTR __attribute__((noinline)) hbprobe_swd_dedicated_delay(uint
   DEDIC_WRITE_BIT_NODELAY(val >> (index), swdio_level, (base));                 \
 } while (0)
 
-static inline uint32_t IRAM_ATTR __attribute__((always_inline))
+static inline uint32_t HBPROBE_SWD_HOT_ATTR __attribute__((always_inline))
 hbprobe_swd_parity_inline(uint32_t value)
 {
   value ^= value >> 16U;
@@ -565,7 +579,7 @@ hbprobe_swd_parity_inline(uint32_t value)
   return (0x6996U >> (value & 0x0FU)) & 1U;
 }
 
-static inline uint32_t IRAM_ATTR __attribute__((always_inline))
+static inline uint32_t HBPROBE_SWD_HOT_ATTR __attribute__((always_inline))
 hbprobe_swd_write_lsb_bits_nodelay(uint32_t bits, uint32_t count, uint32_t out_base)
 {
   uint32_t low;
@@ -592,7 +606,7 @@ hbprobe_swd_write_lsb_bits_nodelay(uint32_t bits, uint32_t count, uint32_t out_b
   return last & 1U;
 }
 
-static inline uint32_t IRAM_ATTR __attribute__((always_inline))
+static inline uint32_t HBPROBE_SWD_HOT_ATTR __attribute__((always_inline))
 hbprobe_swd_read_lsb32_nodelay(uint32_t out_low, uint32_t out_high)
 {
   uint32_t value;
@@ -653,7 +667,7 @@ hbprobe_swd_read_lsb32_nodelay(uint32_t out_low, uint32_t out_high)
 //   data:   pointer to sequence bit data
 //   return: none
 #if ((DAP_SWD != 0) || (DAP_JTAG != 0))
-__WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
+__WEAK void HBPROBE_SWD_HOT_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
   uint32_t val;
   uint32_t n;
   uint32_t swdio_level;
@@ -723,7 +737,7 @@ __WEAK void IRAM_ATTR SWJ_Sequence (uint32_t count, const uint8_t *data) {
 //   swdi:   pointer to SWDIO captured data
 //   return: none
 #if (DAP_SWD != 0)
-__WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t *swdi) {
+__WEAK void HBPROBE_SWD_HOT_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t *swdi) {
   uint32_t val;
   uint32_t bit;
   uint32_t n, k;
@@ -824,7 +838,7 @@ __WEAK void IRAM_ATTR SWD_Sequence (uint32_t info, const uint8_t *swdo, uint8_t 
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
 #define SWD_TransferFunction(speed)     /**/                                    \
-static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) { \
+static uint8_t HBPROBE_SWD_HOT_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) { \
   uint32_t ack;                                                                 \
   uint32_t bit;                                                                 \
   uint32_t val;                                                                 \
@@ -1045,7 +1059,7 @@ static uint8_t IRAM_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) 
 
 SWD_TransferFunction(Slow)
 
-static uint8_t IRAM_ATTR SWD_TransferFastNoDelay(uint32_t request, uint32_t *data) {
+static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, uint32_t *data) {
   uint32_t ack;
   uint32_t bit;
   uint32_t val;
@@ -1219,7 +1233,7 @@ static uint8_t IRAM_ATTR SWD_TransferFastNoDelay(uint32_t request, uint32_t *dat
   return (uint8_t)ack;
 }
 
-static uint8_t IRAM_ATTR __attribute__((noinline)) SWD_TransferDedicSpiData32(uint32_t request, uint32_t *data) {
+static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicSpiData32(uint32_t request, uint32_t *data) {
   uint32_t ack;
   uint32_t bit;
   uint32_t val;
@@ -1378,7 +1392,7 @@ static uint8_t IRAM_ATTR __attribute__((noinline)) SWD_TransferDedicSpiData32(ui
   return (uint8_t)ack;
 }
 
-static uint8_t IRAM_ATTR SWD_TransferFastDelay(uint32_t request, uint32_t *data) {
+static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint32_t *data) {
   uint32_t ack;
   uint32_t bit;
   uint32_t val;
@@ -1614,7 +1628,7 @@ static uint8_t IRAM_ATTR SWD_TransferFastDelay(uint32_t request, uint32_t *data)
   return (uint8_t)ack;
 }
 
-static uint8_t IRAM_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
+static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFast(uint32_t request, uint32_t *data) {
   if ((DAP_Data.fast_clock == 0U) || (s_swd_trace_enabled != 0U)) {
     return SWD_TransferFastDelay(request, data);
   }
@@ -1845,7 +1859,7 @@ void hbprobe_swd_bench_generic_transfer(uint32_t request, uint32_t write_data,
 //   request: A[3:2] RnW APnDP
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
-__WEAK uint8_t IRAM_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
+__WEAK uint8_t HBPROBE_SWD_HOT_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
   uint8_t ack;
   hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();
 
