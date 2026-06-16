@@ -4532,12 +4532,13 @@ static void hbprobe_la_prle_pair_worker(void *arg)
 
 static bool hbprobe_la_prle_ensure_pair_workers(void)
 {
-    if (s_prle_pair_worker0 != NULL && s_prle_pair_worker1 != NULL) {
-        return true;
-    }
     if (s_prle_pair_worker0 != NULL) {
-        vTaskDelete(s_prle_pair_worker0);
-        s_prle_pair_worker0 = NULL;
+        if (s_prle_pair_worker1 != NULL) {
+            vTaskDelete(s_prle_pair_worker1);
+            s_prle_pair_worker1 = NULL;
+            memset(&s_prle_pair_ctx1, 0, sizeof(s_prle_pair_ctx1));
+        }
+        return true;
     }
     if (s_prle_pair_worker1 != NULL) {
         vTaskDelete(s_prle_pair_worker1);
@@ -4551,12 +4552,7 @@ static bool hbprobe_la_prle_ensure_pair_workers(void)
                                              &s_prle_pair_ctx0,
                                              HBPROBE_LA_PRLE_PAIR_TASK_PRIORITY,
                                              &s_prle_pair_worker0, 0);
-    BaseType_t ok1 = xTaskCreatePinnedToCore(hbprobe_la_prle_pair_worker,
-                                             "la_prle1", 3072,
-                                             &s_prle_pair_ctx1,
-                                             HBPROBE_LA_PRLE_PAIR_TASK_PRIORITY,
-                                             &s_prle_pair_worker1, 1);
-    if (ok0 == pdPASS && ok1 == pdPASS) {
+    if (ok0 == pdPASS) {
         return true;
     }
     if (s_prle_pair_worker0 != NULL) {
@@ -4669,9 +4665,9 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
     }
 
     esp_err_t encode_ret = ESP_OK;
-    if (s_prle_pair_worker0 != NULL && s_prle_pair_worker1 != NULL) {
+    if (s_prle_pair_worker0 != NULL) {
         TaskHandle_t owner = xTaskGetCurrentTaskHandle();
-        const uint32_t split_pair = active_pairs > 4U ? 4U : active_pairs;
+        const uint32_t split_pair = (active_pairs + 1U) / 2U;
         s_prle_pair_ctx0 = (hbprobe_la_prle_pair_prod_ctx_t) {
             .raw = raw,
             .group_count = group_count,
@@ -4684,7 +4680,7 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
             .stop = false,
             .result = ESP_OK,
         };
-        s_prle_pair_ctx1 = (hbprobe_la_prle_pair_prod_ctx_t) {
+        hbprobe_la_prle_pair_prod_ctx_t local_ctx = {
             .raw = raw,
             .group_count = group_count,
             .pair_begin = split_pair,
@@ -4703,9 +4699,8 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
             wait_count++;
             xTaskNotifyGive(s_prle_pair_worker0);
         }
-        if (s_prle_pair_ctx1.pair_begin < s_prle_pair_ctx1.pair_end) {
-            wait_count++;
-            xTaskNotifyGive(s_prle_pair_worker1);
+        if (local_ctx.pair_begin < local_ctx.pair_end) {
+            encode_ret = hbprobe_la_prle_pair_encode_range(&local_ctx);
         }
         uint32_t done = 0U;
         while (done < wait_count) {
@@ -4717,10 +4712,8 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
             done += count;
         }
         if (encode_ret == ESP_OK &&
-            (s_prle_pair_ctx0.result != ESP_OK ||
-             s_prle_pair_ctx1.result != ESP_OK)) {
-            encode_ret = s_prle_pair_ctx0.result != ESP_OK ?
-                s_prle_pair_ctx0.result : s_prle_pair_ctx1.result;
+            s_prle_pair_ctx0.result != ESP_OK) {
+            encode_ret = s_prle_pair_ctx0.result;
         }
     } else {
         hbprobe_la_prle_pair_prod_ctx_t ctx = {
