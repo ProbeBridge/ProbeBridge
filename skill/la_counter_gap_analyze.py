@@ -53,6 +53,28 @@ def extract_states(values: list[int], channels: list[int]) -> list[int]:
     return states
 
 
+def channel_stats(values: list[int], channels: list[int]) -> list[dict[str, object]]:
+    stats: list[dict[str, object]] = []
+    total = len(values)
+    for bit, ch in enumerate(channels):
+        mask = 1 << ch
+        edge_count = 0
+        if total >= 2:
+            edge_count = sum(1 for left, right in zip(values, values[1:])
+                             if (left ^ right) & mask)
+        high_count = sum(1 for value in values if value & mask)
+        stats.append({
+            "bit": bit,
+            "channel": ch,
+            "edge_count": edge_count,
+            "high_count": high_count,
+            "high_pct": (100.0 * high_count / total) if total else 0.0,
+            "first": 1 if (total and (values[0] & mask)) else 0,
+            "last": 1 if (total and (values[-1] & mask)) else 0,
+        })
+    return stats
+
+
 def make_runs(states: list[int], start: int, end: int) -> list[tuple[int, int, int, int]]:
     if start >= end:
         return []
@@ -135,6 +157,7 @@ def analyze(args: argparse.Namespace) -> dict[str, object]:
         "first_transition_errors": transition_errors[: int(args.show)],
         "first_long_runs": long_runs[: int(args.show)],
         "first_short_runs": short_runs[: int(args.show)],
+        "channel_stats": channel_stats(values[start:end], channels),
     }
     return result
 
@@ -176,6 +199,17 @@ def main() -> int:
         print("transition-error:", item)
     for item in result["first_long_runs"]:
         print("long-run:", item)
+    for item in result["channel_stats"]:
+        print(
+            "channel-stat:",
+            f"bit={item['bit']}",
+            f"ch={item['channel']}",
+            f"edges={item['edge_count']}",
+            f"high={item['high_count']}",
+            f"high_pct={item['high_pct']:.3f}",
+            f"first={item['first']}",
+            f"last={item['last']}",
+        )
     if args.json_output:
         with open(args.json_output, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2, sort_keys=True)
