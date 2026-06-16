@@ -445,7 +445,7 @@ static const gpio_num_t s_la_data_gpios[HBPROBE_LA_CHANNEL_COUNT] = {
     GPIO_NUM_39, GPIO_NUM_40, GPIO_NUM_41, GPIO_NUM_42,
     GPIO_NUM_43, GPIO_NUM_44, GPIO_NUM_45, GPIO_NUM_46,
     GPIO_NUM_47, GPIO_NUM_48, GPIO_NUM_49, GPIO_NUM_50,
-    GPIO_NUM_51, GPIO_NUM_52, GPIO_NUM_53, GPIO_NUM_54,
+    GPIO_NUM_52, GPIO_NUM_53, GPIO_NUM_54, GPIO_NUM_11,
 };
 
 static const gpio_num_t s_la_loopback_gpios[4] = {
@@ -456,7 +456,7 @@ static const gpio_num_t s_la_counter12_gpios[16] = {
     GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_28, GPIO_NUM_29,
     GPIO_NUM_30, GPIO_NUM_31, GPIO_NUM_32, GPIO_NUM_33,
     GPIO_NUM_20, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_6,
-    -1, -1, -1, -1,
+    GPIO_NUM_13, GPIO_NUM_14, GPIO_NUM_15, GPIO_NUM_12,
 };
 
 static const ledc_timer_t s_pattern_clock_timers[HBPROBE_LA_PATTERN_CLOCK_COUNT] = {

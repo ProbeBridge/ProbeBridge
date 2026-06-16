@@ -33,6 +33,10 @@ Counter12 pattern mapping:
 - `GPIO21 -> LA9 / GPIO48`
 - `GPIO22 -> LA10 / GPIO49`
 - `GPIO6 -> LA11 / GPIO50`
+- `GPIO13 -> LA12 / GPIO52`
+- `GPIO14 -> LA13 / GPIO53`
+- `GPIO15 -> LA14 / GPIO54`
+- `GPIO12 -> LA15 / GPIO11`
 - `GPIO23` is reserved for RX clock output.
 
 ## Common Commands

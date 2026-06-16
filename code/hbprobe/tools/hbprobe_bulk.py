@@ -2901,9 +2901,10 @@ def la_hw_pattern_start(args):
         )
     elif args.hw_kind == "counter12":
         print(
-            "pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6=PARLIO_TX 16-bit counter D0..D11; "
-            "connect GPIO26..33 to GPIO39..46 and GPIO20/21/22/6 to GPIO47..50 "
-            "for LA0..LA11"
+            "pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6,GPIO13,GPIO14,GPIO15,GPIO12="
+            "PARLIO_TX 16-bit bus; connect GPIO26..33 to GPIO39..46, "
+            "GPIO20/21/22/6 to GPIO47..50, GPIO13/14/15 to GPIO52..54, "
+            "and GPIO12 to GPIO11 for LA0..LA15"
         )
     elif args.hw_kind == "i2c":
         print(
