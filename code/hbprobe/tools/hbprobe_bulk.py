@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import array
+import json
 import os
 import subprocess
 import struct
@@ -2380,6 +2381,18 @@ def la_entropy_is_high(status, threshold_x1000):
     return False, "rle-useful"
 
 
+def write_capture_summary_json(path, summary):
+    if not path:
+        return
+    directory = os.path.dirname(path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(summary, f, indent=2, sort_keys=True)
+        f.write("\n")
+    print(f"capture-summary-json: {path}")
+
+
 def la_pack_bench(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     pattern = LA_PACK_PATTERNS[args.pack_pattern]
@@ -3470,6 +3483,10 @@ def la_capture_raw_buffer(args):
             f"isr_to_task_us={status.get('gpio_trigger_latency_isr_to_task_us')}",
         )
 
+    readback_bytes = 0
+    readback_offset = 0
+    raw_output_path = args.output or ""
+    sr_output_path = args.sr_output or ""
     if args.read_window != "none":
         if not readback_safe:
             print(
@@ -3478,7 +3495,16 @@ def la_capture_raw_buffer(args):
             )
             if args.output or args.sr_output:
                 raise SystemExit(3)
-            return
+            return {
+                "mode": "direct-psram-raw-buffer",
+                "status": status,
+                "validity": validity,
+                "readback_safe": False,
+                "readback_bytes": 0,
+                "readback_offset": 0,
+                "raw_output": raw_output_path,
+                "sr_output": sr_output_path,
+            }
         available = min(
             int(status.get("raw_mem_bytes_observed") or 0),
             int(status.get("raw_mem_payload_size") or 0),
@@ -3493,7 +3519,9 @@ def la_capture_raw_buffer(args):
                 offset &= ~7
             else:
                 offset = 0
+            readback_offset = offset
             raw = ctrl_la_raw_mem_read(dev, offset, read_len, args.control_chunk_size)
+            readback_bytes = len(raw)
             if args.output:
                 with open(args.output, "wb") as f:
                     f.write(raw)
@@ -3528,6 +3556,18 @@ def la_capture_raw_buffer(args):
         raise SystemExit(2)
     if no_data:
         raise SystemExit(2)
+    return {
+        "mode": "direct-psram-raw-buffer",
+        "status": status,
+        "validity": validity,
+        "readback_safe": bool(readback_safe),
+        "readback_bytes": readback_bytes,
+        "readback_offset": readback_offset,
+        "raw_output": raw_output_path,
+        "sr_output": sr_output_path,
+        "total_dma_bytes": total_dma_bytes,
+        "physical_overwritten": bool(physical_overwritten),
+    }
 
 
 def la_capture_auto(args):
@@ -3594,7 +3634,32 @@ def la_capture_auto(args):
             f"stop_guard_bytes={raw_stop_guard_bytes}",
             f"psram_full_overflow={raw_psram_full_overflow}",
         )
-        return la_capture_raw_buffer(raw_args)
+        result = la_capture_raw_buffer(raw_args)
+        summary = {
+            "command": "la-capture-auto",
+            "selected_mode": "direct-psram-raw-buffer",
+            "high_entropy": True,
+            "decision_reason": reason,
+            "probe_status": probe_status,
+            "capture_status": result.get("status") if result else None,
+            "requested_target_bytes": requested_target,
+            "target_bytes": int(raw_args.target_bytes),
+            "payload_bytes": raw_payload_bytes,
+            "stop_guard_bytes": raw_stop_guard_bytes,
+            "psram_full_overflow": bool(raw_psram_full_overflow),
+            "validity": result.get("validity") if result else "",
+            "readback_safe": bool(result.get("readback_safe")) if result else False,
+            "readback_bytes": int(result.get("readback_bytes") or 0) if result else 0,
+            "readback_offset": int(result.get("readback_offset") or 0) if result else 0,
+            "raw_output": result.get("raw_output") if result else "",
+            "sr_output": result.get("sr_output") if result else "",
+            "recommended_action": (
+                "capture_depth_exceeded_lower_sample_rate_or_increase_payload"
+                if raw_psram_full_overflow else "raw_buffer_capture_complete"
+            ),
+        }
+        write_capture_summary_json(args.summary_json, summary)
+        return result
 
     prle_args = argparse.Namespace(**vars(args))
     prle_args.mode = "direct-internal-pair"
@@ -3613,7 +3678,23 @@ def la_capture_auto(args):
         f"prle_output={prle_args.prle_output or ''}",
         f"sr_output={prle_args.sr_output or ''}",
     )
-    return la_parlio_rle_psram_bench(prle_args)
+    status = la_parlio_rle_psram_bench(prle_args)
+    summary = {
+        "command": "la-capture-auto",
+        "selected_mode": "pair-u64-prle-usb-stream",
+        "high_entropy": False,
+        "decision_reason": reason,
+        "probe_status": probe_status,
+        "capture_status": status,
+        "requested_target_bytes": int(prle_args.target_bytes),
+        "target_bytes": int(status.get("target_bytes") or prle_args.target_bytes),
+        "psram_full_overflow": False,
+        "prle_output": prle_args.prle_output or "",
+        "sr_output": prle_args.sr_output or "",
+        "recommended_action": "prle_capture_complete",
+    }
+    write_capture_summary_json(args.summary_json, summary)
+    return status
 
 
 def la_bench_gpio_trigger(args):
@@ -4608,6 +4689,8 @@ def main():
                         help="input raw BitScrambler file for la-raw-to-sr")
     parser.add_argument("--sr-output",
                         help="write a sigrok .sr file from raw-buffer readback or la-raw-to-sr")
+    parser.add_argument("--summary-json",
+                        help="write structured la-capture-auto result summary JSON")
     parser.add_argument("--sigrok-decode",
                         help="optional sigrok-cli decoder spec, e.g. spi:wordsize=8:cs=D0:clk=D1:mosi=D2")
     parser.add_argument("--read-bytes", type=int, default=64 * 1024,
