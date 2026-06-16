@@ -27,7 +27,8 @@ static const char *s_unique_id = "0001A0000000";
 static const char *s_version = "0.2.0";
 #define HBPROBE_DEFAULT_SWD_IO_MODE HBPROBE_SWD_IO_DEDICATED
 #define HBPROBE_DEFAULT_SWD_SPI_CLOCK_KHZ (DAP_DEFAULT_SWJ_CLOCK / 1000U)
-#define HBPROBE_SPI_PERIPH_SRC_FREQ_MAX (80U * 1000U * 1000U)
+#define HBPROBE_SPI_HS_CLK_FREQ_MAX (160U * 1000U * 1000U)
+#define HBPROBE_SPI_MST_CLK_FREQ_MAX (80U * 1000U * 1000U)
 #define HBPROBE_SWD_SPI_FAST_UPDATE_ON_SHAPE 1
 #define HBPROBE_SWD_SPI_READ_ACK_DATA_COMBINED 0
 #define HBPROBE_SWD_SPI_DUAL_PERIPH_RX32 1
@@ -75,6 +76,8 @@ static uint32_t s_swd_spi_actual_khz;
 static uint32_t s_swd_spi_read_actual_khz;
 static uint32_t s_swd_spi_clock_reg;
 static uint32_t s_swd_spi_source_pre_div = 2;
+static uint32_t s_swd_spi_source_hs_div = 1;
+static uint32_t s_swd_spi_source_mst_div = 2;
 static uint32_t s_swd_spi_tx_user_reg;
 static uint32_t s_swd_spi_rx_user_reg;
 static uint32_t s_swd_spi_ctrl_reg;
@@ -394,36 +397,95 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_req_ack(void)
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
-static uint32_t hbprobe_swd_spi_find_source_pre_div(uint32_t src_freq, uint32_t target_freq)
+typedef struct {
+    uint32_t hs_div;
+    uint32_t mst_div;
+    uint32_t periph_hz;
+    uint32_t actual_hz;
+    spi_ll_clock_val_t clock_reg;
+} hbprobe_swd_spi_clock_plan_t;
+
+static bool hbprobe_swd_spi_select_clock(uint32_t src_freq,
+                                         uint32_t target_freq,
+                                         hbprobe_swd_spi_clock_plan_t *plan)
 {
-    uint32_t min_div = ((src_freq / HBPROBE_SPI_PERIPH_SRC_FREQ_MAX) + 1U) & ~1U;
-    if (min_div < 2U) {
-        min_div = 2U;
+    if (src_freq == 0U || target_freq == 0U || plan == NULL) {
+        return false;
     }
 
-    uint32_t total_div = target_freq ? (src_freq / target_freq) : min_div;
-    uint32_t limit = total_div < SPI_LL_SRC_PRE_DIV_MAX ? total_div : SPI_LL_SRC_PRE_DIV_MAX;
-    for (uint32_t pre_div = min_div; pre_div <= limit; pre_div += 2U) {
-        if ((total_div % pre_div) != 0U) {
+    bool found = false;
+    uint32_t best_error = UINT32_MAX;
+    hbprobe_swd_spi_clock_plan_t best = {0};
+
+    for (uint32_t hs_div = 1U; hs_div <= 256U; ++hs_div) {
+        const uint32_t hs_hz = src_freq / hs_div;
+        if (hs_hz == 0U) {
+            break;
+        }
+        if (hs_hz > HBPROBE_SPI_HS_CLK_FREQ_MAX) {
             continue;
         }
-        if ((total_div / pre_div) > SPI_LL_PERIPH_CLK_DIV_MAX) {
-            continue;
+
+        for (uint32_t mst_div = 1U; mst_div <= 256U; ++mst_div) {
+            const uint32_t periph_hz = hs_hz / mst_div;
+            if (periph_hz == 0U) {
+                break;
+            }
+            if (periph_hz > HBPROBE_SPI_MST_CLK_FREQ_MAX) {
+                continue;
+            }
+
+            spi_ll_clock_val_t clock_reg = 0;
+            const int actual = spi_ll_master_cal_clock((int)periph_hz,
+                                                       (int)target_freq,
+                                                       128,
+                                                       &clock_reg);
+            if (actual <= 0) {
+                continue;
+            }
+            const uint32_t actual_hz = (uint32_t)actual;
+            const uint32_t error = (actual_hz > target_freq) ?
+                                   (actual_hz - target_freq) :
+                                   (target_freq - actual_hz);
+
+            if (!found || error < best_error ||
+                (error == best_error && periph_hz > best.periph_hz)) {
+                found = true;
+                best_error = error;
+                best = (hbprobe_swd_spi_clock_plan_t) {
+                    .hs_div = hs_div,
+                    .mst_div = mst_div,
+                    .periph_hz = periph_hz,
+                    .actual_hz = actual_hz,
+                    .clock_reg = clock_reg,
+                };
+                if (error == 0U && periph_hz >= target_freq * 2U) {
+                    /*
+                     * Prefer an exact clock with internal divide-by-2 or better
+                     * when available; otherwise keep searching so exact
+                     * clk_equ_sysclk candidates can still be found.
+                     */
+                    break;
+                }
+            }
         }
-        return pre_div;
     }
-    return min_div;
+
+    if (!found) {
+        return false;
+    }
+    *plan = best;
+    return true;
 }
 
 static void hbprobe_swd_spi_apply_source_clock(void)
 {
-    const uint32_t hs_div = s_swd_spi_source_pre_div / 2U;
     HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_clk_src_sel = 4;
-    HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_hs_clk_div_num = (hs_div ? hs_div : 1U) - 1U;
-    HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_mst_clk_div_num = 1U;
+    HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_hs_clk_div_num = s_swd_spi_source_hs_div - 1U;
+    HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_mst_clk_div_num = s_swd_spi_source_mst_div - 1U;
     HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi3_clk_src_sel = 4;
-    HP_SYS_CLKRST.peri_clk_ctrl117.reg_gpspi3_hs_clk_div_num = (hs_div ? hs_div : 1U) - 1U;
-    HP_SYS_CLKRST.peri_clk_ctrl117.reg_gpspi3_mst_clk_div_num = 1U;
+    HP_SYS_CLKRST.peri_clk_ctrl117.reg_gpspi3_hs_clk_div_num = s_swd_spi_source_hs_div - 1U;
+    HP_SYS_CLKRST.peri_clk_ctrl117.reg_gpspi3_mst_clk_div_num = s_swd_spi_source_mst_div - 1U;
     GPSPI2.clock.val = s_swd_spi_clock_reg;
     GPSPI3.clock.val = s_swd_spi_clock_reg;
 }
@@ -614,19 +676,26 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
                                                      ESP_CLK_TREE_SRC_FREQ_PRECISION_CACHED,
                                                      &source_hz);
     if (clk_err == ESP_OK && source_hz != 0U) {
-        s_swd_spi_source_pre_div = hbprobe_swd_spi_find_source_pre_div(source_hz, clock_hz);
-        const uint32_t periph_hz = source_hz / s_swd_spi_source_pre_div;
-        spi_ll_clock_val_t clock_reg = 0;
-        const int direct_hz = spi_ll_master_cal_clock((int)periph_hz, (int)clock_hz, 128, &clock_reg);
-        s_swd_spi_clock_reg = clock_reg;
-        if (direct_hz > 0) {
-            s_swd_spi_actual_khz = (uint32_t)direct_hz / 1000U;
-            s_swd_spi_read_actual_khz = (uint32_t)direct_hz / 1000U;
+        hbprobe_swd_spi_clock_plan_t plan = {0};
+        if (hbprobe_swd_spi_select_clock(source_hz, clock_hz, &plan)) {
+            s_swd_spi_source_hs_div = plan.hs_div;
+            s_swd_spi_source_mst_div = plan.mst_div;
+            s_swd_spi_source_pre_div = plan.hs_div * plan.mst_div;
+            s_swd_spi_clock_reg = plan.clock_reg;
+            s_swd_spi_actual_khz = plan.actual_hz / 1000U;
+            s_swd_spi_read_actual_khz = plan.actual_hz / 1000U;
+        } else {
+            s_swd_spi_source_hs_div = 1U;
+            s_swd_spi_source_mst_div = 2U;
+            s_swd_spi_source_pre_div = 2U;
+            s_swd_spi_clock_reg = GPSPI3.clock.val;
         }
         hbprobe_swd_spi_apply_source_clock();
     } else {
         s_swd_spi_clock_reg = GPSPI3.clock.val;
         s_swd_spi_source_pre_div = 2U;
+        s_swd_spi_source_hs_div = 1U;
+        s_swd_spi_source_mst_div = 2U;
     }
     hbprobe_swd_spi_prepare_fast_regs();
     (void)hbprobe_swd_spi2_prepare_rx32();
@@ -634,8 +703,9 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
     s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
     s_swd_spi_init_err = err;
     hbprobe_dap_restore_swd_gpio(1);
-    ESP_LOGI(TAG, "SWD SPI3 sequence accelerator ready at out=%" PRIu32 " Hz/%" PRIu32 " kHz in=%" PRIu32 " Hz/%" PRIu32 " kHz prediv=%" PRIu32 " clkreg=0x%08" PRIx32,
+    ESP_LOGI(TAG, "SWD SPI3 sequence accelerator ready at out=%" PRIu32 " Hz/%" PRIu32 " kHz in=%" PRIu32 " Hz/%" PRIu32 " kHz hs=%" PRIu32 " mst=%" PRIu32 " prediv=%" PRIu32 " clkreg=0x%08" PRIx32,
              clock_hz, s_swd_spi_actual_khz, read_clock_hz, s_swd_spi_read_actual_khz,
+             s_swd_spi_source_hs_div, s_swd_spi_source_mst_div,
              s_swd_spi_source_pre_div, s_swd_spi_clock_reg);
     return err;
 }
@@ -810,6 +880,10 @@ void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status)
         .dedicated_out_mask = hbprobe_dedicated_io_out_mask(),
         .dedicated_in_mask = hbprobe_dedicated_io_in_mask(),
         .dedicated_init_err = (int32_t)hbprobe_dedicated_io_init_error(),
+        .source_hs_div = s_swd_spi_source_hs_div,
+        .source_mst_div = s_swd_spi_source_mst_div,
+        .source_pre_div = s_swd_spi_source_pre_div,
+        .clock_reg = s_swd_spi_clock_reg,
     };
 }
 

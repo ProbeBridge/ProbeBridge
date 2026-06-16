@@ -48,6 +48,10 @@ typedef struct __attribute__((packed)) {
     uint32_t dedicated_out_mask;
     uint32_t dedicated_in_mask;
     int32_t dedicated_init_err;
+    uint32_t source_hs_div;
+    uint32_t source_mst_div;
+    uint32_t source_pre_div;
+    uint32_t clock_reg;
 } hbprobe_swd_spi_status_t;
 
 typedef enum {

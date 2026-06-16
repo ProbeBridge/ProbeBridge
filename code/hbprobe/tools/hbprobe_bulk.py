@@ -187,7 +187,7 @@ USB_DEBUG_STATUS_FMT = "<IHH" + ("I" * 17)
 USB_DEBUG_STATUS_MAGIC = 0x48425547
 USB_DWC2_STATUS_FMT = "<IHH" + ("I" * 37)
 USB_DWC2_STATUS_MAGIC = 0x48445532
-SWD_STATUS_FMT = "<" + "I" * 35
+SWD_STATUS_FMT = "<" + "I" * 39
 SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
@@ -565,7 +565,8 @@ def ctrl_swd_status(dev):
         "last_read_value_hi", "read_actual_khz", "io_mode", "read_32_calls",
         "write_32_calls", "byte_data_fail", "last_read_transform",
         "dedicated_enabled", "dedicated_out_mask", "dedicated_in_mask",
-        "dedicated_init_err",
+        "dedicated_init_err", "source_hs_div", "source_mst_div",
+        "source_pre_div", "clock_reg",
     )
     return dict(zip(keys, values))
 
