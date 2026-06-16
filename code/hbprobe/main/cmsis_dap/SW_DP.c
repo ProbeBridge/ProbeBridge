@@ -542,6 +542,8 @@ static void HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) hbprobe_swd_dedicated
   (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK)
 #define DEDIC_OUT_STATE(base, swdio_level)                                      \
   ((base) | (((swdio_level) & 1U) ? HBPROBE_DEDIC_SWDIO_MASK : 0U))
+#define DEDIC_MARKER_BASE(base)                                                 \
+  ((base) | HBPROBE_DEDIC_MARKER_MASK)
 #define DEDIC_WRITE_BIT_NODELAY(bit, level, base) do {                          \
   uint32_t _swdio_bit = (bit) & 1U;                                             \
   uint32_t _out_low = DEDIC_OUT_STATE((base), _swdio_bit);                      \
@@ -1066,29 +1068,39 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   uint32_t parity;
   uint32_t n;
   uint32_t swdio_level = 1U;
-  uint32_t out_base = hbprobe_dedicated_read_out() & ~DEDIC_OUT_BASE_MASK;
   const bool trace_active = false;
   bool bench_active = s_swd_bench_phase_active != 0U;
   uint32_t bench_phase_start = bench_active ? hbprobe_swd_trace_tick() : 0U;
+  if (bench_active) {
+    HBPROBE_SWD_STAGE_SET();
+  }
+  uint32_t out_base = hbprobe_dedicated_read_out() & ~DEDIC_OUT_BASE_MASK;
+  const uint32_t marker_base = DEDIC_MARKER_BASE(out_base);
 
   /* Packet Request */
+  if (bench_active) {
+    HBPROBE_SWD_MARKER_SET();
+  }
   parity = 0U;
-  DEDIC_WRITE_BIT_NODELAY(1U, swdio_level, out_base);          /* Start Bit */
+  DEDIC_WRITE_BIT_NODELAY(1U, swdio_level, bench_active ? marker_base : out_base);          /* Start Bit */
   bit = (request >> 0) & 1U;
-  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, out_base);         /* APnDP Bit */
+  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, bench_active ? marker_base : out_base);         /* APnDP Bit */
   parity += bit;
   bit = (request >> 1) & 1U;
-  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, out_base);         /* RnW Bit */
+  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, bench_active ? marker_base : out_base);         /* RnW Bit */
   parity += bit;
   bit = (request >> 2) & 1U;
-  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, out_base);         /* A2 Bit */
+  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, bench_active ? marker_base : out_base);         /* A2 Bit */
   parity += bit;
   bit = (request >> 3) & 1U;
-  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, out_base);         /* A3 Bit */
+  DEDIC_WRITE_BIT_NODELAY(bit, swdio_level, bench_active ? marker_base : out_base);         /* A3 Bit */
   parity += bit;
-  DEDIC_WRITE_BIT_NODELAY(parity, swdio_level, out_base);      /* Parity Bit */
-  DEDIC_WRITE_BIT_NODELAY(0U, swdio_level, out_base);          /* Stop Bit */
-  DEDIC_WRITE_BIT_NODELAY(1U, swdio_level, out_base);          /* Park Bit */
+  DEDIC_WRITE_BIT_NODELAY(parity, swdio_level, bench_active ? marker_base : out_base);      /* Parity Bit */
+  DEDIC_WRITE_BIT_NODELAY(0U, swdio_level, bench_active ? marker_base : out_base);          /* Stop Bit */
+  DEDIC_WRITE_BIT_NODELAY(1U, swdio_level, bench_active ? marker_base : out_base);          /* Park Bit */
+  if (bench_active) {
+    HBPROBE_SWD_MARKER_CLR();
+  }
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_REQUEST_END, (uint16_t)(parity & 1U));
   }
@@ -1101,29 +1113,39 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_TURNAROUND_START, (uint16_t)DAP_Data.swd_conf.turnaround);
   }
+  if (bench_active) {
+    HBPROBE_SWD_MARKER_SET();
+  }
   DEDIC_SWDIO_OUT_DISABLE();
   for (n = DAP_Data.swd_conf.turnaround; n; n--) {
-    DEDIC_CLOCK_CYCLE_NODELAY(out_base, swdio_level);
+    DEDIC_CLOCK_CYCLE_NODELAY(bench_active ? marker_base : out_base, swdio_level);
   }
 
   /* Acknowledge response */
-  DEDIC_READ_BIT_NODELAY(bit, out_base, swdio_level);
+  DEDIC_READ_BIT_NODELAY(bit, bench_active ? marker_base : out_base, swdio_level);
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_SAMPLE, (uint16_t)((0U << 8) | (bit & 1U)));
   }
   ack  = bit << 0;
-  DEDIC_READ_BIT_NODELAY(bit, out_base, swdio_level);
+  DEDIC_READ_BIT_NODELAY(bit, bench_active ? marker_base : out_base, swdio_level);
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_SAMPLE, (uint16_t)((1U << 8) | (bit & 1U)));
   }
   ack |= bit << 1;
-  DEDIC_READ_BIT_NODELAY(bit, out_base, swdio_level);
+  DEDIC_READ_BIT_NODELAY(bit, bench_active ? marker_base : out_base, swdio_level);
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_SAMPLE, (uint16_t)((2U << 8) | (bit & 1U)));
   }
   ack |= bit << 2;
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_ACK_VALUE, (uint16_t)ack);
+  }
+  if (bench_active) {
+    HBPROBE_SWD_MARKER_CLR();
+    HBPROBE_SWD_MARKER_SET();
+    const volatile bool ack_ok_marker = (ack == DAP_TRANSFER_OK);
+    (void)ack_ok_marker;
+    HBPROBE_SWD_MARKER_CLR();
   }
   if (bench_active) {
     s_swd_bench_ack_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
@@ -1135,13 +1157,20 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
       if (trace_active) {
         hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_DATA_START, 0U);
       }
-      val = hbprobe_swd_read_lsb32_nodelay(DEDIC_OUT_STATE(out_base, swdio_level),
-                                           DEDIC_OUT_STATE(out_base, swdio_level) |
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_SET();
+      }
+      val = hbprobe_swd_read_lsb32_nodelay(DEDIC_OUT_STATE(bench_active ? marker_base : out_base, swdio_level),
+                                           DEDIC_OUT_STATE(bench_active ? marker_base : out_base, swdio_level) |
                                              HBPROBE_DEDIC_SWCLK_MASK);
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_CLR();
+        HBPROBE_SWD_MARKER_SET();
+      }
       if (trace_active) {
         hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_DATA_END, (uint16_t)(val & 0xFFFFU));
       }
-      DEDIC_READ_BIT_NODELAY(bit, out_base, swdio_level);
+      DEDIC_READ_BIT_NODELAY(bit, bench_active ? marker_base : out_base, swdio_level);
       parity = hbprobe_swd_parity_inline(val);
       if (trace_active) {
         hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_PARITY_CHECK,
@@ -1150,22 +1179,45 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
       if ((parity ^ bit) & 1U) {
         ack = DAP_TRANSFER_ERROR;
       }
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_CLR();
+      }
       if (data) {
         *data = val;
       }
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_SET();
+      }
       for (n = DAP_Data.swd_conf.turnaround; n; n--) {
-        DEDIC_CLOCK_CYCLE_NODELAY(out_base, swdio_level);
+        DEDIC_CLOCK_CYCLE_NODELAY(bench_active ? marker_base : out_base, swdio_level);
       }
       DEDIC_SWDIO_OUT_ENABLE();
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_CLR();
+      }
     } else {
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_SET();
+      }
       for (n = DAP_Data.swd_conf.turnaround; n; n--) {
-        DEDIC_CLOCK_CYCLE_NODELAY(out_base, swdio_level);
+        DEDIC_CLOCK_CYCLE_NODELAY(bench_active ? marker_base : out_base, swdio_level);
       }
       DEDIC_SWDIO_OUT_ENABLE();
       val = *data;
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_CLR();
+        HBPROBE_SWD_MARKER_SET();
+      }
       parity = hbprobe_swd_parity_inline(val);
-      swdio_level = hbprobe_swd_write_lsb_bits_nodelay(val, 32U, out_base);
-      DEDIC_WRITE_BIT_NODELAY(parity, swdio_level, out_base);
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_CLR();
+        HBPROBE_SWD_MARKER_SET();
+      }
+      swdio_level = hbprobe_swd_write_lsb_bits_nodelay(val, 32U, bench_active ? marker_base : out_base);
+      DEDIC_WRITE_BIT_NODELAY(parity, swdio_level, bench_active ? marker_base : out_base);
+      if (bench_active) {
+        HBPROBE_SWD_MARKER_CLR();
+      }
     }
 
     if (bench_active) {
@@ -1185,6 +1237,9 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     }
     swdio_level = 1U;
     hbprobe_dedicated_write_all(DEDIC_OUT_STATE(out_base, swdio_level) | HBPROBE_DEDIC_SWCLK_MASK);
+    if (bench_active) {
+      HBPROBE_SWD_STAGE_CLR();
+    }
     if (trace_active) {
       hbprobe_swd_trace_finish((uint8_t)ack);
     }
@@ -1210,6 +1265,9 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     swdio_level = 1U;
     hbprobe_dedicated_write_all(DEDIC_OUT_STATE(out_base, swdio_level) | HBPROBE_DEDIC_SWCLK_MASK);
     if (bench_active) {
+      HBPROBE_SWD_STAGE_CLR();
+    }
+    if (bench_active) {
       s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     }
     if (trace_active) {
@@ -1224,6 +1282,9 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   DEDIC_SWDIO_OUT_ENABLE();
   swdio_level = 1U;
   hbprobe_dedicated_write_all(DEDIC_OUT_STATE(out_base, swdio_level) | HBPROBE_DEDIC_SWCLK_MASK);
+  if (bench_active) {
+    HBPROBE_SWD_STAGE_CLR();
+  }
   if (bench_active) {
     s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
   }
@@ -1264,6 +1325,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicS
     bench_phase_start = hbprobe_swd_trace_tick();
   }
 
+  HBPROBE_SWD_MARKER_SET();
   parity = 0U;
   DEDIC_WRITE_BIT_FAST_TRACK(1U, swdio_level);                /* Start Bit */
   bit = (request >> 0) & 1U;
@@ -1281,6 +1343,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicS
   DEDIC_WRITE_BIT_FAST_TRACK(parity, swdio_level);            /* Parity Bit */
   DEDIC_WRITE_BIT_FAST_TRACK(0U, swdio_level);                /* Stop Bit */
   DEDIC_WRITE_BIT_FAST_TRACK(1U, swdio_level);                /* Park Bit */
+  HBPROBE_SWD_MARKER_CLR();
   if (bench_active) {
     s_swd_bench_request_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     bench_phase_start = hbprobe_swd_trace_tick();
@@ -1300,21 +1363,22 @@ static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicS
   DEDIC_READ_BIT_FAST(bit);
   ack |= bit << 2;
   HBPROBE_SWD_MARKER_CLR();
+  HBPROBE_SWD_MARKER_SET();
+  const bool ack_ok = (ack == DAP_TRANSFER_OK);
+  HBPROBE_SWD_MARKER_CLR();
   if (bench_active) {
     s_swd_bench_ack_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     bench_phase_start = hbprobe_swd_trace_tick();
   }
 
-  if (ack == DAP_TRANSFER_OK) {
-    HBPROBE_SWD_MARKER_SET();
+  if (ack_ok) {
     if (!hbprobe_swd_spi_bits_in_dedicated(spi_bit_count, &spi_bits_value)) {
-      HBPROBE_SWD_MARKER_CLR();
       ack = DAP_TRANSFER_ERROR;
       val = 0U;
     } else {
-      HBPROBE_SWD_MARKER_CLR();
       val = (uint32_t)spi_bits_value;
     }
+    HBPROBE_SWD_MARKER_SET();
     if (spi_bit_count >= 33U) {
       bit = (uint32_t)((spi_bits_value >> 32) & 1U);
     } else {
@@ -1324,9 +1388,11 @@ static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicS
     if ((parity ^ bit) & 1U) {
       ack = DAP_TRANSFER_ERROR;
     }
+    HBPROBE_SWD_MARKER_CLR();
     if (data) {
       *data = val;
     }
+    HBPROBE_SWD_MARKER_SET();
     n = DAP_Data.swd_conf.turnaround;
     if (spi_bit_count >= 34U && n != 0U) {
       n--;
@@ -1335,6 +1401,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicS
       DEDIC_CLOCK_CYCLE_FAST();
     }
     DEDIC_SWDIO_OUT_ENABLE();
+    HBPROBE_SWD_MARKER_CLR();
 
     if (bench_active) {
       s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;

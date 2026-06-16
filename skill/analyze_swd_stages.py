@@ -12,11 +12,15 @@ from analyze_swd_timing import channel_edges, level, load_sr
 
 
 STAGE_NAMES = [
-    "request_or_reqack",
-    "ack_unpack_or_data_prep",
-    "data_spi_route",
-    "data_done_to_parity",
-    "parity_to_output_restore",
+    "request",
+    "turnaround_ack",
+    "ack_decode",
+    "io_to_spi_launch",
+    "rdata_spi_wait",
+    "spi_to_io_fifo_route",
+    "data_unpack",
+    "parity_decode",
+    "turnaround_out_restore",
 ]
 
 PHASE_RANGES = [

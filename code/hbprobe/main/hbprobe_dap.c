@@ -1305,10 +1305,16 @@ bool IRAM_ATTR hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *b
         return false;
     }
 
+    HBPROBE_SWD_MARKER_SET();
     hbprobe_dap_connect_swd_spi_rx_from_dedicated();
     s_swd_spi_rx32_prepared = false;
     GPSPI3.cmd.usr = 1;
-    if (!hbprobe_swd_spi_wait_idle()) {
+    HBPROBE_SWD_MARKER_CLR();
+
+    HBPROBE_SWD_MARKER_SET();
+    const bool idle_ok = hbprobe_swd_spi_wait_idle();
+    HBPROBE_SWD_MARKER_CLR();
+    if (!idle_ok) {
         hbprobe_dap_connect_swd_dedicated_input_from_spi_rx();
         s_swd_spi_read_bits_fail++;
         s_swd_spi_byte_data_fail++;
@@ -1316,12 +1322,15 @@ bool IRAM_ATTR hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *b
         return false;
     }
 
+    HBPROBE_SWD_MARKER_SET();
     const uint32_t rx_words[2] = {
         GPSPI3.data_buf[0].buf,
         GPSPI3.data_buf[1].buf,
     };
     hbprobe_dap_connect_swd_dedicated_input_from_spi_rx();
+    HBPROBE_SWD_MARKER_CLR();
 
+    HBPROBE_SWD_MARKER_SET();
     const uint64_t value = hbprobe_swd_spi_unpack_rx_32_34_fast(rx_words[0], rx_words[1], bit_count);
     *bits = value;
     s_swd_spi_last_read_count = bit_count;
@@ -1330,6 +1339,7 @@ bool IRAM_ATTR hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *b
     s_swd_spi_last_read_transform = 3U;
     s_swd_spi_read_bits_ok++;
     s_swd_spi_last_err = ESP_OK;
+    HBPROBE_SWD_MARKER_CLR();
     return true;
 }
 

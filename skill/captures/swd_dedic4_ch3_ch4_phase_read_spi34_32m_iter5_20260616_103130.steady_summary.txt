@@ -1,0 +1,9 @@
+request: n=4 min=600.0ns median=618.0ns max=644.0ns
+turnaround_ack: n=4 min=324.0ns median=328.0ns max=352.0ns
+ack_decode: n=4 min=24.0ns median=24.0ns max=24.0ns
+io_to_spi_launch: n=4 min=560.0ns median=582.0ns max=664.0ns
+rdata_spi_wait: n=4 min=1232.0ns median=1266.0ns max=1276.0ns
+spi_to_io_fifo_route: n=4 min=424.0ns median=432.0ns max=448.0ns
+data_unpack: n=4 min=212.0ns median=220.0ns max=228.0ns
+parity_decode: n=4 min=44.0ns median=46.0ns max=56.0ns
+turnaround_out_restore: n=4 min=64.0ns median=64.0ns max=64.0ns

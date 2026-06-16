@@ -1,0 +1,112 @@
+sr=skill\captures\swd_dedic4_ch3_ch4_phase_read_spi34_32m_iter5_20260616_103130.sr
+samples=2001120 samplerate=250.000MHz
+channels transfer=CH3 stage=CH4 swclk=CH9
+windows transfer=6 stage=46 swclk_rising=382
+CH3_high: n=6 min=4160.0ns median=4248.0ns max=148052.0ns
+CH3_low: n=5 min=420.0ns median=460.0ns max=3039792.0ns
+CH3_period: n=5 median=4772.0ns freq=0.210MHz
+CH4_high: n=46 min=24.0ns median=424.0ns max=59336.0ns
+CH4_low: n=45 min=20.0ns median=36.0ns max=3034004.0ns
+CH4_period: n=45 median=596.0ns freq=1.678MHz
+transfer[0] start=77.444us width=15.852us swclk_edges=0 stage_pulses=1
+  request: width=15852.0ns prev_gap=n/a next_gap=516032.0ns
+transfer[1] start=3133.088us width=148.052us swclk_edges=46 stage_pulses=9
+  request: width=59336.0ns prev_gap=2106532.0ns next_gap=11880.0ns
+  turnaround_ack: width=29684.0ns prev_gap=8440.0ns next_gap=12884.0ns
+  ack_decode: width=3356.0ns prev_gap=8484.0ns next_gap=9500.0ns
+  io_to_spi_launch: width=700.0ns prev_gap=20588.0ns next_gap=52.0ns
+  rdata_spi_wait: width=1224.0ns prev_gap=21308.0ns next_gap=48736.0ns
+  spi_to_io_fifo_route: width=424.0ns prev_gap=264.0ns next_gap=48248.0ns
+  data_unpack: width=280.0ns prev_gap=764.0ns next_gap=47892.0ns
+  parity_decode: width=56.0ns prev_gap=12888.0ns next_gap=35992.0ns
+  turnaround_out_restore: width=5972.0ns prev_gap=22184.0ns next_gap=20780.0ns
+transfer[2] start=3293.340us width=4.312us swclk_edges=46 stage_pulses=9
+  request: width=628.0ns prev_gap=48888.0ns next_gap=124.0ns
+  turnaround_ack: width=328.0ns prev_gap=84.0ns next_gap=980.0ns
+  ack_decode: width=24.0ns prev_gap=64.0ns next_gap=928.0ns
+  io_to_spi_launch: width=664.0ns prev_gap=296.0ns next_gap=56.0ns
+  rdata_spi_wait: width=1276.0ns prev_gap=980.0ns next_gap=1612.0ns
+  spi_to_io_fifo_route: width=436.0ns prev_gap=280.0ns next_gap=1144.0ns
+  data_unpack: width=228.0ns prev_gap=740.0ns next_gap=892.0ns
+  parity_decode: width=56.0ns prev_gap=1056.0ns next_gap=748.0ns
+  turnaround_out_restore: width=64.0ns prev_gap=1148.0ns next_gap=648.0ns
+transfer[3] start=3298.112us width=4.184us swclk_edges=46 stage_pulses=9
+  request: width=608.0ns prev_gap=1808.0ns next_gap=124.0ns
+  turnaround_ack: width=352.0ns prev_gap=68.0ns next_gap=896.0ns
+  ack_decode: width=24.0ns prev_gap=72.0ns next_gap=848.0ns
+  io_to_spi_launch: width=588.0ns prev_gap=300.0ns next_gap=56.0ns
+  rdata_spi_wait: width=1232.0ns prev_gap=908.0ns next_gap=1592.0ns
+  spi_to_io_fifo_route: width=448.0ns prev_gap=236.0ns next_gap=1112.0ns
+  data_unpack: width=212.0ns prev_gap=704.0ns next_gap=880.0ns
+  parity_decode: width=48.0ns prev_gap=1024.0ns next_gap=724.0ns
+  turnaround_out_restore: width=64.0ns prev_gap=1104.0ns next_gap=628.0ns
+transfer[4] start=3302.740us width=4.172us swclk_edges=46 stage_pulses=9
+  request: width=644.0ns prev_gap=1744.0ns next_gap=128.0ns
+  turnaround_ack: width=328.0ns prev_gap=64.0ns next_gap=868.0ns
+  ack_decode: width=24.0ns prev_gap=64.0ns next_gap=816.0ns
+  io_to_spi_launch: width=560.0ns prev_gap=292.0ns next_gap=52.0ns
+  rdata_spi_wait: width=1256.0ns prev_gap=872.0ns next_gap=1544.0ns
+  spi_to_io_fifo_route: width=424.0ns prev_gap=272.0ns next_gap=1084.0ns
+  data_unpack: width=224.0ns prev_gap=716.0ns next_gap=840.0ns
+  parity_decode: width=44.0ns prev_gap=1032.0ns next_gap=704.0ns
+  turnaround_out_restore: width=64.0ns prev_gap=1108.0ns next_gap=608.0ns
+transfer[5] start=3307.332us width=4.160us swclk_edges=46 stage_pulses=9
+  request: width=600.0ns prev_gap=1728.0ns next_gap=120.0ns
+  turnaround_ack: width=324.0ns prev_gap=68.0ns next_gap=884.0ns
+  ack_decode: width=24.0ns prev_gap=64.0ns next_gap=832.0ns
+  io_to_spi_launch: width=576.0ns prev_gap=292.0ns next_gap=52.0ns
+  rdata_spi_wait: width=1276.0ns prev_gap=888.0ns next_gap=n/a
+  spi_to_io_fifo_route: width=428.0ns prev_gap=284.0ns next_gap=n/a
+  data_unpack: width=216.0ns prev_gap=732.0ns next_gap=n/a
+  parity_decode: width=44.0ns prev_gap=1052.0ns next_gap=n/a
+  turnaround_out_restore: width=64.0ns prev_gap=1128.0ns next_gap=n/a
+transfer_width: n=6 min=4160.0ns median=4248.0ns max=148052.0ns
+transfer_gap: n=5 min=420.0ns median=460.0ns max=3039792.0ns
+transfer_swclk_edges: min=0 median=46.0 max=46
+phase_request_period: n=35 min=64.0ns median=80.0ns max=11876.0ns
+phase_request_high: n=40 min=36.0ns median=50.0ns max=14392.0ns
+phase_request_low: n=40 min=20.0ns median=28.0ns max=5968.0ns
+phase_request_duty_pct: n=40 min=49.6 median=61.9 max=99.9
+phase_turnaround_ack_period: n=15 min=64.0ns median=68.0ns max=11788.0ns
+phase_turnaround_ack_high: n=20 min=28.0ns median=32.0ns max=21332.0ns
+phase_turnaround_ack_low: n=20 min=8.0ns median=32.0ns max=9236.0ns
+phase_turnaround_ack_duty_pct: n=20 min=0.9 median=50.0 max=100.0
+phase_data_period: n=155 min=28.0ns median=32.0ns max=32.0ns
+phase_data_high: n=160 min=16.0ns median=20.0ns max=24.0ns
+phase_data_low: n=160 min=8.0ns median=12.0ns max=12.0ns
+phase_data_duty_pct: n=160 min=57.1 median=62.5 max=75.0
+phase_parity_period: n=0
+phase_parity_high: n=5 min=16.0ns median=20.0ns max=20.0ns
+phase_parity_low: n=5 min=8.0ns median=12.0ns max=12.0ns
+phase_parity_duty_pct: n=5 min=57.1 median=62.5 max=71.4
+phase_turnaround_out_period: n=0
+phase_turnaround_out_high: n=4 min=1752.0ns median=1798.0ns max=48908.0ns
+phase_turnaround_out_low: n=0
+phase_turnaround_out_duty_pct: n=0
+request_width: n=6 min=600.0ns median=636.0ns max=59336.0ns
+request_prev_swclk_gap: n=5 min=1728.0ns median=1808.0ns max=2106532.0ns
+request_next_swclk_gap: n=6 min=120.0ns median=126.0ns max=516032.0ns
+turnaround_ack_width: n=5 min=324.0ns median=328.0ns max=29684.0ns
+turnaround_ack_prev_swclk_gap: n=5 min=64.0ns median=68.0ns max=8440.0ns
+turnaround_ack_next_swclk_gap: n=5 min=868.0ns median=896.0ns max=12884.0ns
+ack_decode_width: n=5 min=24.0ns median=24.0ns max=3356.0ns
+ack_decode_prev_swclk_gap: n=5 min=64.0ns median=64.0ns max=8484.0ns
+ack_decode_next_swclk_gap: n=5 min=816.0ns median=848.0ns max=9500.0ns
+io_to_spi_launch_width: n=5 min=560.0ns median=588.0ns max=700.0ns
+io_to_spi_launch_prev_swclk_gap: n=5 min=292.0ns median=296.0ns max=20588.0ns
+io_to_spi_launch_next_swclk_gap: n=5 min=52.0ns median=52.0ns max=56.0ns
+rdata_spi_wait_width: n=5 min=1224.0ns median=1256.0ns max=1276.0ns
+rdata_spi_wait_prev_swclk_gap: n=5 min=872.0ns median=908.0ns max=21308.0ns
+rdata_spi_wait_next_swclk_gap: n=4 min=1544.0ns median=1602.0ns max=48736.0ns
+spi_to_io_fifo_route_width: n=5 min=424.0ns median=428.0ns max=448.0ns
+spi_to_io_fifo_route_prev_swclk_gap: n=5 min=236.0ns median=272.0ns max=284.0ns
+spi_to_io_fifo_route_next_swclk_gap: n=4 min=1084.0ns median=1128.0ns max=48248.0ns
+data_unpack_width: n=5 min=212.0ns median=224.0ns max=280.0ns
+data_unpack_prev_swclk_gap: n=5 min=704.0ns median=732.0ns max=764.0ns
+data_unpack_next_swclk_gap: n=4 min=840.0ns median=886.0ns max=47892.0ns
+parity_decode_width: n=5 min=44.0ns median=48.0ns max=56.0ns
+parity_decode_prev_swclk_gap: n=5 min=1024.0ns median=1052.0ns max=12888.0ns
+parity_decode_next_swclk_gap: n=4 min=704.0ns median=736.0ns max=35992.0ns
+turnaround_out_restore_width: n=5 min=64.0ns median=64.0ns max=5972.0ns
+turnaround_out_restore_prev_swclk_gap: n=5 min=1104.0ns median=1128.0ns max=22184.0ns
+turnaround_out_restore_next_swclk_gap: n=4 min=608.0ns median=638.0ns max=20780.0ns
