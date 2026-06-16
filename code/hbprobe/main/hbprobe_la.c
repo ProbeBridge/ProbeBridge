@@ -153,6 +153,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_ZC_BLOCK_BYTES (32U * 1024U)
 #define HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES (192U * 1024U)
 #define HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES (192U * 1024U)
+#define HBPROBE_LA_PRLE_DIRECT_WARMUP_RINGS 2ULL
 #define HBPROBE_LA_PRLE_DMA2D_MIN_BYTES 4096U
 #define HBPROBE_LA_PRLE_MODE_COPY_PARTIAL 0U
 #define HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_PAIR 1U
@@ -10264,7 +10265,9 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
         ESP_RETURN_ON_FALSE(s_prle_direct_block_count != 0U,
                             ESP_ERR_INVALID_ARG, TAG,
                             "invalid direct PRLE block count");
-        s_prle_direct_warmup_bytes = s_prle_direct_payload_bytes;
+        s_prle_direct_warmup_bytes =
+            (uint64_t)s_prle_direct_payload_bytes *
+            HBPROBE_LA_PRLE_DIRECT_WARMUP_RINGS;
         s_prle_direct_next_block_byte =
             s_prle_direct_warmup_bytes + s_prle_direct_block_bytes;
         memset(s_prle_direct_payload, 0, s_prle_direct_payload_bytes);
