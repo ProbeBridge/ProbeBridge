@@ -11,6 +11,7 @@
 #include "driver/dedic_gpio.h"
 #include "driver/ledc.h"
 #include "driver/parlio_rx.h"
+#include "driver/parlio_tx.h"
 #include "driver/rmt_tx.h"
 #include "driver/spi_master.h"
 #include "hbprobe_dedicated_io.h"
@@ -175,6 +176,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_KIND_SPI 1U
 #define HBPROBE_LA_HW_PATTERN_KIND_UART 2U
 #define HBPROBE_LA_HW_PATTERN_KIND_PWM 3U
+#define HBPROBE_LA_HW_PATTERN_KIND_COUNTER 4U
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_SPI_CLOCK_HZ (1U * 1000U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_UART_BAUD 115200U
 #define HBPROBE_LA_HW_PATTERN_SPI_HOST SPI3_HOST
@@ -514,6 +516,7 @@ static volatile bool s_hw_pattern_enabled;
 static volatile bool s_hw_pattern_task_stop;
 static TaskHandle_t s_hw_pattern_task;
 static spi_device_handle_t s_hw_pattern_spi_device;
+static parlio_tx_unit_handle_t s_hw_pattern_counter_tx_unit;
 static rmt_channel_handle_t s_hw_pattern_rmt_channel;
 static rmt_encoder_handle_t s_hw_pattern_rmt_encoder;
 static bool s_hw_pattern_spi_bus_ready;
@@ -525,6 +528,8 @@ static volatile uint32_t s_hw_pattern_error_count;
 static uint32_t s_hw_pattern_last_error;
 static rmt_symbol_word_t s_hw_pattern_uart_symbols[HBPROBE_LA_HW_PATTERN_UART_SYMBOLS]
     __attribute__((aligned(4)));
+static uint8_t s_hw_pattern_counter_payload[256]
+    __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 static int64_t s_capture_start_us;
 static hbprobe_la_counters_t s_counters;
 static uint16_t *s_raw_pair_lut;
@@ -9492,6 +9497,17 @@ static const uint8_t *hbprobe_la_raw_mem_read_ptr(uint32_t offset, uint32_t *len
     if (*length > available) {
         *length = (uint32_t)available;
     }
+    if (*length != 0U) {
+        uint32_t sync_start = offset & ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+        uint64_t sync_end = ((uint64_t)offset + *length +
+                             HBPROBE_LA_CACHE_LINE_SIZE - 1U) &
+                            ~(uint64_t)(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+        if (sync_end <= capacity && sync_end > sync_start) {
+            (void)esp_cache_msync((void *)(base + sync_start),
+                                  (size_t)(sync_end - sync_start),
+                                  ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+        }
+    }
     return base + offset;
 }
 
@@ -11320,6 +11336,11 @@ static void hbprobe_la_hw_pattern_stop(void)
         (void)spi_bus_free(HBPROBE_LA_HW_PATTERN_SPI_HOST);
         s_hw_pattern_spi_bus_ready = false;
     }
+    if (s_hw_pattern_counter_tx_unit != NULL) {
+        (void)parlio_tx_unit_disable(s_hw_pattern_counter_tx_unit);
+        (void)parlio_del_tx_unit(s_hw_pattern_counter_tx_unit);
+        s_hw_pattern_counter_tx_unit = NULL;
+    }
     if (s_hw_pattern_rmt_channel != NULL) {
         (void)rmt_disable(s_hw_pattern_rmt_channel);
         (void)rmt_del_channel(s_hw_pattern_rmt_channel);
@@ -11343,7 +11364,8 @@ static esp_err_t hbprobe_la_hw_pattern_config(uint32_t selector, uint32_t value)
     case 1:
         if (value != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
             value != HBPROBE_LA_HW_PATTERN_KIND_UART &&
-            value != HBPROBE_LA_HW_PATTERN_KIND_PWM) {
+            value != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
+            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER) {
             return ESP_ERR_INVALID_ARG;
         }
         s_hw_pattern_requested_kind = value;
@@ -11372,7 +11394,8 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
     }
     if (kind != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
         kind != HBPROBE_LA_HW_PATTERN_KIND_UART &&
-        kind != HBPROBE_LA_HW_PATTERN_KIND_PWM) {
+        kind != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
+        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -11394,6 +11417,69 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             s_hw_pattern_enabled = true;
         }
         return ret;
+    }
+
+    if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER) {
+        if (s_hw_pattern_spi_clock_hz == 0U) {
+            s_hw_pattern_spi_clock_hz = 10U * 1000U * 1000U;
+        }
+        for (uint32_t i = 0; i < sizeof(s_hw_pattern_counter_payload); i++) {
+            const uint8_t lo = (uint8_t)((2U * i) & 0x0FU);
+            const uint8_t hi = (uint8_t)((2U * i + 1U) & 0x0FU);
+            s_hw_pattern_counter_payload[i] = (uint8_t)(lo | (hi << 4U));
+        }
+
+        parlio_tx_unit_config_t tx_cfg = {
+            .clk_src = PARLIO_CLK_SRC_DEFAULT,
+            .clk_in_gpio_num = -1,
+            .input_clk_src_freq_hz = 0,
+            .output_clk_freq_hz = s_hw_pattern_spi_clock_hz,
+            .data_width = 4,
+            .clk_out_gpio_num = -1,
+            .valid_gpio_num = -1,
+            .trans_queue_depth = 2,
+            .max_transfer_size = sizeof(s_hw_pattern_counter_payload),
+            .dma_burst_size = 16,
+            .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
+            .shift_edge = PARLIO_SHIFT_EDGE_POS,
+        };
+        for (uint32_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
+            tx_cfg.data_gpio_nums[i] = -1;
+        }
+        for (uint32_t i = 0; i < 4; i++) {
+            tx_cfg.data_gpio_nums[i] = s_la_loopback_gpios[i];
+            (void)gpio_set_drive_capability(s_la_loopback_gpios[i], GPIO_DRIVE_CAP_3);
+        }
+
+        esp_err_t ret = parlio_new_tx_unit(&tx_cfg, &s_hw_pattern_counter_tx_unit);
+        if (ret != ESP_OK) {
+            s_hw_pattern_last_error = (uint32_t)ret;
+            return ret;
+        }
+        ret = parlio_tx_unit_enable(s_hw_pattern_counter_tx_unit);
+        if (ret != ESP_OK) {
+            s_hw_pattern_last_error = (uint32_t)ret;
+            hbprobe_la_hw_pattern_stop();
+            return ret;
+        }
+        parlio_transmit_config_t trans_cfg = {
+            .idle_value = 0,
+            .flags = {
+                .loop_transmission = true,
+            },
+        };
+        ret = parlio_tx_unit_transmit(s_hw_pattern_counter_tx_unit,
+                                      s_hw_pattern_counter_payload,
+                                      sizeof(s_hw_pattern_counter_payload) * 8U,
+                                      &trans_cfg);
+        if (ret != ESP_OK) {
+            s_hw_pattern_last_error = (uint32_t)ret;
+            hbprobe_la_hw_pattern_stop();
+            return ret;
+        }
+        s_hw_pattern_tx_bytes = sizeof(s_hw_pattern_counter_payload);
+        s_hw_pattern_enabled = true;
+        return ESP_OK;
     }
 
     if (kind == HBPROBE_LA_HW_PATTERN_KIND_SPI) {

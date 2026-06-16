@@ -279,6 +279,7 @@ LA_HW_PATTERN_KINDS = {
     "spi": 1,
     "uart": 2,
     "pwm": 3,
+    "counter": 4,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -2805,7 +2806,8 @@ def la_hw_pattern_start(args):
     if args.hw_kind == "uart":
         ctrl_la_hw_pattern_config(dev, 3, args.uart_baud)
     else:
-        ctrl_la_hw_pattern_config(dev, 2, args.base_hz if args.hw_kind == "pwm" else args.spi_clock_hz)
+        pattern_hz = args.base_hz if args.hw_kind in ("pwm", "counter") else args.spi_clock_hz
+        ctrl_la_hw_pattern_config(dev, 2, pattern_hz)
     ctrl_la_hw_pattern_start(dev, kind)
     info = ctrl_la_hw_pattern_info(dev, args.timeout_ms)
     print("la-hw-pattern-start:", info)
@@ -2818,6 +2820,11 @@ def la_hw_pattern_start(args):
         print(
             "pins: GPIO26=UART_TX GPIO27..29=LOW; "
             "connect GPIO26 to GPIO39 for LA0"
+        )
+    elif args.hw_kind == "counter":
+        print(
+            "pins: GPIO26..29=PARLIO_TX 4-bit counter D0..D3; "
+            "connect GPIO26..29 to GPIO39..42 for LA0..LA3"
         )
     else:
         print("pins: GPIO26=20MHz GPIO27=10MHz GPIO28=5MHz GPIO29=2.5MHz")
