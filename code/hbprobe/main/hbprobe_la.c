@@ -664,6 +664,7 @@ typedef struct {
     uint32_t requested_direct_payload_bytes;
     uint32_t direct_block_bytes;
     uint32_t direct_block_count;
+    uint64_t direct_warmup_bytes;
     volatile uint64_t direct_next_block_byte;
     volatile uint32_t direct_completed_blocks;
     volatile uint32_t direct_encoded_blocks;
@@ -730,6 +731,7 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_requested_direct_payload_bytes (s_prle_state.requested_direct_payload_bytes)
 #define s_prle_direct_block_bytes (s_prle_state.direct_block_bytes)
 #define s_prle_direct_block_count (s_prle_state.direct_block_count)
+#define s_prle_direct_warmup_bytes (s_prle_state.direct_warmup_bytes)
 #define s_prle_direct_next_block_byte (s_prle_state.direct_next_block_byte)
 #define s_prle_direct_completed_blocks (s_prle_state.direct_completed_blocks)
 #define s_prle_direct_encoded_blocks (s_prle_state.direct_encoded_blocks)
@@ -868,9 +870,18 @@ static bool hbprobe_la_raw_mem_direct_internal_bytes_valid(uint32_t buffer_bytes
            buffer_bytes == HBPROBE_LA_RAW_MEM_DIRECT_MAX_INTERNAL_BYTES;
 }
 
-static bool hbprobe_la_prle_direct_mode(void)
+static bool IRAM_ATTR hbprobe_la_prle_direct_mode(void)
 {
     return s_prle_requested_mode == HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_PAIR;
+}
+
+static inline uint64_t IRAM_ATTR hbprobe_la_prle_observed_stop_threshold(void)
+{
+    uint64_t threshold = s_prle_info.target_bytes;
+    if (threshold != 0ULL && hbprobe_la_prle_direct_mode()) {
+        threshold += s_prle_direct_warmup_bytes;
+    }
+    return threshold;
 }
 
 static bool hbprobe_la_prle_direct_payload_bytes_valid(uint32_t payload_bytes)
@@ -7436,8 +7447,9 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
             s_prle_direct_next_block_byte += s_prle_direct_block_bytes;
         }
 
-        if (s_prle_info.target_bytes != 0ULL &&
-            s_prle_info.bytes_observed >= s_prle_info.target_bytes) {
+        const uint64_t stop_threshold = hbprobe_la_prle_observed_stop_threshold();
+        if (stop_threshold != 0ULL &&
+            s_prle_info.bytes_observed >= stop_threshold) {
             hbprobe_la_prle_request_stop_from_isr(hp_task_woken);
         }
         return;
@@ -7497,8 +7509,9 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
         (void)xQueueSendFromISR(s_prle_raw_free_q, &idx, hp_task_woken);
     }
 
-    if (s_prle_info.target_bytes != 0ULL &&
-        s_prle_info.bytes_observed >= s_prle_info.target_bytes) {
+    const uint64_t stop_threshold = hbprobe_la_prle_observed_stop_threshold();
+    if (stop_threshold != 0ULL &&
+        s_prle_info.bytes_observed >= stop_threshold) {
         hbprobe_la_prle_request_stop_from_isr(hp_task_woken);
     }
 }
@@ -9958,6 +9971,7 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
     s_prle_direct_payload_bytes = 0U;
     s_prle_direct_block_bytes = 0U;
     s_prle_direct_block_count = 0U;
+    s_prle_direct_warmup_bytes = 0ULL;
     s_prle_direct_next_block_byte = 0ULL;
     s_prle_direct_completed_blocks = 0U;
     s_prle_direct_encoded_blocks = 0U;
@@ -9979,7 +9993,9 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
         ESP_RETURN_ON_FALSE(s_prle_direct_block_count != 0U,
                             ESP_ERR_INVALID_ARG, TAG,
                             "invalid direct PRLE block count");
-        s_prle_direct_next_block_byte = s_prle_direct_block_bytes;
+        s_prle_direct_warmup_bytes = s_prle_direct_payload_bytes;
+        s_prle_direct_next_block_byte =
+            s_prle_direct_warmup_bytes + s_prle_direct_block_bytes;
         memset(s_prle_direct_payload, 0, s_prle_direct_payload_bytes);
         s_prle_frame = s_prle_static_frame;
         memset(s_prle_frame, 0, s_prle_frame_bytes);
@@ -10077,6 +10093,7 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
     s_prle_direct_payload_bytes = 0U;
     s_prle_direct_block_bytes = 0U;
     s_prle_direct_block_count = 0U;
+    s_prle_direct_warmup_bytes = 0ULL;
     s_prle_direct_next_block_byte = 0ULL;
     s_prle_direct_completed_blocks = 0U;
     s_prle_direct_encoded_blocks = 0U;
