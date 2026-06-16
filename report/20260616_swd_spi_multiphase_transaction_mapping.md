@@ -73,35 +73,50 @@ Line reset / SWJ sequence:
 host drives SWDIO, host clocks N bits
 ```
 
-## Best read-transfer mapping
+## ACK decision rule
 
-### One transaction read, preferred performance path
+Correction after review:
+
+ACK must be decoded by the CPU before any data phase is launched. Do not use a
+production SWD path that assumes ACK OK.
+
+This invalidates the earlier idea of using a normal production read transfer as
+one blind transaction:
 
 ```text
 CMD8(request) + DUMMY1(turnaround) + DIN36(ACK3 + RDATA32 + parity)
 ```
 
+That shape may remain useful as a diagnostic stress test, but it is not a
+DAPLink-compatible production mapping because it clocks read-data bits before
+the host has judged whether ACK is OK, WAIT, FAULT, or protocol error.
+
+## Best read-transfer mapping
+
+### Production-compatible read mapping
+
+```text
+T0: CMD8(request) + DUMMY1(turnaround) + DIN3(ACK)
+CPU: decode ACK
+T1 on ACK OK: DIN33(RDATA32 + parity)
+```
+
 Optional variant:
 
 ```text
-CMD8(request) + DUMMY1(turnaround) + DIN37(ACK3 + RDATA32 + parity + final turnaround)
+T1 on ACK OK: DIN34(RDATA32 + parity + final turnaround)
 ```
 
 Pros:
 
-- ACK to RDATA has no CPU, GPIO, or transaction-launch gap.
-- SWCLK is continuous from request through read data.
-- GPIO matrix route can remain in GP-SPI SIO mode for the whole wire-critical
-  part of the transfer.
-- It eliminates the current expensive ACK OK -> RX32 launch boundary.
+- ACK is always judged by CPU before data.
+- WAIT/FAULT/protocol-error recovery can follow DAPLink semantics.
+- `DIN34` can still remove the data-parity to final-turnaround GPIO handoff once
+  ACK OK is known.
 
 Cons and risks:
 
-- ACK is only known after the data clocks have already been emitted.
-- This is protocol-safe only if CMSIS-DAP `data_phase` behavior accepts dummy
-  data clocks after WAIT/FAULT, or if the workload is constrained to known-OK
-  transfers. For production DAPLink compatibility, WAIT/FAULT behavior must be
-  validated.
+- There is necessarily an ACK decode + second SPI launch gap before RDATA.
 - Dummy high-Z must be proven by LA. Register configuration says it should work,
   but the GPIO matrix/peripheral-OE behavior must be observed externally.
 - `USER2.usr_command_value` changes for every request, so the command register
@@ -110,56 +125,48 @@ Cons and risks:
 No-dummy fallback if dummy does not release SWDIO:
 
 ```text
-CMD8(request) + DIN37(turnaround + ACK3 + RDATA32 + parity)
-CMD8(request) + DIN38(turnaround + ACK3 + RDATA32 + parity + final turnaround)
+T0: CMD8(request) + DIN4(turnaround + ACK3), ignore bit 0
+CPU: decode ACK from bits 1..3
+T1 on ACK OK: DIN33 or DIN34
 ```
 
-In this fallback, DIN bit 0 is ignored as the first turnaround bit.
-
-### Two transaction read, safer protocol path
+### Diagnostic read-only stress shape
 
 ```text
-T0: CMD8(request) + DUMMY1(turnaround) + DIN3(ACK)
-T1: DIN33(RDATA32 + parity)
+CMD8(request) + DUMMY1(turnaround) + DIN36(ACK3 + RDATA32 + parity)
 ```
 
-Optional final-turnaround variant:
-
-```text
-T1: DIN34(RDATA32 + parity + final turnaround)
-```
-
-Pros:
-
-- CPU can decode ACK before deciding whether to receive data.
-- Correct handling of WAIT/FAULT is easier.
-- Similar to the existing `spi-reqack-*` plus RX32/RX33/RX34 direction.
-
-Cons:
-
-- There is still an ACK decode + SPI launch gap between ACK and RDATA.
-- It cannot match the continuous wire timing of the one-transaction read path.
+Use this only to measure the theoretical best-case ACK-to-data continuity on a
+known-OK target operation such as repeated IDCODE. It must not be merged into
+normal DAPLink transfer handling.
 
 ## Best write-transfer mapping
 
 ### Minimum transaction count
 
 ```text
-T0: CMD8(request) + DUMMY1(turnaround) + DIN4(ACK3 + write-turnaround)
-T1: DOUT33(WDATA32 + parity), only if ACK == OK
+T0: CMD8(request) + DUMMY1(turnaround) + DIN3(ACK)
+CPU: decode ACK
+T1 on ACK OK: DUMMY1(write-turnaround) + DOUT33(WDATA32 + parity)
 ```
 
 No-dummy fallback:
 
 ```text
-T0: CMD8(request) + DIN5(turnaround + ACK3 + write-turnaround)
-T1: DOUT33(WDATA32 + parity), only if ACK == OK
+T0: CMD8(request) + DIN4(turnaround + ACK3), ignore bit 0
+CPU: decode ACK from bits 1..3
+T1 on ACK OK: one GPIO turnaround clock, then DOUT33(WDATA32 + parity)
 ```
 
 This is the best practical mapping. A single blind write transaction is not
 acceptable because SWD requires ACK to be checked before the probe drives WDATA.
 If the target returns WAIT/FAULT, driving WDATA would violate the protocol and
 can create line contention or state misalignment.
+
+`CMD8 + DUMMY1 + DIN4` or `CMD8 + DIN5` can still be tested as an optimization
+because the extra post-ACK bit is only turnaround, not WDATA. However the safer
+first implementation should stop T0 at ACK and let the CPU explicitly choose the
+next phase.
 
 ## Line reset and SWJ/SWD sequence mapping
 
@@ -198,16 +205,18 @@ transaction.
 
 For read transfers:
 
-- If `data_phase` is enabled and ACK is WAIT/FAULT, DAPLink clocks dummy data
-  phase cycles. In that configuration `CMD8 + DUMMY1 + DIN36` may be acceptable
-  because the extra clocks are expected.
-- If `data_phase` is disabled, one-transaction read over-clocks after WAIT/FAULT.
-  In that case use the two-transaction read path.
+- Always decode ACK after T0.
+- If ACK OK, launch `DIN33`/`DIN34`.
+- If ACK WAIT/FAULT and `data_phase` is enabled, launch a selected dummy data
+  phase as a separate CPU-decided transaction.
+- If ACK WAIT/FAULT and `data_phase` is disabled, do not clock read data.
 
 For write transfers:
 
 - Always decode ACK before driving WDATA.
 - Use two transactions.
+- If ACK WAIT/FAULT and `data_phase` requires dummy write clocks, drive those as
+  a separate CPU-decided transaction, not as blind WDATA.
 
 For protocol-error ACK:
 
@@ -219,61 +228,64 @@ For protocol-error ACK:
 
 Keep this behind vendor/test modes first.
 
-### Mode A: read-one-transaction
+### Mode A: ACK-first production mapping
 
 Read:
 
 ```text
-CMD8 + DUMMY1 + DIN36
+T0: CMD8 + DUMMY1 + DIN3
+T1: DIN33 or DIN34 only after ACK OK
 ```
 
 Write:
 
 ```text
-CMD8 + DUMMY1 + DIN4, then DOUT33 on ACK OK
+T0: CMD8 + DUMMY1 + DIN3
+T1: DUMMY1 + DOUT33 only after ACK OK
 ```
 
 Purpose:
 
-- Test the highest payoff path for reads.
-- Expected to remove the ACK OK -> RX32 launch gap.
+- Production-compatible ACK handling.
+- Minimizes GPIO bitbang while preserving CPU ACK judgment.
 
-### Mode B: read-two-transaction
+### Mode B: post-ACK-turnaround-in-T0 optimization
 
-Read:
-
-```text
-CMD8 + DUMMY1 + DIN3, then DIN33 on ACK OK
-```
-
-Write:
+Write-only candidate after Mode A passes:
 
 ```text
-CMD8 + DUMMY1 + DIN4, then DOUT33 on ACK OK
+T0: CMD8 + DUMMY1 + DIN4
+CPU: decode ACK from first 3 DIN bits, fourth bit is write turnaround
+T1: DOUT33 only after ACK OK
 ```
 
 Purpose:
 
-- Safer protocol-compatible baseline.
-- Should still reduce GPIO ACK/turnaround work versus `spi-rx32`.
+- Reduces one extra turnaround transaction/write GPIO cycle.
+- Still does not drive WDATA before ACK judgment.
 
 ### Mode C: no-dummy fallback
 
-Read:
+Read/write ACK phase:
 
 ```text
-CMD8 + DIN37, decode bits 1..3 as ACK, bits 4..35 as data, bit 36 as parity
-```
-
-Write:
-
-```text
-CMD8 + DIN5, decode bits 1..3 as ACK, then DOUT33 on ACK OK
+T0: CMD8 + DIN4, ignore bit 0, decode bits 1..3 as ACK
 ```
 
 Purpose:
 
 - Use if LA proves dummy does not release SWDIO.
+
+### Mode D: diagnostic read-overclock
+
+```text
+CMD8 + DUMMY1 + DIN36
+```
+
+Purpose:
+
+- Measure theoretical continuous ACK-to-RDATA timing on a known-OK operation.
+- Not production-compatible because ACK is judged after data clocks.
 
 ## Register shape changes needed
 
@@ -291,11 +303,11 @@ Add or promote explicit shapes:
 
 | Shape | Transaction |
 | --- | --- |
-| `REQ_DUMMY_ACK_DATA36` | `CMD8 + DUMMY1 + DIN36` |
-| `REQ_DUMMY_ACK_DATA37` | `CMD8 + DUMMY1 + DIN37` |
-| `REQ_RX_ACK_DATA37` | `CMD8 + DIN37` fallback |
-| `REQ_RX_ACK_DATA38` | `CMD8 + DIN38` fallback |
+| `REQ_DUMMY_ACK3` | `CMD8 + DUMMY1 + DIN3` |
+| `REQ_RX_ACK4` | `CMD8 + DIN4` fallback |
 | `REQ_DUMMY_ACK_TA4` | `CMD8 + DUMMY1 + DIN4` for write |
+| `TA_TX33` | `DUMMY1 + DOUT33` for ACK-OK write data |
+| `DIAG_REQ_DUMMY_ACK_DATA36` | diagnostic-only `CMD8 + DUMMY1 + DIN36` |
 
 Implementation detail:
 
@@ -311,15 +323,16 @@ Implementation detail:
 
 ## Expected performance impact
 
-Largest win:
+Largest production-compatible win:
 
-- One-transaction read removes the current gap between ACK and RDATA.
-- It also removes separate GPIO ACK sampling and route switch to RX32.
+- Request + turnaround + ACK moves into one SPI transaction.
+- GPIO ACK sampling is removed.
+- Write data can use `DUMMY1 + DOUT33` after ACK OK.
 
-Medium win:
+Remaining unavoidable cost:
 
-- Two-transaction read/write removes GPIO ACK sampling and the initial
-  request-to-turnaround handoff, but still has an ACK-decode-to-data launch gap.
+- CPU ACK decode and branch before read data or write data.
+- Second SPI launch before RDATA/WDATA.
 
 Limited win:
 
@@ -328,29 +341,29 @@ Limited win:
 
 ## Validation plan
 
-1. Implement Mode B first at 100 kHz or 1 MHz:
+1. Implement Mode A first at 100 kHz or 1 MHz:
    - `CMD8 + DUMMY1 + DIN3`
-   - `CMD8 + DUMMY1 + DIN4`
-   - `DOUT33`
+   - `DIN33`/`DIN34` after ACK OK
+   - `DUMMY1 + DOUT33` after ACK OK
 2. Capture SWCLK/SWDIO with LA and verify:
    - P4 releases SWDIO during dummy turnaround.
    - ACK bit positions match dedicated GPIO baseline.
-   - Write post-ACK turnaround is one clock.
-3. Implement Mode A read:
-   - `CMD8 + DUMMY1 + DIN36`
-   - Verify IDCODE, CTRL/STAT, AP IDR, TAR/DRW, RDBUFF.
+   - No data clocks are emitted before CPU ACK judgment.
+3. Verify IDCODE, CTRL/STAT, AP IDR, TAR/DRW, RDBUFF.
 4. Test WAIT/FAULT behavior explicitly:
    - with `data_phase = 0`
    - with `data_phase = 1`
-5. Only after waveform and OpenOCD/Keil pass, consider replacing native
+5. Optional diagnostic only: test `CMD8 + DUMMY1 + DIN36` to measure theoretical
+   best-case continuity, but do not use it as normal DAPLink behavior.
+6. Only after waveform and OpenOCD/Keil pass, consider replacing native
    DAPLink transfer internals.
 
 ## Decision
 
-- Full SWD read can likely be one GP-SPI multi-phase transaction:
-  `CMD8 + DUMMY1 + DIN36`, with `DIN37` optional for final turnaround.
-- Full SWD write should be two transactions:
-  `CMD8 + DUMMY1 + DIN4` followed by `DOUT33` only after ACK OK.
+- Production SWD read should be at least two CPU-visible phases:
+  `CMD8 + DUMMY1 + DIN3`, CPU ACK decode, then `DIN33`/`DIN34` only on ACK OK.
+- Production SWD write should be at least two CPU-visible phases:
+  `CMD8 + DUMMY1 + DIN3`, CPU ACK decode, then `DUMMY1 + DOUT33` only on ACK OK.
 - Line reset/SWJ/SWD sequence output can be one TX transaction per sequence.
 - Native DAPLink behavior should not be changed until vendor modes prove dummy
   high-Z, ACK alignment, WAIT/FAULT behavior, and full AP/DP workloads.
