@@ -92,6 +92,21 @@ CASES = {
 }
 
 
+def dsview_args_for_case(case: ProtocolCase) -> list[str]:
+    if case.name == "spi":
+        return [
+            "--decoder", "spi",
+            "--map", "cs=D0",
+            "--map", "clk=D1",
+            "--map", "mosi=D2",
+        ]
+    if case.name == "uart":
+        return ["--decoder", "uart", "--map", "rxtx=D0"]
+    if case.name == "i2c":
+        return ["--decoder", "i2c", "--map", "scl=D0", "--map", "sda=D1"]
+    return []
+
+
 def run_command(cmd: list[str], log_path: Path, dry_run: bool) -> int:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     line = " ".join(cmd)
@@ -133,7 +148,9 @@ def capture_case(args: argparse.Namespace, case: ProtocolCase, out_dir: Path) ->
 
     start_cmd = hb_cmd(args, "la-hw-pattern-start", "--hw-kind", case.hw_kind,
                        "--timeout-ms", str(args.timeout_ms), "--quiet")
-    if case.hw_kind in ("pwm", "counter"):
+    if case.hw_kind == "pwm":
+        start_cmd += ["--base-hz", str(args.pwm_base_hz)]
+    elif case.hw_kind == "counter":
         start_cmd += ["--base-hz", str(args.base_hz)]
     elif case.hw_kind == "spi":
         start_cmd += ["--spi-clock-hz", str(args.spi_clock_hz)]
@@ -208,7 +225,12 @@ def capture_case(args: argparse.Namespace, case: ProtocolCase, out_dir: Path) ->
         converter = Path(args.dsview_converter)
         if converter.exists():
             dsl_path = out_dir / f"{stem}.dsl"
-            dsl_cmd = [args.python, str(converter), str(sr_path), str(dsl_path)]
+            dsl_cmd = [
+                args.python, str(converter), str(sr_path),
+                "-o", str(dsl_path),
+                "--force",
+                *dsview_args_for_case(case),
+            ]
             rc = run_command(dsl_cmd, log_path, args.dry_run)
             result["steps"].append({"dsview_convert": rc})
             result["dsl"] = str(dsl_path)
@@ -231,7 +253,7 @@ def main() -> int:
     parser.add_argument("--counter-analyzer", default="skill/la_counter_gap_analyze.py")
     parser.add_argument("--dsview", action="store_true")
     parser.add_argument("--dsview-converter",
-                        default="report/sr_to_dsview_fast.py")
+                        default="skill/sr_to_dsview_fast.py")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--continue-on-error", action="store_true", default=True)
     parser.add_argument("--sample-rate-hz", type=int, default=40_000_000)
@@ -246,6 +268,7 @@ def main() -> int:
     parser.add_argument("--spi-clock-hz", type=int, default=1_000_000)
     parser.add_argument("--uart-baud", type=int, default=115200)
     parser.add_argument("--base-hz", type=int, default=1_000_000)
+    parser.add_argument("--pwm-base-hz", type=int, default=20_000_000)
     args = parser.parse_args()
 
     selected = args.protocol or [

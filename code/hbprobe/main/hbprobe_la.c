@@ -172,7 +172,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FILLING 1U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_READY 2U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT 3U
-#define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT 2U
+#define HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT 2U
+#define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT 3U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_FINAL 0x00000001U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_STOP 0x00000002U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP 0x00000004U
@@ -615,19 +616,19 @@ static uint8_t s_prle_static_direct_payload[HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 static uint8_t s_prle_static_frame[HBPROBE_LA_PRLE_ZC_FRAME_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
-static uint8_t s_prle_static_psram_stages[HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT]
+static uint8_t s_prle_static_psram_stages[HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT]
                                          [HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 
 static uint8_t *hbprobe_la_prle_static_stage_ptr(uint32_t idx)
 {
-    return idx < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT ?
+    return idx < HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT ?
         s_prle_static_psram_stages[idx] : NULL;
 }
 
 static bool hbprobe_la_prle_stage_ptr_is_static(const uint8_t *ptr)
 {
-    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT; i++) {
+    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT; i++) {
         if (ptr == s_prle_static_psram_stages[i]) {
             return true;
         }
@@ -4600,6 +4601,19 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_emit_16x4_pair_raw(
     return true;
 }
 
+static inline uint32_t hbprobe_la_prle_direct_raw_pair(uint32_t logical_pair)
+{
+    /*
+     * The direct-internal PRLE payload path currently observes the P4
+     * PARLIO/BitScrambler pair lanes rotated by one 16-bit word:
+     * logical pair0 is in raw pair7, logical pair1 is in raw pair0, etc.
+     * Keep the frame header channel as the logical pair and only remap the
+     * source pair used by the encoder.
+     */
+    return (logical_pair + ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U)) &
+           ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U);
+}
+
 static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
     hbprobe_la_prle_pair_prod_ctx_t *ctx)
 {
@@ -4613,12 +4627,13 @@ static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
     }
     for (uint32_t pair = ctx->pair_begin; pair < pair_end; pair++) {
         hbprobe_la_prle_pair_record_t *rec = &ctx->records[pair];
+        const uint32_t raw_pair = hbprobe_la_prle_direct_raw_pair(pair);
         size_t encoded_len = 0;
         uint8_t initial_level = 0;
         uint32_t run_count = 0;
         bool aborted = false;
         if (!hbprobe_la_word_rle_emit_16x4_pair_u64(ctx->raw, ctx->group_count,
-                                                    pair,
+                                                    raw_pair,
                                                     ctx->dst + rec->payload_off,
                                                     ctx->slot_capacity,
                                                     &encoded_len,
@@ -4630,7 +4645,7 @@ static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
             run_count = 0;
             aborted = false;
             if (!hbprobe_la_prle_emit_16x4_pair_raw(ctx->raw, ctx->group_count,
-                                                    pair,
+                                                    raw_pair,
                                                     ctx->dst + rec->payload_off,
                                                     ctx->slot_capacity,
                                                     &encoded_len,
