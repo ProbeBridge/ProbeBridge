@@ -264,7 +264,9 @@ def flash_current_cmd(args: argparse.Namespace) -> int:
 
 
 def counter12_capture_cmd(args: argparse.Namespace) -> int:
-    if status_cmd(args) != 0:
+    if args.reset_first:
+        force_reboot_to_app(args)
+    elif status_cmd(args) != 0:
         reset_to_app_cmd(args)
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -306,6 +308,7 @@ def counter12_capture_cmd(args: argparse.Namespace) -> int:
         "--counter-hz", str(args.counter_hz),
         "--expected-step", "1",
         "--json-output", str(analysis_json),
+        "--fail-on-errors",
     ])
     print(f"counter12-raw={raw}")
     print(f"counter12-sr={sr}")
@@ -461,6 +464,9 @@ def build_parser() -> argparse.ArgumentParser:
     counter.add_argument("--payload-bytes", type=int, default=4 * 1024 * 1024)
     counter.add_argument("--target-bytes", type=int, default=1 * 1024 * 1024)
     counter.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768), default=4096)
+    counter.add_argument("--no-reset-first", dest="reset_first", action="store_false",
+                         help="do not reboot to a clean app before capture")
+    counter.set_defaults(reset_first=True)
     counter.add_argument("--prefix")
     counter.set_defaults(func=counter12_capture_cmd)
 

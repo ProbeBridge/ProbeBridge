@@ -73,6 +73,8 @@ Run the current safe counter12 direct raw-buffer capture and analyzer:
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py counter12-capture
 ```
 
+This command also reboots the P4 back to the app first by default. Direct raw-buffer setup can fail with `setup_stage=3` / `0x101` after prior LA or PRLE runs leave the internal DMA heap fragmented.
+
 Run the current Task0 PWM direct raw-buffer gap check:
 
 ```bash
@@ -84,5 +86,5 @@ This command reboots the P4 back to the app first by default. That is intentiona
 ## Interpretation Notes
 
 - `pwm-gap-check` analyzes D2/D3 rather than D0/D1 because D0 is at the 40MS/s Nyquist edge with a 20MHz source.
-- Counter transition errors are not yet considered fixed. Task3 requires correct 12-bit counter sequence validation after wiring is clean.
+- Counter transition errors are not considered fixed. `counter12-capture` uses `--fail-on-errors`; Task3 requires zero transition errors, zero long runs, and zero short runs after wiring is clean.
 - Normal 40 MHz streaming is not the correct path for high-rate 16-channel capture. Use direct PSRAM raw-buffer capture for bounded high-rate raw acquisition.

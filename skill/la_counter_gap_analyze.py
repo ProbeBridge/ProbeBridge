@@ -154,6 +154,8 @@ def main() -> int:
     parser.add_argument("--skip-tail-samples", type=int, default=0)
     parser.add_argument("--show", type=int, default=12)
     parser.add_argument("--json-output")
+    parser.add_argument("--fail-on-errors", action="store_true",
+                        help="exit non-zero when transition or run-length errors are found")
     args = parser.parse_args()
 
     result = analyze(args)
@@ -178,6 +180,12 @@ def main() -> int:
         with open(args.json_output, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2, sort_keys=True)
             f.write("\n")
+    if args.fail_on_errors and (
+        result["transition_error_count"] or
+        result["long_run_count"] or
+        result["short_run_count"]
+    ):
+        return 2
     return 0
 
 
