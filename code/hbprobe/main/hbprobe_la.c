@@ -185,6 +185,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER 4U
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 5U
 #define HBPROBE_LA_HW_PATTERN_KIND_I2C 6U
+#define HBPROBE_LA_HW_PATTERN_KIND_WALKING16 7U
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_SPI_CLOCK_HZ (1U * 1000U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_I2C_CLOCK_HZ (100U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_UART_BAUD 115200U
@@ -196,6 +197,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_BITS 12U
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES (1U << HBPROBE_LA_HW_PATTERN_COUNTER12_BITS)
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES * 2U)
+#define HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES 16U
+#define HBPROBE_LA_HW_PATTERN_WALKING16_BYTES (HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES * 2U)
 #define HBPROBE_LA_HW_PATTERN_I2C_DATA_BYTES 4U
 #define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
 #define HBPROBE_LA_HOT_ATTR IRAM_ATTR __attribute__((optimize("O3")))
@@ -11647,7 +11650,8 @@ static esp_err_t hbprobe_la_hw_pattern_config(uint32_t selector, uint32_t value)
 	            value != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
 	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
 	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 &&
-	            value != HBPROBE_LA_HW_PATTERN_KIND_I2C) {
+	            value != HBPROBE_LA_HW_PATTERN_KIND_I2C &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
 	            return ESP_ERR_INVALID_ARG;
 	        }
         s_hw_pattern_requested_kind = value;
@@ -11679,7 +11683,8 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 &&
-	        kind != HBPROBE_LA_HW_PATTERN_KIND_I2C) {
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_I2C &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
 	        return ESP_ERR_INVALID_ARG;
 	    }
 
@@ -11704,7 +11709,8 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
     }
 
     if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER ||
-        kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
+        kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
         if (s_hw_pattern_spi_clock_hz == 0U) {
             s_hw_pattern_spi_clock_hz = 10U * 1000U * 1000U;
         }
@@ -11715,6 +11721,14 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             payload_bytes = HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES;
             for (uint32_t sample = 0; sample < HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES; sample++) {
                 uint16_t value = sample & ((1U << HBPROBE_LA_HW_PATTERN_COUNTER12_BITS) - 1U);
+                s_hw_pattern_counter_payload[2U * sample] = (uint8_t)(value & 0xFFU);
+                s_hw_pattern_counter_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
+            }
+        } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
+            data_width = 16U;
+            payload_bytes = HBPROBE_LA_HW_PATTERN_WALKING16_BYTES;
+            for (uint32_t sample = 0; sample < HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES; sample++) {
+                uint16_t value = (uint16_t)(1U << sample);
                 s_hw_pattern_counter_payload[2U * sample] = (uint8_t)(value & 0xFFU);
                 s_hw_pattern_counter_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
             }
@@ -11743,7 +11757,8 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
         for (uint32_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
             tx_cfg.data_gpio_nums[i] = -1;
         }
-        if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
+        if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
             for (uint32_t i = 0; i < data_width; i++) {
                 tx_cfg.data_gpio_nums[i] = s_la_counter12_gpios[i];
                 if (s_la_counter12_gpios[i] >= 0) {

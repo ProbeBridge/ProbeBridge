@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import os
 import platform
 import re
@@ -375,6 +376,196 @@ def channel_run_lengths(values: list[int], channel: int,
     return runs
 
 
+def state_runs(values: list[int], channels: list[int],
+               skip_samples: int, skip_tail_samples: int) -> list[tuple[int, int, int, int]]:
+    if skip_tail_samples:
+        window = values[skip_samples:-skip_tail_samples]
+        base = skip_samples
+    else:
+        window = values[skip_samples:]
+        base = skip_samples
+    if not window:
+        return []
+
+    def extract(value: int) -> int:
+        state = 0
+        for bit, ch in enumerate(channels):
+            if value & (1 << ch):
+                state |= 1 << bit
+        return state
+
+    runs: list[tuple[int, int, int, int]] = []
+    start = base
+    current = extract(window[0])
+    for offset, sample in enumerate(window[1:], 1):
+        state = extract(sample)
+        if state != current:
+            end = base + offset
+            runs.append((start, end, current, end - start))
+            start = end
+            current = state
+    end = base + len(window)
+    runs.append((start, end, current, end - start))
+    return runs
+
+
+def walking16_capture_cmd(args: argparse.Namespace) -> int:
+    if args.reset_first:
+        force_reboot_to_app(args)
+    elif status_cmd(args) != 0:
+        reset_to_app_cmd(args)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = REPO / "capture" / "la_counter_gap_20260617"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = args.prefix or f"walking16_{args.pattern_hz // 1000}khz_{stamp}"
+    raw = out_dir / f"{prefix}_raw.bin"
+    sr = out_dir / f"{prefix}_{args.sample_rate_hz // 1000000}msps.sr"
+    analysis_json = out_dir / f"{prefix}_analysis.json"
+    dsl = sr.with_suffix(".dsl")
+
+    try:
+        bulk_cmd([
+            "la-hw-pattern-start",
+            "--hw-kind", "walking16",
+            "--base-hz", str(args.pattern_hz),
+            "--timeout-ms", str(args.timeout_ms),
+        ])
+        bulk_cmd([
+            "la-capture-raw-buffer",
+            "--sample-rate", str(args.sample_rate_hz),
+            "--payload-bytes", str(args.payload_bytes),
+            "--target-bytes", str(args.target_bytes),
+            "--rx-bytes", str(args.rx_bytes),
+            "--read-window", "first",
+            "--read-all",
+            "--output", str(raw),
+            "--sr-output", str(sr),
+            "--timeout-ms", str(args.timeout_ms),
+            "--quiet",
+        ], check=True)
+    finally:
+        bulk_cmd(["la-hw-pattern-stop", "--timeout-ms", str(args.timeout_ms)], check=False)
+
+    sample_rate, values = read_sr_logic_samples(sr)
+    channels = list(range(16))
+    runs = state_runs(values, channels, args.skip_samples, args.skip_tail_samples)
+    if len(runs) < 4:
+        fail("not enough walking16 state runs captured")
+
+    expected_run = sample_rate / float(args.pattern_hz)
+    max_good = int(round(expected_run * args.max_run_factor))
+    min_good = int(args.min_run_samples)
+
+    transition_errors: list[dict[str, int]] = []
+    invalid_states: list[dict[str, int]] = []
+    long_runs: list[dict[str, int]] = []
+    short_runs: list[dict[str, int]] = []
+    for idx, run in enumerate(runs):
+        state = run[2]
+        if state == 0 or (state & (state - 1)) != 0:
+            invalid_states.append({
+                "run_index": idx,
+                "sample": run[0],
+                "state": state,
+                "length": run[3],
+            })
+        if run[3] > max_good:
+            long_runs.append({"run_index": idx, "sample": run[0],
+                              "state": state, "length": run[3]})
+        if run[3] < min_good:
+            short_runs.append({"run_index": idx, "sample": run[0],
+                               "state": state, "length": run[3]})
+
+    for idx, (left, right) in enumerate(zip(runs, runs[1:])):
+        left_state = left[2]
+        expected = ((left_state << 1) & 0xFFFF) or 0x0001
+        if right[2] != expected:
+            transition_errors.append({
+                "run_index": idx,
+                "sample": right[0],
+                "from": left_state,
+                "to": right[2],
+                "expected": expected,
+                "left_len": left[3],
+                "right_len": right[3],
+            })
+
+    channel_stats = []
+    start = args.skip_samples
+    end = len(values) - args.skip_tail_samples if args.skip_tail_samples else len(values)
+    window = values[start:end]
+    for ch in channels:
+        mask = 1 << ch
+        edges = sum(1 for left, right in zip(window, window[1:]) if (left ^ right) & mask)
+        high = sum(1 for value in window if value & mask)
+        channel_stats.append({
+            "channel": ch,
+            "edge_count": edges,
+            "high_count": high,
+            "high_pct": (100.0 * high / len(window)) if window else 0.0,
+        })
+
+    result = {
+        "file": str(sr),
+        "sample_rate_hz": sample_rate,
+        "pattern_hz": args.pattern_hz,
+        "analysis_start": args.skip_samples,
+        "analysis_end": end,
+        "samples_analyzed": max(0, end - start),
+        "expected_run_samples": expected_run,
+        "run_count": len(runs),
+        "run_min": min((run[3] for run in runs), default=0),
+        "run_avg": (sum(run[3] for run in runs) / len(runs)) if runs else 0.0,
+        "run_max": max((run[3] for run in runs), default=0),
+        "transition_error_count": len(transition_errors),
+        "invalid_state_count": len(invalid_states),
+        "long_run_count": len(long_runs),
+        "short_run_count": len(short_runs),
+        "first_transition_errors": transition_errors[:12],
+        "first_invalid_states": invalid_states[:12],
+        "first_long_runs": long_runs[:12],
+        "first_short_runs": short_runs[:12],
+        "channel_stats": channel_stats,
+    }
+    analysis_json.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
+                             encoding="utf-8")
+
+    converter = REPO / "skill" / "sr_to_dsview_fast.py"
+    if converter.exists():
+        run_print([sys.executable, str(converter), str(sr), "-o", str(dsl), "--force"])
+
+    print(
+        "walking16-summary:",
+        f"file={sr}",
+        f"sample_rate={sample_rate}",
+        f"samples={result['samples_analyzed']}",
+        f"runs={result['run_count']}",
+        f"run_min/avg/max={result['run_min']}/{result['run_avg']:.3f}/{result['run_max']}",
+        f"expected_run={expected_run:.3f}",
+        f"transition_errors={result['transition_error_count']}",
+        f"invalid_states={result['invalid_state_count']}",
+        f"long_runs={result['long_run_count']}",
+        f"short_runs={result['short_run_count']}",
+    )
+    for item in channel_stats[12:16]:
+        print(
+            "walking16-high-channel:",
+            f"ch={item['channel']}",
+            f"edges={item['edge_count']}",
+            f"high_pct={item['high_pct']:.3f}",
+        )
+    print(f"walking16-raw={raw}")
+    print(f"walking16-sr={sr}")
+    print(f"walking16-dsl={dsl}")
+    print(f"walking16-analysis={analysis_json}")
+
+    if transition_errors or invalid_states or long_runs or short_runs:
+        fail("walking16 check failed", code=3)
+    print("walking16 check PASS")
+    return 0
+
+
 def pwm_gap_check_cmd(args: argparse.Namespace) -> int:
     if args.reset_first:
         force_reboot_to_app(args)
@@ -469,6 +660,22 @@ def build_parser() -> argparse.ArgumentParser:
     counter.set_defaults(reset_first=True)
     counter.add_argument("--prefix")
     counter.set_defaults(func=counter12_capture_cmd)
+
+    walking = sub.add_parser("walking16-capture", help="run 16-channel walking-one-hot raw-buffer capture and analyzer")
+    walking.add_argument("--pattern-hz", type=int, default=1_000_000)
+    walking.add_argument("--sample-rate-hz", "--sample-rate", dest="sample_rate_hz", type=int, default=40_000_000)
+    walking.add_argument("--payload-bytes", type=int, default=4 * 1024 * 1024)
+    walking.add_argument("--target-bytes", type=int, default=1 * 1024 * 1024)
+    walking.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768), default=4096)
+    walking.add_argument("--skip-samples", type=int, default=5000)
+    walking.add_argument("--skip-tail-samples", type=int, default=1000)
+    walking.add_argument("--max-run-factor", type=float, default=2.5)
+    walking.add_argument("--min-run-samples", type=int, default=1)
+    walking.add_argument("--no-reset-first", dest="reset_first", action="store_false",
+                         help="do not reboot to a clean app before capture")
+    walking.set_defaults(reset_first=True)
+    walking.add_argument("--prefix")
+    walking.set_defaults(func=walking16_capture_cmd)
 
     pwm_gap = sub.add_parser("pwm-gap-check", help="run PWM raw-buffer capture and check D2/D3 continuity")
     pwm_gap.add_argument("--base-hz", type=int, default=20_000_000)

@@ -79,6 +79,16 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py counter12-ca
 
 This command also reboots the P4 back to the app first by default. Direct raw-buffer setup can fail with `setup_stage=3` / `0x101` after prior LA or PRLE runs leave the internal DMA heap fragmented.
 
+Run the 16-channel walking-one-hot dynamic pin-order check:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py walking16-capture
+```
+
+This verifies all LA0..LA15 loopback pins dynamically, including the remapped
+`GPIO13/14/15 -> GPIO52/53/54` and `GPIO12 -> GPIO11` high bits. The analyzer
+skips the startup window by default and checks the steady-state one-hot order.
+
 Run the current Task0 PWM direct raw-buffer gap check:
 
 ```bash

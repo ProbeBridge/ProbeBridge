@@ -286,6 +286,7 @@ LA_HW_PATTERN_KINDS = {
     "counter": 4,
     "counter12": 5,
     "i2c": 6,
+    "walking16": 7,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -2879,7 +2880,9 @@ def la_hw_pattern_start(args):
     elif args.hw_kind == "i2c":
         ctrl_la_hw_pattern_config(dev, 2, args.i2c_clock_hz)
     else:
-        pattern_hz = args.base_hz if args.hw_kind in ("pwm", "counter", "counter12") else args.spi_clock_hz
+        pattern_hz = args.base_hz if args.hw_kind in (
+            "pwm", "counter", "counter12", "walking16"
+        ) else args.spi_clock_hz
         ctrl_la_hw_pattern_config(dev, 2, pattern_hz)
     ctrl_la_hw_pattern_start(dev, kind)
     info = ctrl_la_hw_pattern_info(dev, args.timeout_ms)
@@ -2903,6 +2906,13 @@ def la_hw_pattern_start(args):
         print(
             "pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6,GPIO13,GPIO14,GPIO15,GPIO12="
             "PARLIO_TX 16-bit bus; connect GPIO26..33 to GPIO39..46, "
+            "GPIO20/21/22/6 to GPIO47..50, GPIO13/14/15 to GPIO52..54, "
+            "and GPIO12 to GPIO11 for LA0..LA15"
+        )
+    elif args.hw_kind == "walking16":
+        print(
+            "pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6,GPIO13,GPIO14,GPIO15,GPIO12="
+            "PARLIO_TX walking-one-hot D0..D15; connect GPIO26..33 to GPIO39..46, "
             "GPIO20/21/22/6 to GPIO47..50, GPIO13/14/15 to GPIO52..54, "
             "and GPIO12 to GPIO11 for LA0..LA15"
         )
