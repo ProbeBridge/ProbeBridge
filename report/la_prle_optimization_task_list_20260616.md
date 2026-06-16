@@ -11,11 +11,7 @@ Rule: each item must stop after completion and wait for human confirmation befor
    - 224 KB and 256 KB static payloads failed with `ESP_ERR_NO_MEM` while two 32 KB PSRAM staging blocks are enabled.
    - Keep pending until internal RAM is cleaned up or the staging strategy is redesigned.
 
-2. Restore or optimize PRLE fixed block size
-   - Current async writer uses 32768-byte fixed blocks because two 65024-byte staging blocks do not fit current internal heap.
-   - Target: recover USB-friendly 65024-byte blocks after static LA memory reservation or internal RAM cleanup.
-
-3. Investigate intermittent 5 MHz normal streaming `rx_overflow`
+2. Investigate intermittent 5 MHz normal streaming `rx_overflow`
    - Known symptom: first normal streaming run can show small `rx_overflow`, clean retry usually passes.
    - This is outside the PRLE product path but must be understood before product stabilization.
 
@@ -25,6 +21,7 @@ Rule: each item must stop after completion and wait for human confirmation befor
 - Async PRLE PSRAM writer: `a3196ed la: add async prle psram writer`
 - Pair worker batching/queue first step: one remote core0 worker plus local encode-task pair range. See `report/la_prle_pair_worker_batching_20260616.md`.
 - RLE hot path loop tightening: removed the per-word first-run branch and replaced indexed address calculation with a striding pointer in the 16ch pair-u64 encoder. See `report/la_prle_rle_hot_path_20260616.md`.
+- Restored USB-friendly PRLE fixed block size: logical PSRAM blocks are 65024 bytes while internal staging remains two 32768-byte chunks. See `report/la_prle_fixed_block_stage_chunks_20260616.md`.
 
 ## Findings
 
