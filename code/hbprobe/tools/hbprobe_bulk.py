@@ -284,6 +284,7 @@ LA_HW_PATTERN_KINDS = {
     "pwm": 3,
     "counter": 4,
     "counter12": 5,
+    "i2c": 6,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -2862,6 +2863,8 @@ def la_hw_pattern_start(args):
     ctrl_la_hw_pattern_config(dev, 1, kind)
     if args.hw_kind == "uart":
         ctrl_la_hw_pattern_config(dev, 3, args.uart_baud)
+    elif args.hw_kind == "i2c":
+        ctrl_la_hw_pattern_config(dev, 2, args.i2c_clock_hz)
     else:
         pattern_hz = args.base_hz if args.hw_kind in ("pwm", "counter", "counter12") else args.spi_clock_hz
         ctrl_la_hw_pattern_config(dev, 2, pattern_hz)
@@ -2888,6 +2891,11 @@ def la_hw_pattern_start(args):
             "pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6=PARLIO_TX 16-bit counter D0..D11; "
             "connect GPIO26..33 to GPIO39..46 and GPIO20/21/22/6 to GPIO47..50 "
             "for LA0..LA11"
+        )
+    elif args.hw_kind == "i2c":
+        print(
+            "pins: GPIO26=SCL GPIO27=SDA GPIO28..29=LOW; "
+            "connect GPIO26..27 to GPIO39..40 for LA0..LA1"
         )
     else:
         print("pins: GPIO26=20MHz GPIO27=10MHz GPIO28=5MHz GPIO29=2.5MHz")
@@ -4578,6 +4586,8 @@ def main():
                         help="hardware pattern source for GPIO26..29")
     parser.add_argument("--uart-baud", type=int, default=115200,
                         help="UART baud rate for la-hw-pattern-start --hw-kind uart")
+    parser.add_argument("--i2c-clock-hz", type=int, default=100000,
+                        help="I2C SCL rate for la-hw-pattern-start --hw-kind i2c")
     parser.add_argument("--trigger-channel", type=int, default=0,
                         help="LA channel used as GPIO trigger source")
     parser.add_argument("--trigger-gpio", type=int,

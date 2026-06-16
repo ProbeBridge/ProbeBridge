@@ -59,11 +59,11 @@ CASES = {
     ),
     "i2c": ProtocolCase(
         name="i2c",
-        status="pending-source",
-        hw_kind=None,
+        status="runnable",
+        hw_kind="i2c",
         decoder="i2c:scl=D0:sda=D1",
-        channels="planned D0=SCL, D1=SDA",
-        note="sigrok decoder exists, but HBProbe firmware does not yet generate I2C test traffic.",
+        channels="D0=SCL, D1=SDA",
+        note="P4 GPIO bitbang I2C source on GPIO26=SCL/GPIO27=SDA.",
     ),
     "usb_pd": ProtocolCase(
         name="usb_pd",
@@ -156,6 +156,8 @@ def capture_case(args: argparse.Namespace, case: ProtocolCase, out_dir: Path) ->
         start_cmd += ["--spi-clock-hz", str(args.spi_clock_hz)]
     elif case.hw_kind == "uart":
         start_cmd += ["--uart-baud", str(args.uart_baud)]
+    elif case.hw_kind == "i2c":
+        start_cmd += ["--i2c-clock-hz", str(args.i2c_clock_hz)]
 
     stop_cmd = hb_cmd(args, "la-hw-pattern-stop", "--timeout-ms",
                       str(args.timeout_ms), "--quiet")
@@ -268,6 +270,7 @@ def main() -> int:
     parser.add_argument("--settle-seconds", type=float, default=0.02)
     parser.add_argument("--spi-clock-hz", type=int, default=1_000_000)
     parser.add_argument("--uart-baud", type=int, default=115200)
+    parser.add_argument("--i2c-clock-hz", type=int, default=100000)
     parser.add_argument("--base-hz", type=int, default=1_000_000)
     parser.add_argument("--pwm-base-hz", type=int, default=20_000_000)
     args = parser.parse_args()

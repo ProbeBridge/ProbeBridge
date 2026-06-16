@@ -183,7 +183,9 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_KIND_PWM 3U
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER 4U
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 5U
+#define HBPROBE_LA_HW_PATTERN_KIND_I2C 6U
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_SPI_CLOCK_HZ (1U * 1000U * 1000U)
+#define HBPROBE_LA_HW_PATTERN_DEFAULT_I2C_CLOCK_HZ (100U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_UART_BAUD 115200U
 #define HBPROBE_LA_HW_PATTERN_SPI_HOST SPI3_HOST
 #define HBPROBE_LA_HW_PATTERN_UART_RMT_RESOLUTION_HZ (10U * 1000U * 1000U)
@@ -193,6 +195,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_BITS 12U
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES (1U << HBPROBE_LA_HW_PATTERN_COUNTER12_BITS)
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES * 2U)
+#define HBPROBE_LA_HW_PATTERN_I2C_DATA_BYTES 4U
 #define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
 #define HBPROBE_LA_HOT_ATTR IRAM_ATTR __attribute__((optimize("O3")))
 #define HBPROBE_LA_PRLE_HOT_ATTR HBPROBE_LA_HOT_ATTR
@@ -11477,6 +11480,89 @@ static void hbprobe_la_hw_pattern_spi_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static inline void hbprobe_la_hw_pattern_i2c_scl(int level)
+{
+    gpio_set_level(s_la_loopback_gpios[0], level);
+}
+
+static inline void hbprobe_la_hw_pattern_i2c_sda(int level)
+{
+    gpio_set_level(s_la_loopback_gpios[1], level);
+}
+
+static void hbprobe_la_hw_pattern_i2c_delay(uint32_t half_period_us)
+{
+    esp_rom_delay_us(half_period_us);
+}
+
+static void hbprobe_la_hw_pattern_i2c_write_bit(bool bit, uint32_t half_period_us)
+{
+    hbprobe_la_hw_pattern_i2c_sda(bit ? 1 : 0);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+    hbprobe_la_hw_pattern_i2c_scl(1);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+    hbprobe_la_hw_pattern_i2c_scl(0);
+}
+
+static void hbprobe_la_hw_pattern_i2c_write_byte(uint8_t value,
+                                                 uint32_t half_period_us)
+{
+    for (int bit = 7; bit >= 0; bit--) {
+        hbprobe_la_hw_pattern_i2c_write_bit((value >> bit) & 1U,
+                                            half_period_us);
+    }
+    hbprobe_la_hw_pattern_i2c_write_bit(false, half_period_us);
+}
+
+static void hbprobe_la_hw_pattern_i2c_start(uint32_t half_period_us)
+{
+    hbprobe_la_hw_pattern_i2c_sda(1);
+    hbprobe_la_hw_pattern_i2c_scl(1);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+    hbprobe_la_hw_pattern_i2c_sda(0);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+    hbprobe_la_hw_pattern_i2c_scl(0);
+}
+
+static void hbprobe_la_hw_pattern_i2c_stop(uint32_t half_period_us)
+{
+    hbprobe_la_hw_pattern_i2c_sda(0);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+    hbprobe_la_hw_pattern_i2c_scl(1);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+    hbprobe_la_hw_pattern_i2c_sda(1);
+    hbprobe_la_hw_pattern_i2c_delay(half_period_us);
+}
+
+static void hbprobe_la_hw_pattern_i2c_task(void *arg)
+{
+    (void)arg;
+    const uint32_t clock_hz = s_hw_pattern_spi_clock_hz ?
+        s_hw_pattern_spi_clock_hz : HBPROBE_LA_HW_PATTERN_DEFAULT_I2C_CLOCK_HZ;
+    uint32_t half_period_us = 500000U / clock_hz;
+    if (half_period_us == 0U) {
+        half_period_us = 1U;
+    }
+
+    uint8_t seq = 0;
+    while (!s_hw_pattern_task_stop) {
+        hbprobe_la_hw_pattern_i2c_start(half_period_us);
+        hbprobe_la_hw_pattern_i2c_write_byte(0xA0U, half_period_us);
+        hbprobe_la_hw_pattern_i2c_write_byte(0x00U, half_period_us);
+        hbprobe_la_hw_pattern_i2c_write_byte(seq, half_period_us);
+        hbprobe_la_hw_pattern_i2c_write_byte((uint8_t)(seq ^ 0xA5U),
+                                             half_period_us);
+        hbprobe_la_hw_pattern_i2c_write_byte(0x5AU, half_period_us);
+        hbprobe_la_hw_pattern_i2c_stop(half_period_us);
+        s_hw_pattern_tx_bytes += 1U + HBPROBE_LA_HW_PATTERN_I2C_DATA_BYTES;
+        seq++;
+        esp_rom_delay_us(half_period_us * 8U);
+        taskYIELD();
+    }
+    s_hw_pattern_task = NULL;
+    vTaskDelete(NULL);
+}
+
 static uint32_t hbprobe_la_hw_pattern_uart_build_symbols(uint32_t baud)
 {
     static const uint8_t tx[] = {
@@ -11552,14 +11638,15 @@ static esp_err_t hbprobe_la_hw_pattern_config(uint32_t selector, uint32_t value)
         return ESP_ERR_INVALID_STATE;
     }
     switch (selector) {
-    case 1:
-        if (value != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
-            value != HBPROBE_LA_HW_PATTERN_KIND_UART &&
-            value != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
-            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
-            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
-            return ESP_ERR_INVALID_ARG;
-        }
+	    case 1:
+	        if (value != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_UART &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_I2C) {
+	            return ESP_ERR_INVALID_ARG;
+	        }
         s_hw_pattern_requested_kind = value;
         return ESP_OK;
     case 2:
@@ -11584,13 +11671,14 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
     if (kind == HBPROBE_LA_HW_PATTERN_KIND_NONE) {
         kind = s_hw_pattern_requested_kind;
     }
-    if (kind != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
-        kind != HBPROBE_LA_HW_PATTERN_KIND_UART &&
-        kind != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
-        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
-        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
-        return ESP_ERR_INVALID_ARG;
-    }
+	    if (kind != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_UART &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_I2C) {
+	        return ESP_ERR_INVALID_ARG;
+	    }
 
     hbprobe_la_hw_pattern_stop();
     (void)hbprobe_la_pattern_stop();
@@ -11699,8 +11787,8 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
         return ESP_OK;
     }
 
-    if (kind == HBPROBE_LA_HW_PATTERN_KIND_SPI) {
-        (void)gpio_set_drive_capability(s_la_loopback_gpios[0], GPIO_DRIVE_CAP_3);
+	    if (kind == HBPROBE_LA_HW_PATTERN_KIND_SPI) {
+	        (void)gpio_set_drive_capability(s_la_loopback_gpios[0], GPIO_DRIVE_CAP_3);
         (void)gpio_set_drive_capability(s_la_loopback_gpios[1], GPIO_DRIVE_CAP_3);
         (void)gpio_set_drive_capability(s_la_loopback_gpios[2], GPIO_DRIVE_CAP_3);
         const gpio_config_t idle_cfg = {
@@ -11751,11 +11839,54 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             return ESP_ERR_NO_MEM;
         }
         s_hw_pattern_enabled = true;
-        return ESP_OK;
-    }
+	        return ESP_OK;
+	    }
 
-    uint32_t symbol_count =
-        hbprobe_la_hw_pattern_uart_build_symbols(s_hw_pattern_uart_baud);
+	    if (kind == HBPROBE_LA_HW_PATTERN_KIND_I2C) {
+	        if (s_hw_pattern_spi_clock_hz == 0U) {
+	            s_hw_pattern_spi_clock_hz = HBPROBE_LA_HW_PATTERN_DEFAULT_I2C_CLOCK_HZ;
+	        }
+	        if (s_hw_pattern_spi_clock_hz > 500U * 1000U) {
+	            s_hw_pattern_spi_clock_hz = 500U * 1000U;
+	        }
+	        const gpio_config_t i2c_cfg = {
+	            .pin_bit_mask = BIT64(s_la_loopback_gpios[0]) |
+	                            BIT64(s_la_loopback_gpios[1]) |
+	                            BIT64(s_la_loopback_gpios[2]) |
+	                            BIT64(s_la_loopback_gpios[3]),
+	            .mode = GPIO_MODE_OUTPUT,
+	            .pull_up_en = GPIO_PULLUP_DISABLE,
+	            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+	            .intr_type = GPIO_INTR_DISABLE,
+	        };
+	        esp_err_t ret = gpio_config(&i2c_cfg);
+	        if (ret != ESP_OK) {
+	            s_hw_pattern_last_error = (uint32_t)ret;
+	            return ret;
+	        }
+	        for (uint32_t i = 0; i < 4; i++) {
+	            (void)gpio_set_drive_capability(s_la_loopback_gpios[i],
+	                                            GPIO_DRIVE_CAP_3);
+	        }
+	        hbprobe_la_hw_pattern_i2c_scl(1);
+	        hbprobe_la_hw_pattern_i2c_sda(1);
+	        (void)gpio_set_level(s_la_loopback_gpios[2], 0);
+	        (void)gpio_set_level(s_la_loopback_gpios[3], 0);
+
+	        BaseType_t task_ret = xTaskCreatePinnedToCore(hbprobe_la_hw_pattern_i2c_task,
+	                                                      "la_hw_i2c", 4096, NULL, 4,
+	                                                      &s_hw_pattern_task, 0);
+	        if (task_ret != pdPASS) {
+	            s_hw_pattern_last_error = (uint32_t)ESP_ERR_NO_MEM;
+	            hbprobe_la_hw_pattern_stop();
+	            return ESP_ERR_NO_MEM;
+	        }
+	        s_hw_pattern_enabled = true;
+	        return ESP_OK;
+	    }
+
+	    uint32_t symbol_count =
+	        hbprobe_la_hw_pattern_uart_build_symbols(s_hw_pattern_uart_baud);
     rmt_tx_channel_config_t rmt_cfg = {
         .gpio_num = s_la_loopback_gpios[0],
         .clk_src = RMT_CLK_SRC_DEFAULT,
