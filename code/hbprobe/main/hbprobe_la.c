@@ -177,12 +177,17 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_KIND_UART 2U
 #define HBPROBE_LA_HW_PATTERN_KIND_PWM 3U
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER 4U
+#define HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 5U
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_SPI_CLOCK_HZ (1U * 1000U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_UART_BAUD 115200U
 #define HBPROBE_LA_HW_PATTERN_SPI_HOST SPI3_HOST
 #define HBPROBE_LA_HW_PATTERN_UART_RMT_RESOLUTION_HZ (10U * 1000U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_UART_PAYLOAD_BYTES 16U
 #define HBPROBE_LA_HW_PATTERN_UART_SYMBOLS (HBPROBE_LA_HW_PATTERN_UART_PAYLOAD_BYTES * 5U)
+#define HBPROBE_LA_HW_PATTERN_COUNTER4_BYTES 256U
+#define HBPROBE_LA_HW_PATTERN_COUNTER12_BITS 12U
+#define HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES (1U << HBPROBE_LA_HW_PATTERN_COUNTER12_BITS)
+#define HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES * 2U)
 #define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
 #define HBPROBE_LA_HOT_ATTR IRAM_ATTR __attribute__((optimize("O3")))
 #define HBPROBE_LA_PRLE_HOT_ATTR HBPROBE_LA_HOT_ATTR
@@ -433,6 +438,13 @@ static const gpio_num_t s_la_loopback_gpios[4] = {
     GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_28, GPIO_NUM_29,
 };
 
+static const gpio_num_t s_la_counter12_gpios[16] = {
+    GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_28, GPIO_NUM_29,
+    GPIO_NUM_30, GPIO_NUM_31, GPIO_NUM_32, GPIO_NUM_33,
+    GPIO_NUM_20, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_6,
+    -1, -1, -1, -1,
+};
+
 static const ledc_timer_t s_pattern_clock_timers[HBPROBE_LA_PATTERN_CLOCK_COUNT] = {
     LEDC_TIMER_0, LEDC_TIMER_1, LEDC_TIMER_2, LEDC_TIMER_3,
 };
@@ -528,7 +540,7 @@ static volatile uint32_t s_hw_pattern_error_count;
 static uint32_t s_hw_pattern_last_error;
 static rmt_symbol_word_t s_hw_pattern_uart_symbols[HBPROBE_LA_HW_PATTERN_UART_SYMBOLS]
     __attribute__((aligned(4)));
-static uint8_t s_hw_pattern_counter_payload[256]
+static uint8_t s_hw_pattern_counter_payload[HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 static int64_t s_capture_start_us;
 static hbprobe_la_counters_t s_counters;
@@ -11250,6 +11262,11 @@ static void hbprobe_la_hw_pattern_release_pins(void)
     for (uint32_t i = 0; i < 4; i++) {
         pin_mask |= BIT64(s_la_loopback_gpios[i]);
     }
+    for (uint32_t i = 0; i < 12U; i++) {
+        if (s_la_counter12_gpios[i] >= 0) {
+            pin_mask |= BIT64(s_la_counter12_gpios[i]);
+        }
+    }
     const gpio_config_t input_cfg = {
         .pin_bit_mask = pin_mask,
         .mode = GPIO_MODE_INPUT,
@@ -11365,7 +11382,8 @@ static esp_err_t hbprobe_la_hw_pattern_config(uint32_t selector, uint32_t value)
         if (value != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
             value != HBPROBE_LA_HW_PATTERN_KIND_UART &&
             value != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
-            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER) {
+            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
+            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
             return ESP_ERR_INVALID_ARG;
         }
         s_hw_pattern_requested_kind = value;
@@ -11395,7 +11413,8 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
     if (kind != HBPROBE_LA_HW_PATTERN_KIND_SPI &&
         kind != HBPROBE_LA_HW_PATTERN_KIND_UART &&
         kind != HBPROBE_LA_HW_PATTERN_KIND_PWM &&
-        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER) {
+        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
+        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -11419,14 +11438,27 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
         return ret;
     }
 
-    if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER) {
+    if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
         if (s_hw_pattern_spi_clock_hz == 0U) {
             s_hw_pattern_spi_clock_hz = 10U * 1000U * 1000U;
         }
-        for (uint32_t i = 0; i < sizeof(s_hw_pattern_counter_payload); i++) {
-            const uint8_t lo = (uint8_t)((2U * i) & 0x0FU);
-            const uint8_t hi = (uint8_t)((2U * i + 1U) & 0x0FU);
-            s_hw_pattern_counter_payload[i] = (uint8_t)(lo | (hi << 4U));
+        uint32_t data_width = 4U;
+        uint32_t payload_bytes = HBPROBE_LA_HW_PATTERN_COUNTER4_BYTES;
+        if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
+            data_width = 16U;
+            payload_bytes = HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES;
+            for (uint32_t sample = 0; sample < HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES; sample++) {
+                uint16_t value = sample & ((1U << HBPROBE_LA_HW_PATTERN_COUNTER12_BITS) - 1U);
+                s_hw_pattern_counter_payload[2U * sample] = (uint8_t)(value & 0xFFU);
+                s_hw_pattern_counter_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
+            }
+        } else {
+            for (uint32_t i = 0; i < payload_bytes; i++) {
+                const uint8_t lo = (uint8_t)((2U * i) & 0x0FU);
+                const uint8_t hi = (uint8_t)((2U * i + 1U) & 0x0FU);
+                s_hw_pattern_counter_payload[i] = (uint8_t)(lo | (hi << 4U));
+            }
         }
 
         parlio_tx_unit_config_t tx_cfg = {
@@ -11434,11 +11466,11 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             .clk_in_gpio_num = -1,
             .input_clk_src_freq_hz = 0,
             .output_clk_freq_hz = s_hw_pattern_spi_clock_hz,
-            .data_width = 4,
+            .data_width = data_width,
             .clk_out_gpio_num = -1,
             .valid_gpio_num = -1,
             .trans_queue_depth = 2,
-            .max_transfer_size = sizeof(s_hw_pattern_counter_payload),
+            .max_transfer_size = payload_bytes,
             .dma_burst_size = 16,
             .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
             .shift_edge = PARLIO_SHIFT_EDGE_POS,
@@ -11446,9 +11478,20 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
         for (uint32_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
             tx_cfg.data_gpio_nums[i] = -1;
         }
-        for (uint32_t i = 0; i < 4; i++) {
-            tx_cfg.data_gpio_nums[i] = s_la_loopback_gpios[i];
-            (void)gpio_set_drive_capability(s_la_loopback_gpios[i], GPIO_DRIVE_CAP_3);
+        if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
+            for (uint32_t i = 0; i < data_width; i++) {
+                tx_cfg.data_gpio_nums[i] = s_la_counter12_gpios[i];
+                if (s_la_counter12_gpios[i] >= 0) {
+                    (void)gpio_set_drive_capability(s_la_counter12_gpios[i],
+                                                    GPIO_DRIVE_CAP_3);
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < 4; i++) {
+                tx_cfg.data_gpio_nums[i] = s_la_loopback_gpios[i];
+                (void)gpio_set_drive_capability(s_la_loopback_gpios[i],
+                                                GPIO_DRIVE_CAP_3);
+            }
         }
 
         esp_err_t ret = parlio_new_tx_unit(&tx_cfg, &s_hw_pattern_counter_tx_unit);
@@ -11470,14 +11513,14 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
         };
         ret = parlio_tx_unit_transmit(s_hw_pattern_counter_tx_unit,
                                       s_hw_pattern_counter_payload,
-                                      sizeof(s_hw_pattern_counter_payload) * 8U,
+                                      payload_bytes * 8U,
                                       &trans_cfg);
         if (ret != ESP_OK) {
             s_hw_pattern_last_error = (uint32_t)ret;
             hbprobe_la_hw_pattern_stop();
             return ret;
         }
-        s_hw_pattern_tx_bytes = sizeof(s_hw_pattern_counter_payload);
+        s_hw_pattern_tx_bytes = payload_bytes;
         s_hw_pattern_enabled = true;
         return ESP_OK;
     }
