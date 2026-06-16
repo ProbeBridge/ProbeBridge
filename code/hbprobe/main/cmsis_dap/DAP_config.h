@@ -51,6 +51,7 @@
 #define PIN_SWD_STAGE_MASK (1UL << (PIN_SWD_STAGE_GPIO - 32))
 
 void hbprobe_dap_port_setup(void);
+void hbprobe_dap_swd_connect_setup(void);
 uint8_t hbprobe_dap_reset_target(void);
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWCLK_TCK_IN(void)
@@ -196,7 +197,7 @@ __STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
     }
 }
 
-#define PORT_SWD_SETUP() hbprobe_dap_port_setup()
+#define PORT_SWD_SETUP() hbprobe_dap_swd_connect_setup()
 #define PORT_JTAG_SETUP() hbprobe_dap_port_setup()
 #define PORT_OFF() do { \
     gpio_set_direction(PIN_SWCLK_GPIO, GPIO_MODE_INPUT); \

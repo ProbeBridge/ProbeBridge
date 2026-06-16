@@ -33,6 +33,12 @@ static const char *s_version = "0.2.0";
 #define HBPROBE_SWD_SPI_DUAL_PERIPH_RX32 1
 #define HBPROBE_SWD_SPI_REQ_ACK_MIXED 0
 #define HBPROBE_SWD_SPI_ACK4_ON_SPI2 0
+/*
+ * SPI assist is retained as a diagnostic/legacy path, but it is no longer the
+ * product SWD hot path. Keep these helpers in flash and reserve IRAM for the
+ * SWD_Transfer dedicated-IO timing kernel.
+ */
+#define HBPROBE_DAP_FLASH_ATTR
 typedef enum {
     HBPROBE_SWD_SPI_FAST_SHAPE_NONE = 0,
     HBPROBE_SWD_SPI_FAST_SHAPE_TX8,
@@ -194,25 +200,31 @@ void hbprobe_dap_port_setup(void)
     }
 }
 
-static inline void IRAM_ATTR hbprobe_dap_output_signal(gpio_num_t gpio, uint32_t signal_idx)
+void hbprobe_dap_swd_connect_setup(void)
+{
+    s_swd_io_mode = HBPROBE_DEFAULT_SWD_IO_MODE;
+    hbprobe_dap_port_setup();
+}
+
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_output_signal(gpio_num_t gpio, uint32_t signal_idx)
 {
     GPIO.func_out_sel_cfg[gpio].val = (signal_idx & 0x1FFU) | (1U << 10);
 }
 
-static inline void IRAM_ATTR hbprobe_dap_output_signal_periph_oe(gpio_num_t gpio,
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_output_signal_periph_oe(gpio_num_t gpio,
                                                                  uint32_t signal_idx)
 {
     GPIO.func_out_sel_cfg[gpio].val = signal_idx & 0x1FFU;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_dap_dedicated_out_idx(uint32_t channel)
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_dap_dedicated_out_idx(uint32_t channel)
 {
     const int core_id = hbprobe_dedicated_io_core_id();
     const uint32_t base = (core_id == 1) ? CORE_GPIO_OUT_PAD_OUT8_IDX : CORE_GPIO_OUT_PAD_OUT0_IDX;
     return base + channel;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_dedicated(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_dedicated(void)
 {
     const uint32_t swclk_idx = hbprobe_dap_dedicated_out_idx(HBPROBE_DEDIC_SWCLK_CH);
     const uint32_t swdio_idx = hbprobe_dap_dedicated_out_idx(HBPROBE_DEDIC_SWDIO_CH);
@@ -226,7 +238,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_dedicated(void)
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK);
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_dedicated_input(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_dedicated_input(void)
 {
     const uint32_t swclk_idx = hbprobe_dap_dedicated_out_idx(HBPROBE_DEDIC_SWCLK_CH);
     const uint32_t swdio_idx = hbprobe_dap_dedicated_out_idx(HBPROBE_DEDIC_SWDIO_CH);
@@ -241,7 +253,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_dedicated_input(void)
     hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK);
 }
 
-static inline void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_GPIO) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
@@ -257,7 +269,7 @@ static inline void IRAM_ATTR hbprobe_dap_restore_swd_gpio(uint32_t swdio_level)
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
 }
 
-void IRAM_ATTR hbprobe_swd_gpio_restore(uint32_t swdio_level)
+void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_gpio_restore(uint32_t swdio_level)
 {
     hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
     hbprobe_dap_output_signal(PIN_SWDIO_GPIO, SIG_GPIO_OUT_IDX);
@@ -284,7 +296,7 @@ static void hbprobe_swd_spi_state_clear(void)
     s_swd_spi_read_actual_khz = 0;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_release_swd_turnaround(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_release_swd_turnaround(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_GPIO) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
@@ -296,7 +308,7 @@ static inline void IRAM_ATTR hbprobe_dap_release_swd_turnaround(void)
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_release_swd_input_clock(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_release_swd_input_clock(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_GPIO &&
         s_swd_route != HBPROBE_SWD_ROUTE_GPIO_INPUT) {
@@ -308,7 +320,7 @@ static inline void IRAM_ATTR hbprobe_dap_release_swd_input_clock(void)
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_prepare_swdio_gpio_output(uint32_t swdio_level)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_prepare_swdio_gpio_output(uint32_t swdio_level)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_GPIO) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SIG_GPIO_OUT_IDX);
@@ -323,7 +335,7 @@ static inline void IRAM_ATTR hbprobe_dap_prepare_swdio_gpio_output(uint32_t swdi
     GPIO.enable_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_tx(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_spi_tx(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_SPI_TX) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SPI3_CK_PAD_OUT_IDX);
@@ -333,7 +345,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_tx(void)
     GPIO.enable_w1ts.val = PIN_SWCLK_MASK | PIN_SWDIO_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_rx(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_spi_rx(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_SPI_RX) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SPI3_CK_PAD_OUT_IDX);
@@ -343,7 +355,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_rx(void)
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_rx_from_dedicated(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_spi_rx_from_dedicated(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_SPI_RX) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SPI3_CK_PAD_OUT_IDX);
@@ -352,7 +364,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_rx_from_dedicated(void)
     GPIO.enable_w1ts.val = PIN_SWCLK_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_dedicated_input_from_spi_rx(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_dedicated_input_from_spi_rx(void)
 {
     hbprobe_dap_output_signal_periph_oe(PIN_SWCLK_GPIO,
                                         hbprobe_dap_dedicated_out_idx(HBPROBE_DEDIC_SWCLK_CH));
@@ -361,7 +373,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_dedicated_input_from_spi_rx
     hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK);
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi2_rx(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_spi2_rx(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_SPI2_RX) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SPI2_CK_PAD_OUT_IDX);
@@ -371,7 +383,7 @@ static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi2_rx(void)
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_dap_connect_swd_spi_req_ack(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_connect_swd_spi_req_ack(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_SPI_REQ_ACK) {
         hbprobe_dap_output_signal(PIN_SWCLK_GPIO, SPI3_CK_PAD_OUT_IDX);
@@ -757,7 +769,7 @@ void hbprobe_swd_io_clock_update(uint32_t clock_hz)
     hbprobe_swd_io_mode_set(mode, clock_khz);
 }
 
-hbprobe_swd_io_mode_t hbprobe_swd_io_mode_get(void)
+hbprobe_swd_io_mode_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_io_mode_get(void)
 {
     return s_swd_io_mode;
 }
@@ -806,7 +818,7 @@ void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status)
     };
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_apply_config(void)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_apply_config(void)
 {
     GPSPI3.cmd.update = 1;
     uint32_t guard = 1000000U;
@@ -816,7 +828,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_apply_config(void)
     return GPSPI3.cmd.update == 0U;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_wait_idle(void)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_wait_idle(void)
 {
     uint32_t guard = 1000000U;
     while ((GPSPI3.cmd.usr != 0U) && (guard-- != 0U)) {
@@ -825,7 +837,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_wait_idle(void)
     return GPSPI3.cmd.usr == 0U;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi2_apply_config(void)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi2_apply_config(void)
 {
     GPSPI2.cmd.update = 1;
     uint32_t guard = 1000000U;
@@ -835,7 +847,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi2_apply_config(void)
     return GPSPI2.cmd.update == 0U;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi2_wait_idle(void)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi2_wait_idle(void)
 {
     uint32_t guard = 1000000U;
     while ((GPSPI2.cmd.usr != 0U) && (guard-- != 0U)) {
@@ -893,7 +905,7 @@ static bool hbprobe_swd_spi2_prepare_ack4(void)
 #endif
 }
 
-static inline void IRAM_ATTR hbprobe_swd_spi_config_tx(uint32_t bit_count)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_config_tx(uint32_t bit_count)
 {
     s_swd_spi_rx32_prepared = false;
     s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
@@ -904,7 +916,7 @@ static inline void IRAM_ATTR hbprobe_swd_spi_config_tx(uint32_t bit_count)
     GPSPI3.ms_dlen.ms_data_bitlen = bit_count - 1U;
 }
 
-static inline void IRAM_ATTR hbprobe_swd_spi_config_rx(uint32_t bit_count)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_config_rx(uint32_t bit_count)
 {
     s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
     s_swd_spi_direct_rx_config_bits = 0;
@@ -914,14 +926,14 @@ static inline void IRAM_ATTR hbprobe_swd_spi_config_rx(uint32_t bit_count)
     GPSPI3.ms_dlen.ms_data_bitlen = bit_count - 1U;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_spi_word_bit(uint32_t bit_count,
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_word_bit(uint32_t bit_count,
                                                           const uint32_t *words)
 {
     const uint32_t bit = bit_count - 1U;
     return (words[bit >> 5] >> (bit & 31U)) & 1U;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx_words(uint32_t bit_count,
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_direct_tx_words(uint32_t bit_count,
                                                              const uint32_t *words,
                                                              uint32_t word_count,
                                                              bool release_for_turnaround)
@@ -972,7 +984,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx_words(uint32_t bit_count,
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx(uint32_t bit_count,
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_direct_tx(uint32_t bit_count,
                                                        uint32_t word0,
                                                        uint32_t word1)
 {
@@ -981,7 +993,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_tx(uint32_t bit_count,
     return hbprobe_swd_spi_direct_tx_words(bit_count, words, word_count, false);
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
                                                        uint32_t *word0,
                                                        uint32_t *word1)
 {
@@ -1033,7 +1045,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
     return true;
 }
 
-static bool IRAM_ATTR hbprobe_swd_spi_sequence_out_common(uint32_t count, const uint8_t *data)
+static bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_sequence_out_common(uint32_t count, const uint8_t *data)
 {
     if (data == NULL || count == 0U || count > 512U) {
         s_swd_spi_sequence_calls++;
@@ -1050,12 +1062,12 @@ static bool IRAM_ATTR hbprobe_swd_spi_sequence_out_common(uint32_t count, const 
     return hbprobe_swd_spi_direct_tx_words(count, words, (count + 31U) >> 5, false);
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_sequence_out(uint32_t count, const uint8_t *data)
 {
     return hbprobe_swd_spi_sequence_out_common(count, data);
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_request_out(uint32_t request)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_request_out(uint32_t request)
 {
     s_swd_spi_request_calls++;
     uint8_t parity = (uint8_t)((request ^ (request >> 1) ^ (request >> 2) ^ (request >> 3)) & 1U);
@@ -1068,20 +1080,20 @@ bool IRAM_ATTR hbprobe_swd_spi_request_out(uint32_t request)
     return ok;
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_write_data_out(uint32_t data)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_write_data_out(uint32_t data)
 {
     s_swd_spi_write_data_calls++;
     return hbprobe_swd_spi_direct_tx(33U, data, __builtin_parity(data) & 1U);
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_data32_out(uint32_t data)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_data32_out(uint32_t data)
 {
     s_swd_spi_write_data_calls++;
     s_swd_spi_write_32_calls++;
     return hbprobe_swd_spi_direct_tx(32U, data, 0U);
 }
 
-static uint64_t IRAM_ATTR hbprobe_swd_spi_unpack_rx_bits(const uint8_t *rx, uint32_t count)
+static uint64_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_unpack_rx_bits(const uint8_t *rx, uint32_t count)
 {
     uint64_t value = 0;
     for (uint32_t i = 0; i < count; i++) {
@@ -1092,7 +1104,7 @@ static uint64_t IRAM_ATTR hbprobe_swd_spi_unpack_rx_bits(const uint8_t *rx, uint
     return value;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_reverse_bits_each_byte_fast(uint32_t x)
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_reverse_bits_each_byte_fast(uint32_t x)
 {
     x = ((x & 0xF0F0F0F0U) >> 4) | ((x & 0x0F0F0F0FU) << 4);
     x = ((x & 0xCCCCCCCCU) >> 2) | ((x & 0x33333333U) << 2);
@@ -1100,7 +1112,7 @@ static inline uint32_t IRAM_ATTR hbprobe_swd_reverse_bits_each_byte_fast(uint32_
     return x;
 }
 
-static inline uint64_t IRAM_ATTR hbprobe_swd_spi_unpack_rx_32_34_fast(uint32_t raw0,
+static inline uint64_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_unpack_rx_32_34_fast(uint32_t raw0,
                                                                       uint32_t raw1,
                                                                       uint32_t count)
 {
@@ -1114,7 +1126,7 @@ static inline uint64_t IRAM_ATTR hbprobe_swd_spi_unpack_rx_32_34_fast(uint32_t r
     return value;
 }
 
-static bool IRAM_ATTR hbprobe_swd_spi_read_raw_bits(uint32_t count, uint64_t *bits)
+static bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_read_raw_bits(uint32_t count, uint64_t *bits)
 {
     if (!s_swd_spi_enabled || s_swd_spi_in == NULL || bits == NULL || count == 0U || count > 64U) {
         return false;
@@ -1131,7 +1143,7 @@ static bool IRAM_ATTR hbprobe_swd_spi_read_raw_bits(uint32_t count, uint64_t *bi
     return true;
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits)
 {
     s_swd_spi_read_bits_calls++;
     if (count == 3U) {
@@ -1156,7 +1168,7 @@ bool IRAM_ATTR hbprobe_swd_spi_bits_in(uint32_t count, uint64_t *bits)
     return true;
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_prepare_data_in_bits(uint32_t bit_count)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_prepare_data_in_bits(uint32_t bit_count)
 {
     if (!s_swd_spi_enabled || s_swd_spi_in == NULL || bit_count < 32U || bit_count > 34U) {
         s_swd_spi_rx32_prepared = false;
@@ -1196,7 +1208,7 @@ bool IRAM_ATTR hbprobe_swd_spi_prepare_data_in_bits(uint32_t bit_count)
     return true;
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_data32_in(uint32_t *data)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_data32_in(uint32_t *data)
 {
     s_swd_spi_read_bits_calls++;
     s_swd_spi_read_32_calls++;
@@ -1220,7 +1232,7 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in(uint32_t *data)
     return true;
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit)
 {
     s_swd_spi_read_bits_calls++;
     s_swd_spi_read_32_calls++;
@@ -1276,12 +1288,12 @@ bool IRAM_ATTR hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity
     return true;
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_prepare_data32_in(void)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_prepare_data32_in(void)
 {
     return hbprobe_swd_spi_prepare_data_in_bits(32U);
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *bits)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *bits)
 {
     s_swd_spi_read_bits_calls++;
     if (bit_count == 32U) {
@@ -1332,7 +1344,7 @@ bool IRAM_ATTR hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *b
     return true;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_reverse_bits_each_byte(uint32_t x)
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_reverse_bits_each_byte(uint32_t x)
 {
     x = ((x & 0xF0F0F0F0U) >> 4) | ((x & 0x0F0F0F0FU) << 4);
     x = ((x & 0xCCCCCCCCU) >> 2) | ((x & 0x33333333U) << 2);
@@ -1340,7 +1352,7 @@ static inline uint32_t IRAM_ATTR hbprobe_swd_reverse_bits_each_byte(uint32_t x)
     return x;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_parity32(uint32_t x)
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_parity32(uint32_t x)
 {
     x ^= x >> 16;
     x ^= x >> 8;
@@ -1348,19 +1360,19 @@ static inline uint32_t IRAM_ATTR hbprobe_swd_parity32(uint32_t x)
     return (0x6996U >> (x & 0x0FU)) & 1U;
 }
 
-static inline uint8_t IRAM_ATTR hbprobe_swd_request_packet(uint32_t request)
+static inline uint8_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_request_packet(uint32_t request)
 {
     const uint32_t p = (request ^ (request >> 1) ^ (request >> 2) ^ (request >> 3)) & 1U;
     return (uint8_t)(0x81U | ((request & 0x0FU) << 1) | (p << 5));
 }
 
-static inline void IRAM_ATTR hbprobe_swd_gpio_clock_cycle(void)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_gpio_clock_cycle(void)
 {
     *(volatile uint32_t *)GPIO_OUT_W1TC_REG = PIN_SWCLK_MASK;
     *(volatile uint32_t *)GPIO_OUT_W1TS_REG = PIN_SWCLK_MASK;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_gpio_read_bit(void)
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_gpio_read_bit(void)
 {
     *(volatile uint32_t *)GPIO_OUT_W1TC_REG = PIN_SWCLK_MASK;
     const uint32_t bit = (*(volatile uint32_t *)GPIO_IN_REG & PIN_SWDIO_MASK) ? 1U : 0U;
@@ -1368,7 +1380,7 @@ static inline uint32_t IRAM_ATTR hbprobe_swd_gpio_read_bit(void)
     return bit;
 }
 
-static inline uint32_t IRAM_ATTR hbprobe_swd_gpio_read_ack(void)
+static inline uint32_t HBPROBE_DAP_FLASH_ATTR hbprobe_swd_gpio_read_ack(void)
 {
     volatile uint32_t * const out_clr = (volatile uint32_t *)GPIO_OUT_W1TC_REG;
     volatile uint32_t * const out_set = (volatile uint32_t *)GPIO_OUT_W1TS_REG;
@@ -1387,7 +1399,7 @@ static inline uint32_t IRAM_ATTR hbprobe_swd_gpio_read_ack(void)
     return ack;
 }
 
-static inline void IRAM_ATTR hbprobe_swd_gpio_write_bit(uint32_t bit)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_gpio_write_bit(uint32_t bit)
 {
     volatile uint32_t * const out_clr = (volatile uint32_t *)GPIO_OUT_W1TC_REG;
     volatile uint32_t * const out_set = (volatile uint32_t *)GPIO_OUT_W1TS_REG;
@@ -1400,7 +1412,7 @@ static inline void IRAM_ATTR hbprobe_swd_gpio_write_bit(uint32_t bit)
     *out_set = PIN_SWCLK_MASK;
 }
 
-static inline void IRAM_ATTR hbprobe_swd_gpio_idle_cycles(uint32_t count)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_gpio_idle_cycles(uint32_t count)
 {
     if (count == 0U) {
         return;
@@ -1415,7 +1427,7 @@ static inline void IRAM_ATTR hbprobe_swd_gpio_idle_cycles(uint32_t count)
     *out_set = PIN_SWDIO_MASK;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fast_shape_t shape)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fast_shape_t shape)
 {
     if (s_swd_spi_fast_shape == shape) {
         return true;
@@ -1474,7 +1486,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet,
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet,
                                                                   uint32_t *raw_ack)
 {
     if (raw_ack == NULL) {
@@ -1506,7 +1518,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_fast_start_wait(void)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_fast_start_wait(void)
 {
     GPSPI3.cmd.usr = 1;
     if (!hbprobe_swd_spi_wait_idle()) {
@@ -1517,7 +1529,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_start_wait(void)
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi2_rx32_start_wait(uint32_t *raw)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi2_rx32_start_wait(uint32_t *raw)
 {
     if (!s_swd_spi2_rx_ready || raw == NULL) {
         s_swd_spi_last_err = ESP_ERR_INVALID_STATE;
@@ -1535,7 +1547,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi2_rx32_start_wait(uint32_t *raw)
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi2_ack4_start_wait(uint32_t *raw)
+static inline bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi2_ack4_start_wait(uint32_t *raw)
 {
     if (!s_swd_spi2_ack4_ready || raw == NULL) {
         s_swd_spi_last_err = ESP_ERR_INVALID_STATE;
@@ -1553,7 +1565,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi2_ack4_start_wait(uint32_t *raw)
     return true;
 }
 
-static inline void IRAM_ATTR hbprobe_swd_spi_fast_fail(uint8_t *ack_out)
+static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_fast_fail(uint8_t *ack_out)
 {
     hbprobe_dap_restore_swd_gpio(1U);
     HBPROBE_SWD_MARKER_CLR();
@@ -1563,7 +1575,7 @@ static inline void IRAM_ATTR hbprobe_swd_spi_fast_fail(uint8_t *ack_out)
     }
 }
 
-bool IRAM_ATTR hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out)
+bool HBPROBE_DAP_FLASH_ATTR hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out)
 {
     if (!s_swd_spi_enabled || s_swd_spi == NULL || s_swd_spi_in == NULL ||
         s_swd_io_mode != HBPROBE_SWD_IO_SPI_RX32 || ack_out == NULL) {

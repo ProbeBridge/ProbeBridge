@@ -25,12 +25,13 @@ CONFIG_SPIRAM_MEMTEST=y
 # bootloader UART path, while firmware status prints move to USB Serial/JTAG.
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
-# Enable one TinyUSB vendor interface with large FIFOs. HS bulk endpoint MPS is
-# supplied by the custom descriptor as 512 bytes.
+# Keep the legacy TinyUSB vendor class present with a minimum EP buffer. The
+# production DAP/bridge/LA interfaces are handled by the custom class driver and
+# submit their own DMA-safe buffers with usbd_edpt_xfer().
 CONFIG_TINYUSB_VENDOR_COUNT=1
 CONFIG_TINYUSB_VENDOR_RX_BUFSIZE=0
 CONFIG_TINYUSB_VENDOR_TX_BUFSIZE=0
-CONFIG_TINYUSB_VENDOR_EPSIZE=32768
+CONFIG_TINYUSB_VENDOR_EPSIZE=512
 CONFIG_TINYUSB_CDC_ENABLED=y
 CONFIG_TINYUSB_CDC_COUNT=1
 CONFIG_TINYUSB_CDC_RX_BUFSIZE=1024

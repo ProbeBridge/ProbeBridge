@@ -37,11 +37,12 @@
 static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /*
- * Keep SW_DP hot kernels out of IRAM by default while LA internal RAM pressure
- * is being tuned. Set to 1 when revisiting high-speed SWD dedicated GPIO timing.
+ * Keep the actual SWD wire-timing kernel in IRAM. The USB/DAP command
+ * dispatcher stays in flash; only SWD_Transfer() and its dedicated GPIO
+ * helpers need deterministic instruction fetch for high-speed SWD.
  */
 #ifndef HBPROBE_SWD_HOT_CODE_IRAM
-#define HBPROBE_SWD_HOT_CODE_IRAM 0
+#define HBPROBE_SWD_HOT_CODE_IRAM 1
 #endif
 
 #if HBPROBE_SWD_HOT_CODE_IRAM
@@ -51,6 +52,7 @@ static portMUX_TYPE s_swd_mux = portMUX_INITIALIZER_UNLOCKED;
 #endif
 
 #define HBPROBE_SWD_TRACE_BUFFER_SIZE 128U
+#define HBPROBE_ENABLE_DEPRECATED_SPI_ASSIST_TRANSFER 0
 #define HBPROBE_SWD_BENCH_MAGIC 0x5344424dU
 #define HBPROBE_SWD_BENCH_VERSION 1U
 #define HBPROBE_SWD_BENCH_MAX_ITERATIONS 1000000U
@@ -671,11 +673,7 @@ __WEAK void HBPROBE_SWD_HOT_ATTR SWJ_Sequence (uint32_t count, const uint8_t *da
   uint32_t val;
   uint32_t n;
   uint32_t swdio_level;
-  hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();
-  const bool dedicated_fast = (io_mode == HBPROBE_SWD_IO_DEDICATED) ||
-                              (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA32) ||
-                              (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA33) ||
-                              (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA34);
+  const bool dedicated_fast = hbprobe_dedicated_io_fast_enabled();
 
   if (!dedicated_fast && hbprobe_swd_spi_sequence_out(count, data)) {
     return;
@@ -742,11 +740,7 @@ __WEAK void HBPROBE_SWD_HOT_ATTR SWD_Sequence (uint32_t info, const uint8_t *swd
   uint32_t bit;
   uint32_t n, k;
   uint32_t swdio_level;
-  hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();
-  const bool dedicated_fast = (io_mode == HBPROBE_SWD_IO_DEDICATED) ||
-                              (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA32) ||
-                              (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA33) ||
-                              (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA34);
+  const bool dedicated_fast = hbprobe_dedicated_io_fast_enabled();
 
   n = info & SWD_SEQUENCE_CLK;
   if (n == 0U) {
@@ -832,22 +826,21 @@ __WEAK void HBPROBE_SWD_HOT_ATTR SWD_Sequence (uint32_t info, const uint8_t *swd
 
 #if (DAP_SWD != 0)
 
+#define HBPROBE_SWD_FALLBACK_ATTR
 
 // SWD Transfer I/O
 //   request: A[3:2] RnW APnDP
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
 #define SWD_TransferFunction(speed)     /**/                                    \
-static uint8_t HBPROBE_SWD_HOT_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) { \
+static uint8_t HBPROBE_SWD_FALLBACK_ATTR SWD_Transfer##speed (uint32_t request, uint32_t *data) { \
   uint32_t ack;                                                                 \
   uint32_t bit;                                                                 \
   uint32_t val;                                                                 \
   uint32_t parity;                                                              \
   uint64_t bits_in;                                                             \
-  hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();                    \
-  uint32_t fast_gpio = ((io_mode != HBPROBE_SWD_IO_GPIO_ONLY) &&                \
-                        (io_mode != HBPROBE_SWD_IO_DEDICATED) &&                \
-                        (io_mode != HBPROBE_SWD_IO_SPI_DATA32)) ? 1U : 0U;      \
+  const hbprobe_swd_io_mode_t io_mode = HBPROBE_SWD_IO_GPIO_ONLY;               \
+  uint32_t fast_gpio = 0U;                                                       \
                                                                                  \
   uint32_t n;                                                                   \
                                                                                 \
@@ -1233,6 +1226,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   return (uint8_t)ack;
 }
 
+#if HBPROBE_ENABLE_DEPRECATED_SPI_ASSIST_TRANSFER
 static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicSpiData32(uint32_t request, uint32_t *data) {
   uint32_t ack;
   uint32_t bit;
@@ -1391,6 +1385,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) SWD_TransferDedicS
   HBPROBE_SWD_STAGE_CLR();
   return (uint8_t)ack;
 }
+#endif
 
 static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint32_t *data) {
   uint32_t ack;
@@ -1860,21 +1855,8 @@ void hbprobe_swd_bench_generic_transfer(uint32_t request, uint32_t write_data,
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
 __WEAK uint8_t HBPROBE_SWD_HOT_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
-  uint8_t ack;
-  hbprobe_swd_io_mode_t io_mode = hbprobe_swd_io_mode_get();
-
-  if (io_mode == HBPROBE_SWD_IO_DEDICATED) {
+  if (hbprobe_dedicated_io_fast_enabled()) {
     return SWD_TransferFast(request, data);
-  }
-
-  if (io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA32 ||
-      io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA33 ||
-      io_mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA34) {
-    return SWD_TransferDedicSpiData32(request, data);
-  }
-
-  if (hbprobe_swd_spi_transfer_fast(request, data, &ack)) {
-    return ack;
   }
 
   return SWD_TransferSlow(request, data);
