@@ -280,6 +280,10 @@ LA_PRLE_MODES = {
     "copy-partial": 0,
     "direct-internal-pair": 1,
 }
+LA_PRLE_ZC_BLOCK_BYTES = 32320
+LA_PRLE_ZC_BLOCK_COUNT = 6
+LA_PRLE_ZC_PAYLOAD_BYTES = LA_PRLE_ZC_BLOCK_BYTES * LA_PRLE_ZC_BLOCK_COUNT
+LA_PRLE_ZC_OLD_PAYLOAD_BYTES = 192 * 1024
 LA_HW_PATTERN_KINDS = {
     "spi": 1,
     "uart": 2,
@@ -2069,10 +2073,16 @@ def la_parlio_rle_psram_bench(args):
     mode_value = LA_PRLE_MODES[mode_name]
     direct_payload_bytes = int(args.payload_bytes)
     if mode_value == LA_PRLE_MODES["direct-internal-pair"]:
-        if direct_payload_bytes == 8 * 1024 * 1024:
-            direct_payload_bytes = 192 * 1024
-        if direct_payload_bytes < 32 * 1024 or direct_payload_bytes > 192 * 1024 or direct_payload_bytes % (32 * 1024):
-            raise SystemExit("--payload-bytes for direct-internal-pair must be a 32768-byte multiple up to 196608")
+        if direct_payload_bytes in (8 * 1024 * 1024, LA_PRLE_ZC_OLD_PAYLOAD_BYTES):
+            direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
+        if (direct_payload_bytes < LA_PRLE_ZC_BLOCK_BYTES or
+                direct_payload_bytes > LA_PRLE_ZC_PAYLOAD_BYTES or
+                direct_payload_bytes % LA_PRLE_ZC_BLOCK_BYTES):
+            raise SystemExit(
+                "--payload-bytes for direct-internal-pair must be a "
+                f"{LA_PRLE_ZC_BLOCK_BYTES}-byte multiple up to "
+                f"{LA_PRLE_ZC_PAYLOAD_BYTES}"
+            )
     target_bytes = int(args.target_bytes)
     if target_bytes <= 0:
         target_bytes = int(args.seconds * args.sample_rate_hz * 2)
@@ -2371,7 +2381,7 @@ def la_prle_entropy_probe(args):
     if target_bytes > 0x0FFFFFFF:
         raise SystemExit("--entropy-probe-bytes is too large for the current control encoding")
     psram_bytes = max(int(args.psram_buffer_bytes), 1024 * 1024)
-    direct_payload_bytes = 192 * 1024
+    direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_prle_bench_config(dev, 1, active_channels)
@@ -3731,7 +3741,7 @@ def la_capture_auto(args):
     prle_args = argparse.Namespace(**vars(args))
     prle_args.mode = "direct-internal-pair"
     prle_args.stream_usb = True
-    prle_args.payload_bytes = 192 * 1024
+    prle_args.payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
     if prle_args.target_bytes <= 0:
         prle_args.target_bytes = int(prle_args.seconds * prle_args.sample_rate_hz * 2)
     if prle_args.output and not prle_args.prle_output:

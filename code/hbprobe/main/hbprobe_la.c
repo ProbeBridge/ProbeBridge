@@ -150,9 +150,11 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_COUNT 8U
 #define HBPROBE_LA_PRLE_BENCH_FRAME_BYTES 8192U
 #define HBPROBE_LA_PRLE_ZC_FRAME_BYTES (36U * 1024U)
-#define HBPROBE_LA_PRLE_ZC_BLOCK_BYTES (32U * 1024U)
-#define HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES (192U * 1024U)
-#define HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES (192U * 1024U)
+#define HBPROBE_LA_PRLE_ZC_BLOCK_BYTES 32320U
+#define HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT 6U
+#define HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES \
+    (HBPROBE_LA_PRLE_ZC_BLOCK_BYTES * HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT)
+#define HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES
 #define HBPROBE_LA_PRLE_DIRECT_WARMUP_RINGS 2ULL
 #define HBPROBE_LA_PRLE_DMA2D_MIN_BYTES 4096U
 #define HBPROBE_LA_PRLE_MODE_COPY_PARTIAL 0U
@@ -10319,7 +10321,7 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
                         ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
         ESP_RETURN_ON_FALSE(hbprobe_la_prle_direct_payload_bytes_valid(payload_bytes),
                             ESP_ERR_INVALID_ARG, TAG,
-                            "direct PRLE payload must be a 32768-byte multiple up to 196608 bytes");
+                            "direct PRLE payload must be a 32320-byte multiple up to 193920 bytes");
         s_prle_direct_payload = s_prle_static_direct_payload;
         s_prle_direct_payload_bytes = payload_bytes;
         s_prle_direct_block_bytes = HBPROBE_LA_PRLE_ZC_BLOCK_BYTES;
