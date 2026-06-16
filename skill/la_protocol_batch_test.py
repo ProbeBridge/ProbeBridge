@@ -214,6 +214,7 @@ def capture_case(args: argparse.Namespace, case: ProtocolCase, out_dir: Path) ->
             args.python, str(analyzer), str(sr_path),
             "--counter-hz", str(args.base_hz),
             "--json-output", str(analysis_path),
+            "--fail-on-errors",
         ]
         rc = run_command(counter_cmd, log_path, args.dry_run)
         result["steps"].append({"counter_analyze": rc})
