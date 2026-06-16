@@ -60,6 +60,12 @@ Flash current firmware and recover to app:
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py flash-current
 ```
 
+Build current firmware without flashing:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py build
+```
+
 Run the current safe counter12 direct raw-buffer capture and analyzer:
 
 ```bash

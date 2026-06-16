@@ -58,7 +58,10 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_COMP_BLOCK_COUNT 32U
 #define HBPROBE_LA_USB_BLOCK_SIZE 16384U
 #define HBPROBE_LA_USB_BLOCK_COUNT 3U
-#define HBPROBE_LA_USB_START_PREALLOC_COUNT 2U
+#define HBPROBE_LA_USB_START_PREALLOC_COUNT 1U
+#define HBPROBE_LA_ENCODE_TASK_PRIORITY 12U
+#define HBPROBE_LA_SYNC_TASK_PRIORITY 10U
+#define HBPROBE_LA_USB_TASK_PRIORITY 9U
 #define HBPROBE_LA_USB_AGGREGATE_MAX_FRAMES 8U
 #define HBPROBE_LA_USB_AGGREGATE_WAIT_TICKS pdMS_TO_TICKS(2)
 #define HBPROBE_LA_USB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
@@ -169,7 +172,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FILLING 1U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_READY 2U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT 3U
-#define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT 4U
+#define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT 2U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_FINAL 0x00000001U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_STOP 0x00000002U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP 0x00000004U
@@ -612,6 +615,25 @@ static uint8_t s_prle_static_direct_payload[HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 static uint8_t s_prle_static_frame[HBPROBE_LA_PRLE_ZC_FRAME_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
+static uint8_t s_prle_static_psram_stages[HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT]
+                                         [HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES]
+    __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
+
+static uint8_t *hbprobe_la_prle_static_stage_ptr(uint32_t idx)
+{
+    return idx < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT ?
+        s_prle_static_psram_stages[idx] : NULL;
+}
+
+static bool hbprobe_la_prle_stage_ptr_is_static(const uint8_t *ptr)
+{
+    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT; i++) {
+        if (ptr == s_prle_static_psram_stages[i]) {
+            return true;
+        }
+    }
+    return false;
+}
 
 typedef struct {
     uint32_t payload_off;
@@ -884,6 +906,7 @@ static void hbprobe_la_ep_in_bench_submit_next(void);
 static void hbprobe_la_ep_in_bench_release_buffers(void);
 static void hbprobe_la_prle_usb_stream_submit_next(void);
 static void hbprobe_la_prle_usb_stream_stop(void);
+static void hbprobe_la_destroy_parlio(void);
 static uint64_t hbprobe_la_rate_u64(uint64_t bytes, uint64_t duration_us);
 static void hbprobe_la_prle_bench_get_info(hbprobe_la_prle_bench_info_t *info);
 
@@ -8475,12 +8498,20 @@ static esp_err_t hbprobe_la_prle_configure_psram_segments(void)
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT; i++) {
         if (s_prle_psram_stages[i].data == NULL ||
             s_prle_psram_stage_bytes != stage_bytes) {
-            heap_caps_free(s_prle_psram_stages[i].data);
-            s_prle_psram_stages[i].data =
-                heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
-                                        stage_bytes,
-                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
-                                        MALLOC_CAP_8BIT);
+            if (s_prle_psram_stages[i].data != NULL &&
+                !hbprobe_la_prle_stage_ptr_is_static(s_prle_psram_stages[i].data)) {
+                heap_caps_free(s_prle_psram_stages[i].data);
+            }
+            uint8_t *static_stage = hbprobe_la_prle_static_stage_ptr(i);
+            if (static_stage != NULL && stage_bytes <= HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES) {
+                s_prle_psram_stages[i].data = static_stage;
+            } else {
+                s_prle_psram_stages[i].data =
+                    heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                            stage_bytes,
+                                            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
+                                            MALLOC_CAP_8BIT);
+            }
             if (s_prle_psram_stages[i].data == NULL) {
                 return ESP_ERR_NO_MEM;
             }
@@ -9328,6 +9359,32 @@ static void hbprobe_la_release_usb_buffers(void)
     }
 }
 
+static void hbprobe_la_release_capture_buffers(void)
+{
+    for (uint32_t i = 0; i < HBPROBE_LA_RAW_BLOCK_COUNT; i++) {
+        heap_caps_free(s_raw_blocks[i].data);
+        s_raw_blocks[i].data = NULL;
+        s_raw_blocks[i].len = 0;
+    }
+    for (uint32_t i = 0; i < HBPROBE_LA_COMP_BLOCK_COUNT; i++) {
+        heap_caps_free(s_comp_blocks[i].data);
+        s_comp_blocks[i].data = NULL;
+        s_comp_blocks[i].len = 0;
+        s_comp_blocks[i].state = HBPROBE_LA_BLOCK_FREE;
+    }
+    heap_caps_free(s_parlio_payload);
+    s_parlio_payload = NULL;
+    s_parlio_payload_bytes = 0;
+}
+
+static void hbprobe_la_start_failure_cleanup(void)
+{
+    hbprobe_la_stop_bitscrambler();
+    hbprobe_la_destroy_parlio();
+    hbprobe_la_release_usb_buffers();
+    hbprobe_la_release_capture_buffers();
+}
+
 static esp_err_t hbprobe_la_alloc_capture_buffers(void)
 {
     for (uint32_t i = 0; i < HBPROBE_LA_RAW_BLOCK_COUNT; i++) {
@@ -9993,40 +10050,34 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
                         TAG, "create PARLIO failed");
     esp_err_t bs_ret = hbprobe_la_start_bitscrambler(HBPROBE_LA_RLE_BENCH_LAYOUT_16CH_4S);
     if (bs_ret != ESP_OK) {
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return bs_ret;
     }
     esp_err_t ret = hbprobe_la_alloc_capture_buffers();
     if (ret != ESP_OK) {
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return ret;
     }
     ret = hbprobe_la_alloc_usb_buffers_limited(HBPROBE_LA_USB_START_PREALLOC_COUNT);
     if (ret != ESP_OK) {
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return ret;
     }
     ret = hbprobe_la_reset_queues();
     if (ret != ESP_OK) {
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return ret;
     }
 
     ret = parlio_rx_unit_enable(s_rx_unit, true);
     if (ret != ESP_OK) {
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return ret;
     }
     ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
     if (ret != ESP_OK) {
         (void)parlio_rx_unit_disable(s_rx_unit);
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return ret;
     }
 
@@ -10045,8 +10096,7 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
     if (ret != ESP_OK) {
         (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, false);
         (void)parlio_rx_unit_disable(s_rx_unit);
-        hbprobe_la_stop_bitscrambler();
-        hbprobe_la_destroy_parlio();
+        hbprobe_la_start_failure_cleanup();
         return ret;
     }
 
@@ -10310,7 +10360,9 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
     s_prle_dma2d_tx_desc = NULL;
     s_prle_dma2d_rx_desc = NULL;
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT; i++) {
-        heap_caps_free(s_prle_psram_stages[i].data);
+        if (!hbprobe_la_prle_stage_ptr_is_static(s_prle_psram_stages[i].data)) {
+            heap_caps_free(s_prle_psram_stages[i].data);
+        }
         memset(&s_prle_psram_stages[i], 0, sizeof(s_prle_psram_stages[i]));
         s_prle_psram_stages[i].block_idx = UINT32_MAX;
     }
@@ -12445,11 +12497,14 @@ esp_err_t hbprobe_la_init(void)
     ESP_RETURN_ON_ERROR(hbprobe_la_select_raw_pack_impl(), TAG,
                         "select raw pack implementation failed");
 
-    xTaskCreatePinnedToCore(hbprobe_la_encode_task, "la_encode", 8192, NULL, 8,
+    xTaskCreatePinnedToCore(hbprobe_la_encode_task, "la_encode", 8192, NULL,
+                            HBPROBE_LA_ENCODE_TASK_PRIORITY,
                             &s_encode_task, 1);
-    xTaskCreatePinnedToCore(hbprobe_la_sync_task, "la_sync", 4096, NULL, 7,
+    xTaskCreatePinnedToCore(hbprobe_la_sync_task, "la_sync", 4096, NULL,
+                            HBPROBE_LA_SYNC_TASK_PRIORITY,
                             &s_sync_task, 1);
-    xTaskCreatePinnedToCore(hbprobe_la_usb_task, "la_usb", 4096, NULL, 6,
+    xTaskCreatePinnedToCore(hbprobe_la_usb_task, "la_usb", 4096, NULL,
+                            HBPROBE_LA_USB_TASK_PRIORITY,
                             &s_usb_task, 0);
     xTaskCreatePinnedToCore(hbprobe_la_ep_in_bench_sync_task, "la_ep_sync", 4096,
                             NULL, 5, &s_ep_in_bench_sync_task, 1);
@@ -12484,6 +12539,9 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         hbprobe_la_ep_in_bench_stop();
         hbprobe_la_hw_pattern_stop();
         hbprobe_la_prle_bench_release_buffers();
+        hbprobe_la_release_usb_buffers();
+        hbprobe_la_release_capture_buffers();
+        hbprobe_la_raw_mem_release_capture_buffers();
         memset(&s_counters, 0, sizeof(s_counters));
         hbprobe_la_init_counter_mins();
         s_capture_start_us = esp_timer_get_time();

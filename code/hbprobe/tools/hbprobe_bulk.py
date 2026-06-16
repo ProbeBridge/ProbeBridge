@@ -3377,10 +3377,17 @@ def la_capture_raw_buffer(args):
     if start_error is not None:
         print(f"la-capture-raw-buffer-start-error: {start_error}")
 
-    bounded = int(status.get("raw_mem_target_bytes") or target_bytes) <= int(status.get("raw_mem_payload_size") or payload_bytes)
+    observed = int(status.get("raw_mem_bytes_observed") or 0)
+    payload_size = int(status.get("raw_mem_payload_size") or payload_bytes)
+    bounded = int(status.get("raw_mem_target_bytes") or target_bytes) <= payload_size
     wraps = int(status.get("raw_mem_descriptor_wrap_count") or 0)
-    overwritten = wraps > 0 or not bounded
-    validity = "valid bounded burst" if bounded and not overwritten else "circular overwritten view"
+    overwritten = (not bounded) or observed > payload_size
+    if bounded and not overwritten:
+        validity = "valid bounded burst"
+        if wraps:
+            validity += " (descriptor address wrapped, segment order preserved)"
+    else:
+        validity = "circular overwritten view"
 
     print("la-capture-raw-buffer-stop:", status)
     print(
@@ -3403,7 +3410,7 @@ def la_capture_raw_buffer(args):
         f"validity='{validity}'",
         f"direct_mode={status.get('raw_mem_direct_mode')}",
         f"indirect_mount={status.get('raw_mem_indirect_mount')}",
-        f"observed={status.get('raw_mem_bytes_observed')}",
+        f"observed={observed}",
         f"checksum=0x{status.get('raw_mem_checksum', 0):08x}",
     )
     if args.trigger == "gpio":
@@ -3492,12 +3499,35 @@ def la_capture_auto(args):
         if raw_args.read_window == "none" and (
                 raw_args.read_all or raw_args.output or raw_args.sr_output):
             raw_args.read_window = "first"
+        if (raw_args.output or raw_args.sr_output) and not raw_args.read_all:
+            raw_args.read_all = True
+        raw_data_width, _, _ = raw_mem_format_from_args(raw_args, 16, "16x4")
+        raw_bytes_per_sample = (raw_data_width + 7) // 8
+        requested_target = int(raw_args.target_bytes)
+        if requested_target <= 0:
+            requested_target = int(raw_args.seconds * raw_args.sample_rate_hz *
+                                   raw_bytes_per_sample)
+        requested_target &= ~63
+        raw_payload_bytes = int(raw_args.payload_bytes)
+        raw_stop_guard_bytes = max(64, int(raw_args.rx_bytes))
+        raw_safe_target_bytes = max(0, raw_payload_bytes - raw_stop_guard_bytes) & ~63
+        raw_psram_full_overflow = 0
+        if requested_target > raw_safe_target_bytes:
+            raw_args.target_bytes = raw_safe_target_bytes
+            raw_psram_full_overflow = 1
+        elif requested_target > 0:
+            raw_args.target_bytes = requested_target
         print(
             "entropy-decision:",
             "mode=direct-psram-raw-buffer",
             "reason=high-entropy-or-probe-pressure",
             f"read_window={raw_args.read_window}",
             f"read_all={int(raw_args.read_all)}",
+            f"requested_target_bytes={requested_target}",
+            f"target_bytes={raw_args.target_bytes}",
+            f"payload_bytes={raw_payload_bytes}",
+            f"stop_guard_bytes={raw_stop_guard_bytes}",
+            f"psram_full_overflow={raw_psram_full_overflow}",
         )
         return la_capture_raw_buffer(raw_args)
 

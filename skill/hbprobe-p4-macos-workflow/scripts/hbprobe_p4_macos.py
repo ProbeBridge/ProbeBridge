@@ -92,6 +92,21 @@ def find_rom_port(requested: str | None) -> str:
     return ports[0]
 
 
+def wait_rom_port(requested: str | None, timeout_s: float) -> str:
+    deadline = time.monotonic() + timeout_s
+    last_error = ""
+    while time.monotonic() < deadline:
+        try:
+            port = find_rom_port(requested)
+            if Path(port).exists():
+                return port
+            last_error = f"{port} does not exist"
+        except SystemExit as exc:
+            last_error = str(exc)
+        time.sleep(0.25)
+    fail(f"ROM/JTAG serial port did not appear: {last_error}")
+
+
 def esptool(args: list[str], *, port: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     joined = shlex.join([
         "python", "-m", "esptool", "--chip", "esp32p4", "-p", port, *args
@@ -213,22 +228,24 @@ def boot_rom_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def build_cmd(args: argparse.Namespace) -> int:
+    run_idf_shell("idf.py build", cwd=HBPROBE_DIR)
+    return 0
+
+
 def flash_current_cmd(args: argparse.Namespace) -> int:
     if status_cmd(args) == 0:
         bulk_cmd(["boot-rom", "--timeout-ms", str(args.timeout_ms)])
         time.sleep(1.0)
-    port = find_rom_port(args.port)
-    command = (
-        "idf.py build && "
-        "cd build && "
-        + shlex.join([
-            "python", "-m", "esptool", "--chip", "esp32p4",
-            "-p", port, "-b", str(args.baud),
-            "--before", "no-reset",
-            "--after", "no-reset",
-            "write-flash", "@flash_args",
-        ])
-    )
+    run_idf_shell("idf.py build", cwd=HBPROBE_DIR)
+    port = wait_rom_port(args.port, args.poll_seconds)
+    command = "cd build && " + shlex.join([
+        "python", "-m", "esptool", "--chip", "esp32p4",
+        "-p", port, "-b", str(args.baud),
+        "--before", "no-reset",
+        "--after", "no-reset",
+        "write-flash", "@flash_args",
+    ])
     run_idf_shell(command, cwd=HBPROBE_DIR)
     reset_args = argparse.Namespace(
         port=port,
@@ -299,6 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status", help="check HBProbe app status").set_defaults(func=status_cmd)
     sub.add_parser("boot-rom", help="ask HBProbe app to enter ROM download mode").set_defaults(func=boot_rom_cmd)
+    sub.add_parser("build", help="build current HBProbe firmware with the configured ESP-IDF").set_defaults(func=build_cmd)
     sub.add_parser("rom-regs", help="read strap and force-download registers without reset").set_defaults(func=rom_regs_cmd)
     sub.add_parser("clear-force-download", help="clear only LP force-download bit 2").set_defaults(func=clear_force_download_cmd)
     sub.add_parser("reset-to-app", help="clear force-download bit and hard-reset via USB Serial/JTAG").set_defaults(func=reset_to_app_cmd)
