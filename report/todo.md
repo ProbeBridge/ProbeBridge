@@ -1,5 +1,24 @@
 # TODO
 
+## LA D15 trigger validation
+
+目的：将D15/LA15作为触发输入通道，验证产品路径中的触发能力。
+
+待办：
+
+- 使用当前接线中D15/LA15作为触发输入，先测idle GPIO interrupt粗触发。
+- 在direct raw-buffer capture运行时测试D15同pad触发，确认GPIO中断不会干扰PARLIO采样。
+- 在PRLE mixed RLE/RAW产品路径运行时测试D15触发，记录触发后post-trigger停止是否可靠。
+- 对比内部采样时钟与外部RX clock两种模式下的D15触发行为。
+- 输出触发时间戳、触发时bytes/sample快照、post-trigger样本数、overflow计数。
+
+判定标准：
+
+- D15触发计数准确，无重复触发。
+- 触发后能按配置post-trigger停止采样。
+- `rx_overflow`、`encode_overflow`、`psram_overflow`不因启用触发而新增。
+- 若同pad触发不可用，记录需要额外触发fanout GPIO的硬件限制。
+
 ## ESP32-P4 USB HS benchmark
 
 目的：确认ESP32-P4在本项目LA stream场景下的USB HS vendor bulk持续吞吐，避免只按480 Mbit/s理论值或MSC/CDC示例数据估算。

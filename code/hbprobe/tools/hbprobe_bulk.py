@@ -2085,6 +2085,8 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
+                              args.rx_sample_edge)
     ctrl_la_prle_bench_config(dev, 1, int(args.active_channels))
     ctrl_la_prle_bench_config(dev, 2, psram_bytes)
     ctrl_la_prle_bench_config(dev, 3, target_bytes)

@@ -10631,11 +10631,18 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
         s_prle_direct_payload_bytes : HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_BYTES;
     const uint32_t eof_bytes = direct_mode ?
         s_prle_direct_block_bytes : HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_BYTES;
+    const bool use_external_clk =
+        s_raw_mem_clock_mode == HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL;
     esp_err_t ret = hbprobe_la_create_parlio(sample_rate_hz,
                                              receive_bytes,
                                              eof_bytes,
                                              HBPROBE_LA_CHANNEL_COUNT,
-                                             false, GPIO_NUM_NC,
+                                             use_external_clk,
+                                             use_external_clk ?
+                                             s_raw_mem_rx_clk_in_gpio :
+                                             GPIO_NUM_NC,
+                                             use_external_clk ?
+                                             s_raw_mem_sample_edge :
                                              PARLIO_SAMPLE_EDGE_POS);
     if (ret != ESP_OK) {
         s_prle_info.last_error = (uint32_t)ret;
@@ -10682,7 +10689,9 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
         hbprobe_la_destroy_parlio();
         return ret;
     }
-    hbprobe_la_force_rx_clk_output();
+    if (!use_external_clk) {
+        hbprobe_la_force_rx_clk_output();
+    }
     ESP_LOGI(TAG, "PRLE start mode=%" PRIu32 " rate=%" PRIu32
              " recv=%" PRIu32 " eof=%" PRIu32,
              s_prle_requested_mode, sample_rate_hz, receive_bytes, eof_bytes);
