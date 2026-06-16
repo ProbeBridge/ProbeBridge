@@ -148,6 +148,7 @@ SWD_IO_MODES = {
     "spi-reqack-dummy": 10,
     "spi-reqack-rx": 11,
 }
+SWD_IO_MODES_INIT_WITH_DEDICATED = {"spi-reqack-dummy", "spi-reqack-rx"}
 
 LA_PACK_PATTERNS = {
     "all-zero": 0,
@@ -3271,14 +3272,18 @@ def swd_bench_transfer(dev, args):
 def swd_bench_transfer_generic(dev, args):
     restore_dedicated = (not args.skip_mode) and (not args.keep_mode)
     mode_clock_khz = int(args.mode_clock_khz or args.clock_khz)
+    deferred_mode_set = False
     if not args.skip_mode:
-        init_mode = "dedicated" if args.mode_clock_khz and not args.skip_dap_init else args.mode
+        init_mode = args.mode
+        if not args.skip_dap_init and (args.mode_clock_khz or args.mode in SWD_IO_MODES_INIT_WITH_DEDICATED):
+            init_mode = "dedicated"
+            deferred_mode_set = True
         init_clock_khz = args.clock_khz if init_mode == "dedicated" else mode_clock_khz
         ctrl_set_swd_io_mode(dev, SWD_IO_MODES[init_mode], init_clock_khz)
     try:
         if not args.skip_dap_init:
             dap_swd_init(dev, args.clock_khz * 1000, args.timeout_ms)
-        if not args.skip_mode and args.mode_clock_khz:
+        if not args.skip_mode and deferred_mode_set:
             ctrl_set_swd_io_mode(dev, SWD_IO_MODES[args.mode], mode_clock_khz)
 
         result = dap_swd_bench_single_transfer(
