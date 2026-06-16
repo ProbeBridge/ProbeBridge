@@ -213,6 +213,7 @@ LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
 LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
 LA_CHANNEL_HEADER_FMT = "<BBBBII"
 LA_CHANNEL_HEADER_SIZE = struct.calcsize(LA_CHANNEL_HEADER_FMT)
+LA_ENCODING_RAW = 0
 LA_ENCODING_WORD_RLE = 2
 LA_WORD_RLE_UNIT_BYTES = 8
 LA_HW_PATTERN_FMT = "<IHH" + ("I" * 12)
@@ -1222,28 +1223,44 @@ def parse_la_prle_pair_frame_header(data, offset, end):
     return header, frame_end
 
 
-def apply_prle_pair_word(logic, sample_base, sample_count, pair, value):
+def apply_prle_pair_byte(logic, sample_base, sample_count, pair, pair_byte):
     even_ch = pair * 2
     odd_ch = even_ch + 1
     even_byte = 0 if even_ch < 8 else 1
     odd_byte = 0 if odd_ch < 8 else 1
     even_mask = 1 << (even_ch & 7)
     odd_mask = 1 << (odd_ch & 7)
+    for phase in range(4):
+        sample = sample_base + phase
+        if sample >= sample_count:
+            return
+        out = sample * 2
+        if pair_byte & (1 << phase):
+            logic[out + even_byte] |= even_mask
+        if pair_byte & (1 << (4 + phase)):
+            logic[out + odd_byte] |= odd_mask
+
+
+def apply_prle_pair_word(logic, sample_base, sample_count, pair, value):
     for group in range(8):
         pair_byte = (value >> (group * 8)) & 0xFF
-        group_base = sample_base + group * 4
-        for phase in range(4):
-            sample = group_base + phase
-            if sample >= sample_count:
-                return
-            out = sample * 2
-            if pair_byte & (1 << phase):
-                logic[out + even_byte] |= even_mask
-            if pair_byte & (1 << (4 + phase)):
-                logic[out + odd_byte] |= odd_mask
+        apply_prle_pair_byte(logic, sample_base + group * 4,
+                             sample_count, pair, pair_byte)
 
 
 def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header):
+    if header["encoding"] == LA_ENCODING_RAW:
+        if header["aux"] != 0:
+            raise RuntimeError(f"unsupported PRLE raw aux: {header['aux']}")
+        expected_groups = (sample_count + 3) // 4
+        if len(payload) != expected_groups:
+            raise RuntimeError(
+                f"PRLE raw pair {pair} length {len(payload)}, "
+                f"expected {expected_groups}")
+        for group, pair_byte in enumerate(payload):
+            apply_prle_pair_byte(logic, group * 4, sample_count, pair, pair_byte)
+        return
+
     if header["encoding"] != LA_ENCODING_WORD_RLE:
         raise RuntimeError(
             f"unsupported PRLE channel encoding: {header['encoding']}")
