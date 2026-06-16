@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Fixed macOS workflows for the local ESP32-P4 HBProbe board."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import platform
+import re
+import shlex
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+
+REPO = Path(__file__).resolve().parents[3]
+HBPROBE_DIR = REPO / "code" / "hbprobe"
+BULK = HBPROBE_DIR / "tools" / "hbprobe_bulk.py"
+COUNTER_ANALYZER = REPO / "skill" / "la_counter_gap_analyze.py"
+IDF_EXPORT = Path("/Users/franklong/esp/esp-idf/export.sh")
+
+GPIO_STRAP_REG = 0x500E0038
+LP_SYSTEM_REG_SYS_CTRL_REG = 0x50110008
+LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK = 0x00000004
+
+
+def fail(message: str, code: int = 2) -> None:
+    raise SystemExit(f"error: {message}")
+
+
+def require_macos(allow_non_macos: bool) -> None:
+    if platform.system() != "Darwin" and not allow_non_macos:
+        fail("this workflow is macOS-only; pass --allow-non-macos only for dry inspection")
+
+
+def run(cmd: list[str], *, cwd: Path = REPO, check: bool = True) -> subprocess.CompletedProcess[str]:
+    print("+", shlex.join(str(part) for part in cmd), flush=True)
+    return subprocess.run(
+        [str(part) for part in cmd],
+        cwd=cwd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=check,
+    )
+
+
+def run_print(cmd: list[str], *, cwd: Path = REPO, check: bool = True) -> subprocess.CompletedProcess[str]:
+    result = run(cmd, cwd=cwd, check=check)
+    if result.stdout:
+        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+    return result
+
+
+def run_idf_shell(command: str, *, cwd: Path = HBPROBE_DIR, check: bool = True) -> subprocess.CompletedProcess[str]:
+    if not IDF_EXPORT.exists():
+        fail(f"IDF export script not found: {IDF_EXPORT}")
+    script = f"set -e; . {shlex.quote(str(IDF_EXPORT))} >/tmp/hb_idf_export.log; {command}"
+    return run_print(["bash", "-lc", script], cwd=cwd, check=check)
+
+
+def bulk_cmd(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return run_print([sys.executable, str(BULK), *args], cwd=REPO, check=check)
+
+
+def status_cmd(args: argparse.Namespace) -> int:
+    result = bulk_cmd(["la-status", "--timeout-ms", str(args.timeout_ms)], check=False)
+    return result.returncode
+
+
+def find_rom_port(requested: str | None) -> str:
+    if requested:
+        return requested
+    env_port = os.environ.get("HB_P4_ROM_PORT")
+    if env_port:
+        return env_port
+    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    if not ports:
+        fail("no /dev/cu.usbmodem* ROM/JTAG serial port found")
+    # Prefer the ESP32-P4 USB Serial/JTAG style port over debug-console aliases.
+    for port in ports:
+        if "debug" not in port.lower():
+            return port
+    return ports[0]
+
+
+def esptool(args: list[str], *, port: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    joined = shlex.join([
+        "python", "-m", "esptool", "--chip", "esp32p4", "-p", port, *args
+    ])
+    return run_idf_shell(joined, check=check)
+
+
+def parse_read_mem(stdout: str) -> int:
+    match = re.search(r"=\s*(0x[0-9a-fA-F]+)", stdout)
+    if not match:
+        matches = re.findall(r"0x[0-9a-fA-F]+", stdout)
+        if not matches:
+            fail("could not parse esptool read-mem output")
+        return int(matches[-1], 16)
+    return int(match.group(1), 16)
+
+
+def read_mem(port: str, address: int) -> int:
+    result = esptool([
+        "--before", "no-reset",
+        "--after", "no-reset",
+        "--no-stub",
+        "read-mem", f"0x{address:08x}",
+    ], port=port)
+    return parse_read_mem(result.stdout)
+
+
+def rom_regs_cmd(args: argparse.Namespace) -> int:
+    port = find_rom_port(args.port)
+    strap = read_mem(port, GPIO_STRAP_REG)
+    sys_ctrl = read_mem(port, LP_SYSTEM_REG_SYS_CTRL_REG)
+    print(f"rom-port: {port}")
+    print(f"GPIO_STRAP_REG=0x{strap:08x}")
+    print(f"LP_SYSTEM_REG_SYS_CTRL_REG=0x{sys_ctrl:08x}")
+    print(f"force_download_bit={1 if (sys_ctrl & LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK) else 0}")
+    return 0
+
+
+def clear_force_download(port: str) -> int:
+    before = read_mem(port, LP_SYSTEM_REG_SYS_CTRL_REG)
+    if before & LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK:
+        esptool([
+            "--before", "no-reset",
+            "--after", "no-reset",
+            "--no-stub",
+            "write-mem",
+            f"0x{LP_SYSTEM_REG_SYS_CTRL_REG:08x}",
+            "0x00000000",
+            f"0x{LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK:08x}",
+        ], port=port)
+    after = read_mem(port, LP_SYSTEM_REG_SYS_CTRL_REG)
+    print(
+        f"force-download: before=0x{before:08x} after=0x{after:08x} "
+        f"cleared={1 if not (after & LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK) else 0}"
+    )
+    return after
+
+
+def clear_force_download_cmd(args: argparse.Namespace) -> int:
+    port = find_rom_port(args.port)
+    clear_force_download(port)
+    return 0
+
+
+def hard_reset_from_rom(port: str) -> None:
+    # The dummy read may fail if the target leaves ROM while the command is in flight.
+    esptool([
+        "--before", "no-reset",
+        "--after", "hard-reset",
+        "--no-stub",
+        "read-mem", f"0x{LP_SYSTEM_REG_SYS_CTRL_REG:08x}",
+    ], port=port, check=False)
+
+
+def poll_app(timeout_s: float, timeout_ms: int) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        result = bulk_cmd(["la-status", "--timeout-ms", str(timeout_ms)], check=False)
+        if result.returncode == 0:
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def reset_to_app_cmd(args: argparse.Namespace) -> int:
+    if status_cmd(args) == 0:
+        print("HBProbe app is already alive.")
+        return 0
+    port = find_rom_port(args.port)
+    clear_force_download(port)
+    hard_reset_from_rom(port)
+    if not poll_app(args.poll_seconds, args.timeout_ms):
+        fail("HBProbe app did not enumerate after USB Serial/JTAG hard reset")
+    return 0
+
+
+def boot_rom_cmd(args: argparse.Namespace) -> int:
+    bulk_cmd(["boot-rom", "--timeout-ms", str(args.timeout_ms)])
+    return 0
+
+
+def flash_current_cmd(args: argparse.Namespace) -> int:
+    port = find_rom_port(args.port)
+    command = shlex.join(["idf.py", "-p", port, "-b", str(args.baud), "flash"])
+    run_idf_shell(command, cwd=HBPROBE_DIR)
+    reset_args = argparse.Namespace(
+        port=port,
+        timeout_ms=args.timeout_ms,
+        poll_seconds=args.poll_seconds,
+    )
+    return reset_to_app_cmd(reset_args)
+
+
+def counter12_capture_cmd(args: argparse.Namespace) -> int:
+    if status_cmd(args) != 0:
+        reset_to_app_cmd(args)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = REPO / "capture" / "la_counter_gap_20260617"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = args.prefix or f"counter12_{args.counter_hz // 1000}khz_{stamp}"
+    raw = out_dir / f"{prefix}_raw.bin"
+    sr = out_dir / f"{prefix}_{args.sample_rate_hz // 1000000}msps.sr"
+    analysis_json = out_dir / f"{prefix}_analysis.json"
+
+    try:
+        bulk_cmd([
+            "la-hw-pattern-start",
+            "--hw-kind", "counter12",
+            "--base-hz", str(args.counter_hz),
+            "--timeout-ms", str(args.timeout_ms),
+        ])
+        bulk_cmd([
+            "la-capture-raw-buffer",
+            "--sample-rate", str(args.sample_rate_hz),
+            "--payload-bytes", str(args.payload_bytes),
+            "--target-bytes", str(args.target_bytes),
+            "--rx-bytes", str(args.rx_bytes),
+            "--read-window", "first",
+            "--read-all",
+            "--output", str(raw),
+            "--sr-output", str(sr),
+            "--timeout-ms", str(args.timeout_ms),
+            "--quiet",
+        ], check=True)
+    finally:
+        bulk_cmd(["la-hw-pattern-stop", "--timeout-ms", str(args.timeout_ms)], check=False)
+
+    run_print([
+        sys.executable,
+        str(COUNTER_ANALYZER),
+        str(sr),
+        "--channels", "0,1,2,3,4,5,6,7,8,9,10,11",
+        "--counter-hz", str(args.counter_hz),
+        "--expected-step", "1",
+        "--json-output", str(analysis_json),
+    ])
+    print(f"counter12-raw={raw}")
+    print(f"counter12-sr={sr}")
+    print(f"counter12-analysis={analysis_json}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--allow-non-macos", action="store_true",
+                        help="allow dry inspection outside macOS; do not use for this board")
+    parser.add_argument("--port", help="ESP32-P4 USB Serial/JTAG ROM port, e.g. /dev/cu.usbmodem11101")
+    parser.add_argument("--timeout-ms", type=int, default=10000)
+    parser.add_argument("--poll-seconds", type=float, default=8.0)
+
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("status", help="check HBProbe app status").set_defaults(func=status_cmd)
+    sub.add_parser("boot-rom", help="ask HBProbe app to enter ROM download mode").set_defaults(func=boot_rom_cmd)
+    sub.add_parser("rom-regs", help="read strap and force-download registers without reset").set_defaults(func=rom_regs_cmd)
+    sub.add_parser("clear-force-download", help="clear only LP force-download bit 2").set_defaults(func=clear_force_download_cmd)
+    sub.add_parser("reset-to-app", help="clear force-download bit and hard-reset via USB Serial/JTAG").set_defaults(func=reset_to_app_cmd)
+    flash = sub.add_parser("flash-current", help="flash current firmware and recover to app")
+    flash.add_argument("--baud", type=int, default=460800)
+    flash.set_defaults(func=flash_current_cmd)
+
+    counter = sub.add_parser("counter12-capture", help="run safe counter12 raw-buffer capture and gap analyzer")
+    counter.add_argument("--counter-hz", type=int, default=1_000_000)
+    counter.add_argument("--sample-rate-hz", "--sample-rate", dest="sample_rate_hz", type=int, default=40_000_000)
+    counter.add_argument("--payload-bytes", type=int, default=4 * 1024 * 1024)
+    counter.add_argument("--target-bytes", type=int, default=1 * 1024 * 1024)
+    counter.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768), default=4096)
+    counter.add_argument("--prefix")
+    counter.set_defaults(func=counter12_capture_cmd)
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    require_macos(args.allow_non_macos)
+    return int(args.func(args) or 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

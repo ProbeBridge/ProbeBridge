@@ -1,0 +1,4 @@
+interface:
+  display_name: "HBProbe P4 macOS Workflow"
+  short_description: "Run fixed macOS workflows for this ESP32-P4 HBProbe board."
+  default_prompt: "Use the HBProbe P4 macOS workflow."
