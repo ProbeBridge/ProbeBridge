@@ -119,6 +119,18 @@ def read_mem(port: str, address: int) -> int:
     return parse_read_mem(result.stdout)
 
 
+def read_mem_maybe(port: str, address: int) -> int | None:
+    result = esptool([
+        "--before", "no-reset",
+        "--after", "no-reset",
+        "--no-stub",
+        "read-mem", f"0x{address:08x}",
+    ], port=port, check=False)
+    if result.returncode != 0:
+        return None
+    return parse_read_mem(result.stdout)
+
+
 def rom_regs_cmd(args: argparse.Namespace) -> int:
     port = find_rom_port(args.port)
     strap = read_mem(port, GPIO_STRAP_REG)
@@ -142,7 +154,13 @@ def clear_force_download(port: str) -> int:
             "0x00000000",
             f"0x{LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK:08x}",
         ], port=port)
-    after = read_mem(port, LP_SYSTEM_REG_SYS_CTRL_REG)
+    after = read_mem_maybe(port, LP_SYSTEM_REG_SYS_CTRL_REG)
+    if after is None:
+        print(
+            f"force-download: before=0x{before:08x} after=<unavailable> "
+            "target may have left ROM after register write"
+        )
+        return before & ~LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK
     print(
         f"force-download: before=0x{before:08x} after=0x{after:08x} "
         f"cleared={1 if not (after & LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK) else 0}"
@@ -182,6 +200,8 @@ def reset_to_app_cmd(args: argparse.Namespace) -> int:
         return 0
     port = find_rom_port(args.port)
     clear_force_download(port)
+    if poll_app(1.5, args.timeout_ms):
+        return 0
     hard_reset_from_rom(port)
     if not poll_app(args.poll_seconds, args.timeout_ms):
         fail("HBProbe app did not enumerate after USB Serial/JTAG hard reset")
@@ -194,8 +214,21 @@ def boot_rom_cmd(args: argparse.Namespace) -> int:
 
 
 def flash_current_cmd(args: argparse.Namespace) -> int:
+    if status_cmd(args) == 0:
+        bulk_cmd(["boot-rom", "--timeout-ms", str(args.timeout_ms)])
+        time.sleep(1.0)
     port = find_rom_port(args.port)
-    command = shlex.join(["idf.py", "-p", port, "-b", str(args.baud), "flash"])
+    command = (
+        "idf.py build && "
+        "cd build && "
+        + shlex.join([
+            "python", "-m", "esptool", "--chip", "esp32p4",
+            "-p", port, "-b", str(args.baud),
+            "--before", "no-reset",
+            "--after", "no-reset",
+            "write-flash", "@flash_args",
+        ])
+    )
     run_idf_shell(command, cwd=HBPROBE_DIR)
     reset_args = argparse.Namespace(
         port=port,
