@@ -9788,22 +9788,6 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
         hbprobe_la_prle_bench_release_buffers();
         return prep_ret;
     }
-    if (!direct_mode) {
-        prep_ret = hbprobe_la_word_rle_ensure_prod_workers() ?
-            ESP_OK : ESP_ERR_NO_MEM;
-        if (prep_ret != ESP_OK) {
-            hbprobe_la_prle_bench_release_buffers();
-            return prep_ret;
-        }
-    } else {
-        prep_ret = hbprobe_la_prle_ensure_pair_workers() ?
-            ESP_OK : ESP_ERR_NO_MEM;
-        if (prep_ret != ESP_OK) {
-            hbprobe_la_prle_bench_release_buffers();
-            return prep_ret;
-        }
-    }
-
     memset(&s_counters, 0, sizeof(s_counters));
     hbprobe_la_init_counter_mins();
     hbprobe_la_prle_bench_reset_info(sample_rate_hz);
@@ -9818,6 +9802,21 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
     if (prep_ret != ESP_OK) {
         hbprobe_la_prle_bench_release_buffers();
         return prep_ret;
+    }
+    if (!direct_mode) {
+        prep_ret = hbprobe_la_word_rle_ensure_prod_workers() ?
+            ESP_OK : ESP_ERR_NO_MEM;
+        if (prep_ret != ESP_OK) {
+            hbprobe_la_prle_bench_release_buffers();
+            return prep_ret;
+        }
+    } else {
+        prep_ret = hbprobe_la_prle_ensure_pair_workers() ?
+            ESP_OK : ESP_ERR_NO_MEM;
+        if (prep_ret != ESP_OK) {
+            hbprobe_la_prle_bench_release_buffers();
+            return prep_ret;
+        }
     }
     s_prle_info.internal_free_bytes =
         (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
