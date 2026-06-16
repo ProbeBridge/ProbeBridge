@@ -1,5 +1,25 @@
 # 2026-06-16 SWD SPI assist ACK timing report
 
+## Scope correction
+
+This report applies only to the pure SPI request/ACK experiments:
+`spi-rx32`, `spi-reqack-rx`, and the disabled ACK4-on-SPI2 diagnostic branch.
+
+It does not apply to the earlier passing mixed SPI assist modes
+`dedic-spi-data32`, `dedic-spi-data33`, or `dedic-spi-data34`. Those modes keep
+request, turnaround, ACK, parity, and idle handling on the dedicated GPIO SWD
+path and only accelerate the read-data phase through GP-SPI.
+
+The mixed path was reverified on 2026-06-16:
+
+```text
+python code\hbprobe\tools\hbprobe_bulk.py swd-bench-transfer-generic --mode dedic-spi-data34 --clock-khz 10000 --mode-clock-khz 32000 --iterations 500 --swd-request 0x02
+ack ok/wait/fault/error/protocol=500/0/0/0/0 last_ack=0x01 last_data=0x6ba02477
+```
+
+See `report/20260616_swd_mixed_spi_assist_rebaseline.md` for the corrected
+baseline and waveform evidence.
+
 ## Scope
 
 This run continued the SWD SPI-assist benchmark on the ESP32-P4 HBProbe firmware.
