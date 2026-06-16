@@ -22,6 +22,7 @@ Rule: each item must stop after completion and wait for human confirmation befor
 - Pair worker batching/queue first step: one remote core0 worker plus local encode-task pair range. See `report/la_prle_pair_worker_batching_20260616.md`.
 - RLE hot path loop tightening: removed the per-word first-run branch and replaced indexed address calculation with a striding pointer in the 16ch pair-u64 encoder. See `report/la_prle_rle_hot_path_20260616.md`.
 - Restored USB-friendly PRLE fixed block size: logical PSRAM blocks are 65024 bytes while internal staging remains two 32768-byte chunks. See `report/la_prle_fixed_block_stage_chunks_20260616.md`.
+- Trimmed custom vendor OUT RX buffers: DAP 4KB, bridge 4KB each, LA 1KB. This recovered about 19KB static internal RAM. See `report/internal_ram_usage_rx_buffer_trim_20260616.md`.
 
 ## Findings
 

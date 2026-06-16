@@ -59,7 +59,9 @@ static const char *TAG = "hbprobe";
 #define ANY_VENDOR_OPEN_BITS (DAP_OPEN_BIT | BRIDGE_OPEN_BIT | LA_OPEN_BIT)
 #define USB_ITF 0
 #define TX_CHUNK 32768
-#define RX_CHUNK 8192
+#define DAP_RX_CHUNK 4096
+#define BRIDGE_RX_CHUNK 4096
+#define LA_RX_CHUNK 1024
 #define HBPROBE_TRACE_GPIO_ENABLE 0
 #define HBPROBE_DWC2_FS_REG_BASE 0x50040000UL
 #define HBPROBE_DWC2_HS_REG_BASE 0x50000000UL
@@ -132,10 +134,10 @@ static volatile uint32_t s_usb_debug_opened_out_ep_mask = 0;
 static volatile uint32_t s_usb_debug_opened_in_ep_mask = 0;
 static hbprobe_stats_t s_stats;
 static uint8_t s_tx_buf[TX_CHUNK] __attribute__((aligned(64)));
-static uint8_t s_rx_dap_buf[RX_CHUNK] __attribute__((aligned(64)));
-static uint8_t s_rx_bridge_buf[RX_CHUNK] __attribute__((aligned(64)));
-static uint8_t s_rx_bridge1_buf[RX_CHUNK] __attribute__((aligned(64)));
-static uint8_t s_rx_la_buf[RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_dap_buf[DAP_RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_bridge_buf[BRIDGE_RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_bridge1_buf[BRIDGE_RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_rx_la_buf[LA_RX_CHUNK] __attribute__((aligned(64)));
 static uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(64)));
 static uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(64)));
 static DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
@@ -3360,6 +3362,18 @@ static uint8_t *IRAM_ATTR sink_buf_for_ep(uint8_t ep_addr)
     return s_rx_dap_buf;
 }
 
+static uint32_t IRAM_ATTR sink_buf_size_for_ep(uint8_t ep_addr)
+{
+    if (ep_addr == HBPROBE_BRIDGE_EP_OUT ||
+        ep_addr == HBPROBE_BRIDGE_EP_OUT1) {
+        return BRIDGE_RX_CHUNK;
+    }
+    if (ep_addr == HBPROBE_LA_EP_OUT) {
+        return LA_RX_CHUNK;
+    }
+    return DAP_RX_CHUNK;
+}
+
 static bool IRAM_ATTR sink_submit_out_ep(uint8_t ep_addr)
 {
     if (s_vendor_open_mask == 0) {
@@ -3368,7 +3382,8 @@ static bool IRAM_ATTR sink_submit_out_ep(uint8_t ep_addr)
     if (!usbd_edpt_claim(0, ep_addr)) {
         return false;
     }
-    if (!usbd_edpt_xfer(0, ep_addr, sink_buf_for_ep(ep_addr), RX_CHUNK)) {
+    if (!usbd_edpt_xfer(0, ep_addr, sink_buf_for_ep(ep_addr),
+                        sink_buf_size_for_ep(ep_addr))) {
         usbd_edpt_release(0, ep_addr);
         return false;
     }
