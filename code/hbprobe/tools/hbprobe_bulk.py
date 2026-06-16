@@ -2320,6 +2320,59 @@ def la_parlio_rle_psram_bench(args):
             usb.util.release_interface(dev, INTERFACE_LA)
         except usb.core.USBError:
             pass
+    return status
+
+
+def la_prle_entropy_probe(args):
+    active_channels = max(9, min(int(args.active_channels), 16))
+    target_bytes = int(args.entropy_probe_bytes)
+    if target_bytes <= 0:
+        raise SystemExit("--entropy-probe-bytes must be positive")
+    target_bytes &= ~127
+    target_bytes = max(128, target_bytes)
+    if target_bytes > 0x0FFFFFFF:
+        raise SystemExit("--entropy-probe-bytes is too large for the current control encoding")
+    psram_bytes = max(int(args.psram_buffer_bytes), 1024 * 1024)
+    direct_payload_bytes = 192 * 1024
+
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_prle_bench_config(dev, 1, active_channels)
+    ctrl_la_prle_bench_config(dev, 2, psram_bytes)
+    ctrl_la_prle_bench_config(dev, 3, target_bytes)
+    ctrl_la_prle_bench_config(dev, 4, LA_PRLE_MODES["direct-internal-pair"])
+    ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
+    ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
+
+    bytes_per_sec = max(1, la_estimated_raw_bytes_per_sec(args.sample_rate_hz))
+    expected_seconds = target_bytes / bytes_per_sec
+    deadline = time.monotonic() + max(expected_seconds + 2.0, 3.0)
+    status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    while not status.get("done") and time.monotonic() < deadline:
+        time.sleep(0.01)
+        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    if not status.get("done") and status.get("active"):
+        ctrl_la_prle_bench_stop(dev)
+        time.sleep(0.05)
+        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    return status
+
+
+def la_entropy_is_high(status, threshold_x1000):
+    frames = int(status.get("frame_count") or 0)
+    raw_frames = int(status.get("raw_frame_count") or 0)
+    ratio = int(status.get("compression_ratio_x1000") or 0)
+    overflow = any(int(status.get(name) or 0) for name in
+                   ("raw_overflow", "encode_overflow", "psram_overflow",
+                    "psram_block_overflow_count"))
+    if overflow:
+        return True, "probe-overflow"
+    if frames == 0:
+        return True, "no-probe-frames"
+    if raw_frames > 0:
+        return True, "mixed-raw-frame"
+    if ratio <= int(threshold_x1000):
+        return True, "low-rle-ratio"
+    return False, "rle-useful"
 
 
 def la_pack_bench(args):
@@ -3363,7 +3416,7 @@ def la_capture_raw_buffer(args):
             int(status.get("raw_mem_bytes_observed") or 0),
             int(status.get("raw_mem_payload_size") or 0),
         )
-        read_len = min(int(args.read_bytes), available)
+        read_len = available if args.read_all else min(int(args.read_bytes), available)
         read_len &= ~7
         if read_len <= 0:
             print("raw-buffer-readback: no aligned bytes available")
@@ -3406,6 +3459,59 @@ def la_capture_raw_buffer(args):
         raise SystemExit(2)
     if not status.get("raw_mem_capture_done"):
         raise SystemExit(2)
+
+
+def la_capture_auto(args):
+    probe_status = la_prle_entropy_probe(args)
+    high_entropy, reason = la_entropy_is_high(
+        probe_status, args.entropy_threshold_x1000)
+    print(
+        "entropy-probe:",
+        f"decision_reason={reason}",
+        f"high_entropy={int(high_entropy)}",
+        f"sample_rate={hz3(probe_status.get('sample_rate_hz'))}",
+        f"target={probe_status.get('target_bytes')}",
+        f"frames={probe_status.get('frame_count')}",
+        f"rle_frames={probe_status.get('rle_frame_count')}",
+        f"raw_frames={probe_status.get('raw_frame_count')}",
+        f"ratio_x1000={probe_status.get('compression_ratio_x1000')}",
+        f"raw_overflow={probe_status.get('raw_overflow')}",
+        f"encode_overflow={probe_status.get('encode_overflow')}",
+        f"psram_overflow={probe_status.get('psram_overflow')}",
+    )
+
+    if high_entropy:
+        raw_args = argparse.Namespace(**vars(args))
+        if raw_args.read_window == "none" and (
+                raw_args.read_all or raw_args.output or raw_args.sr_output):
+            raw_args.read_window = "first"
+        print(
+            "entropy-decision:",
+            "mode=direct-psram-raw-buffer",
+            "reason=high-entropy-or-probe-pressure",
+            f"read_window={raw_args.read_window}",
+            f"read_all={int(raw_args.read_all)}",
+        )
+        return la_capture_raw_buffer(raw_args)
+
+    prle_args = argparse.Namespace(**vars(args))
+    prle_args.mode = "direct-internal-pair"
+    prle_args.stream_usb = True
+    prle_args.payload_bytes = 192 * 1024
+    if prle_args.target_bytes <= 0:
+        prle_args.target_bytes = int(prle_args.seconds * prle_args.sample_rate_hz * 2)
+    if prle_args.output and not prle_args.prle_output:
+        prle_args.prle_output = prle_args.output
+    print(
+        "entropy-decision:",
+        "mode=pair-u64-prle-usb-stream",
+        "reason=rle-useful",
+        f"stream_ep_count={prle_args.stream_ep_count}",
+        f"target_bytes={prle_args.target_bytes}",
+        f"prle_output={prle_args.prle_output or ''}",
+        f"sr_output={prle_args.sr_output or ''}",
+    )
+    return la_parlio_rle_psram_bench(prle_args)
 
 
 def la_bench_gpio_trigger(args):
@@ -4263,6 +4369,7 @@ def main():
         "swd-trace-idcode", "swd-bench-transfer", "swd-bench-transfer-generic",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
+        "la-capture-auto",
         "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
@@ -4401,6 +4508,13 @@ def main():
                         help="optional sigrok-cli decoder spec, e.g. spi:wordsize=8:cs=D0:clk=D1:mosi=D2")
     parser.add_argument("--read-bytes", type=int, default=64 * 1024,
                         help="bytes to read back from raw memory for validation")
+    parser.add_argument("--read-all", action="store_true",
+                        help="read all valid bounded raw-buffer bytes instead of --read-bytes")
+    parser.add_argument("--entropy-probe-bytes", type=lambda value: int(value, 0),
+                        default=1024 * 1024,
+                        help="bytes captured by la-capture-auto before choosing PRLE or raw-buffer")
+    parser.add_argument("--entropy-threshold-x1000", type=int, default=1500,
+                        help="la-capture-auto treats PRLE ratio at or below this value as high entropy")
     parser.add_argument("--max-error-pct", type=float, default=5.0,
                         help="maximum per-channel validation error percentage")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
@@ -4514,6 +4628,9 @@ def main():
         return
     if args.direction == "la-capture-raw-buffer":
         la_capture_raw_buffer(args)
+        return
+    if args.direction == "la-capture-auto":
+        la_capture_auto(args)
         return
     if args.direction == "la-parlio-rle-psram-bench":
         la_parlio_rle_psram_bench(args)
