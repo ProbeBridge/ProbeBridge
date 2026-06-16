@@ -219,7 +219,7 @@ def main() -> int:
     parser.add_argument("--scripts")
     parser.add_argument("--interface", default=DEFAULT_INTERFACE)
     parser.add_argument("--target", default=DEFAULT_TARGET)
-    parser.add_argument("--hse-hz", type=int, default=24_000_000)
+    parser.add_argument("--hse-hz", type=int, default=25_000_000)
     parser.add_argument("--hsi-hz", type=int, default=64_000_000)
     parser.add_argument("--csi-hz", type=int, default=4_000_000)
     parser.add_argument("--timeout", type=float, default=20.0)
