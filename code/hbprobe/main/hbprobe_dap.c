@@ -414,59 +414,63 @@ static bool hbprobe_swd_spi_select_clock(uint32_t src_freq,
     }
 
     bool found = false;
+    bool found_not_over = false;
     uint32_t best_error = UINT32_MAX;
     hbprobe_swd_spi_clock_plan_t best = {0};
 
-    for (uint32_t hs_div = 1U; hs_div <= 256U; ++hs_div) {
-        const uint32_t hs_hz = src_freq / hs_div;
-        if (hs_hz == 0U) {
+    /*
+     * ESP32-P4 GP-SPI has a source pre-divider before the SPI peripheral.
+     * IDF constrains that divider to an even value and programs it as
+     * hs_div=pre_div/2, mst_div=2 so the timing-tuning clock remains valid.
+     * Keep the fast-path direct register programming on the same constraint;
+     * arbitrary hs/mst combinations can report a nominal clock that does not
+     * match the externally observed SWCLK.
+     */
+    uint32_t min_pre_div = ((src_freq / HBPROBE_SPI_MST_CLK_FREQ_MAX) + 1U) & ~1U;
+    if (min_pre_div < 2U) {
+        min_pre_div = 2U;
+    }
+
+    for (uint32_t pre_div = min_pre_div; pre_div <= SPI_LL_SRC_PRE_DIV_MAX; pre_div += 2U) {
+        const uint32_t periph_hz = src_freq / pre_div;
+        if (periph_hz == 0U) {
             break;
         }
-        if (hs_hz > HBPROBE_SPI_HS_CLK_FREQ_MAX) {
+        if (periph_hz > HBPROBE_SPI_MST_CLK_FREQ_MAX) {
             continue;
         }
 
-        for (uint32_t mst_div = 1U; mst_div <= 256U; ++mst_div) {
-            const uint32_t periph_hz = hs_hz / mst_div;
-            if (periph_hz == 0U) {
+        spi_ll_clock_val_t clock_reg = 0;
+        const int actual = spi_ll_master_cal_clock((int)periph_hz,
+                                                   (int)target_freq,
+                                                   128,
+                                                   &clock_reg);
+        if (actual <= 0) {
+            continue;
+        }
+
+        const uint32_t actual_hz = (uint32_t)actual;
+        const bool not_over = actual_hz <= target_freq;
+        const uint32_t error = not_over ? (target_freq - actual_hz) :
+                               (actual_hz - target_freq);
+
+        if ((!found) ||
+            (not_over && !found_not_over) ||
+            (not_over == found_not_over &&
+             (error < best_error ||
+              (error == best_error && periph_hz > best.periph_hz)))) {
+            found = true;
+            found_not_over = not_over;
+            best_error = error;
+            best = (hbprobe_swd_spi_clock_plan_t) {
+                .hs_div = pre_div / 2U,
+                .mst_div = 2U,
+                .periph_hz = periph_hz,
+                .actual_hz = actual_hz,
+                .clock_reg = clock_reg,
+            };
+            if (not_over && error == 0U) {
                 break;
-            }
-            if (periph_hz > HBPROBE_SPI_MST_CLK_FREQ_MAX) {
-                continue;
-            }
-
-            spi_ll_clock_val_t clock_reg = 0;
-            const int actual = spi_ll_master_cal_clock((int)periph_hz,
-                                                       (int)target_freq,
-                                                       128,
-                                                       &clock_reg);
-            if (actual <= 0) {
-                continue;
-            }
-            const uint32_t actual_hz = (uint32_t)actual;
-            const uint32_t error = (actual_hz > target_freq) ?
-                                   (actual_hz - target_freq) :
-                                   (target_freq - actual_hz);
-
-            if (!found || error < best_error ||
-                (error == best_error && periph_hz > best.periph_hz)) {
-                found = true;
-                best_error = error;
-                best = (hbprobe_swd_spi_clock_plan_t) {
-                    .hs_div = hs_div,
-                    .mst_div = mst_div,
-                    .periph_hz = periph_hz,
-                    .actual_hz = actual_hz,
-                    .clock_reg = clock_reg,
-                };
-                if (error == 0U && periph_hz >= target_freq * 2U) {
-                    /*
-                     * Prefer an exact clock with internal divide-by-2 or better
-                     * when available; otherwise keep searching so exact
-                     * clk_equ_sysclk candidates can still be found.
-                     */
-                    break;
-                }
             }
         }
     }
@@ -884,6 +888,14 @@ void hbprobe_swd_spi_get_status(hbprobe_swd_spi_status_t *status)
         .source_mst_div = s_swd_spi_source_mst_div,
         .source_pre_div = s_swd_spi_source_pre_div,
         .clock_reg = s_swd_spi_clock_reg,
+        .gpspi2_clk_src_sel = HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_clk_src_sel,
+        .gpspi2_hs_div_reg = HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_hs_clk_div_num,
+        .gpspi2_mst_div_reg = HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi2_mst_clk_div_num,
+        .gpspi2_clock_reg = GPSPI2.clock.val,
+        .gpspi3_clk_src_sel = HP_SYS_CLKRST.peri_clk_ctrl116.reg_gpspi3_clk_src_sel,
+        .gpspi3_hs_div_reg = HP_SYS_CLKRST.peri_clk_ctrl117.reg_gpspi3_hs_clk_div_num,
+        .gpspi3_mst_div_reg = HP_SYS_CLKRST.peri_clk_ctrl117.reg_gpspi3_mst_clk_div_num,
+        .gpspi3_clock_reg = GPSPI3.clock.val,
     };
 }
 

@@ -22,6 +22,28 @@ DEFAULT_LOADER_ADDR = 0x20000000
 DEFAULT_TEST_ADDR = 0x24000000
 DEFAULT_TEST_LEN = 0x80000
 
+RCC_BASE = 0x58024400
+FLASH_BASE = 0x52002000
+PWR_BASE = 0x58024800
+SYSCFG_BASE = 0x58000400
+
+H750_CLOCK_REGS = {
+    "RCC_CR": RCC_BASE + 0x00,
+    "RCC_CFGR": RCC_BASE + 0x10,
+    "RCC_D1CFGR": RCC_BASE + 0x18,
+    "RCC_D2CFGR": RCC_BASE + 0x1C,
+    "RCC_D3CFGR": RCC_BASE + 0x20,
+    "RCC_PLLCKSELR": RCC_BASE + 0x28,
+    "RCC_PLLCFGR": RCC_BASE + 0x2C,
+    "RCC_PLL1DIVR": RCC_BASE + 0x30,
+    "RCC_PLL1FRACR": RCC_BASE + 0x34,
+    "RCC_APB4ENR": RCC_BASE + 0xF4,
+    "FLASH_ACR": FLASH_BASE + 0x00,
+    "PWR_CR3": PWR_BASE + 0x0C,
+    "PWR_D3CR": PWR_BASE + 0x18,
+    "SYSCFG_PWRCR": SYSCFG_BASE + 0x2C,
+}
+
 
 def parse_int(value: str) -> int:
     return int(value, 0)
@@ -138,6 +160,114 @@ def run_openocd(cmd: list[str], timeout_s: float, log_path: Path) -> dict[str, o
     }
 
 
+def parse_mdw(text: str) -> dict[int, int]:
+    values: dict[int, int] = {}
+    for match in re.finditer(r"0x([0-9a-fA-F]{8})\s*:\s*((?:[0-9a-fA-F]{8}\s*)+)", text):
+        base = int(match.group(1), 16)
+        for index, word in enumerate(match.group(2).split()):
+            values[base + index * 4] = int(word, 16)
+    return values
+
+
+def h750_480mhz_openocd_commands() -> list[str]:
+    # Mirrors code/h750tb/Core/Src/main.c SystemClock_Config():
+    # HSE=25MHz, PLL1 M=5 N=192 P=2 Q=15 R=2, SYSCLK=PLL1P=480MHz.
+    return [
+        'echo "HB_H750_CLOCK_INIT direct-480 begin"',
+        # FLASH_ACR: WRHIGHFREQ=0b11, LATENCY=4WS, matching Cube readback 0x34.
+        "mww 0x52002000 0x00000034",
+        # PWR_LDO_SUPPLY. On H750 Scale0 also needs VOS1 + SYSCFG_PWRCR.ODEN.
+        "mww 0x5802480C 0x00000002",
+        "mww 0x580244F4 0x00000002",
+        "mww 0x58024818 0x0000C000",
+        "sleep 5",
+        "mww 0x5800042C 0x00000001",
+        "sleep 5",
+        # Keep bus prescalers in safe final state before switching SYSCLK.
+        "mww 0x58024418 0x00000048",
+        "mww 0x5802441C 0x00000440",
+        "mww 0x58024420 0x00000040",
+        # PLL1 config observed from the Cube-generated firmware.
+        "mww 0x58024428 0x02020052",
+        "mww 0x5802442C 0x01FF0009",
+        "mww 0x58024430 0x010E02BF",
+        "mww 0x58024434 0x00000000",
+        # Enable HSE, then PLL1, then switch SW=PLL1.
+        "mww 0x58024400 0x00010001",
+        "sleep 20",
+        "mdw 0x58024400 1",
+        "mww 0x58024400 0x01010001",
+        "sleep 20",
+        "mdw 0x58024400 1",
+        "mww 0x58024410 0x00000003",
+        "sleep 10",
+        'echo "HB_H750_CLOCK_INIT direct-480 done"',
+    ]
+
+
+def h750_clock_probe_commands() -> list[str]:
+    return [f"mdw 0x{addr:08X} 1" for addr in H750_CLOCK_REGS.values()]
+
+
+def summarize_h750_clock(output: str) -> dict[str, object]:
+    mdw = parse_mdw(output)
+    regs = {name: mdw.get(addr) for name, addr in H750_CLOCK_REGS.items()}
+    missing = [name for name, value in regs.items() if value is None]
+    summary: dict[str, object] = {
+        "registers": {name: (f"0x{value:08X}" if value is not None else None)
+                      for name, value in regs.items()},
+        "missing_registers": missing,
+    }
+    if missing:
+        return summary
+
+    pllckselr = int(regs["RCC_PLLCKSELR"])
+    pllcfgr = int(regs["RCC_PLLCFGR"])
+    pll1divr = int(regs["RCC_PLL1DIVR"])
+    cfgr = int(regs["RCC_CFGR"])
+    d1cfgr = int(regs["RCC_D1CFGR"])
+    pwr_d3cr = int(regs["PWR_D3CR"])
+    divm1 = (pllckselr >> 4) & 0x3F
+    n1 = (pll1divr & 0x1FF) + 1
+    p1 = ((pll1divr >> 9) & 0x7F) + 1
+    q1 = ((pll1divr >> 16) & 0x7F) + 1
+    r1 = ((pll1divr >> 24) & 0x7F) + 1
+    source = pllckselr & 0x3
+    pll_src_hz = 25_000_000 if source == 2 else None
+    pll1_p_hz = None
+    if pll_src_hz is not None and divm1:
+        pll1_p_hz = (pll_src_hz / divm1) * n1 / p1
+    hpre_field = d1cfgr & 0xF
+    hpre_div = 1 if hpre_field < 8 else {8: 2, 9: 4, 10: 8, 11: 16, 12: 64, 13: 128, 14: 256, 15: 512}[hpre_field]
+    sysclk_hz = pll1_p_hz if ((cfgr >> 3) & 0x7) == 3 else None
+    summary.update({
+        "sysclk_source_status": "PLL1" if ((cfgr >> 3) & 0x7) == 3 else f"not_pll1({(cfgr >> 3) & 0x7})",
+        "pll1": {
+            "source": "HSE" if source == 2 else f"source({source})",
+            "m": divm1,
+            "n": n1,
+            "p": p1,
+            "q": q1,
+            "r": r1,
+            "frac_en": bool(pllcfgr & 1),
+            "p_mhz": (pll1_p_hz / 1_000_000.0) if pll1_p_hz is not None else None,
+        },
+        "computed": {
+            "sysclk_mhz": (sysclk_hz / 1_000_000.0) if sysclk_hz is not None else None,
+            "hclk_mhz": (sysclk_hz / hpre_div / 1_000_000.0) if sysclk_hz is not None else None,
+        },
+        "flash_latency_ws": int(regs["FLASH_ACR"]) & 0xF,
+        "pwr": {
+            "vos": (pwr_d3cr >> 14) & 0x3,
+            "vos_ready": bool(pwr_d3cr & (1 << 13)),
+            "ldo_enabled": bool(int(regs["PWR_CR3"]) & (1 << 1)),
+            "syscfg_clock_enabled": bool(int(regs["RCC_APB4ENR"]) & (1 << 1)),
+            "overdrive_enabled": bool(int(regs["SYSCFG_PWRCR"]) & 1),
+        },
+    })
+    return summary
+
+
 def parse_time_us(output: str, tag: str) -> float | None:
     match = re.search(rf"{re.escape(tag)}\s+(\d+)\s+microseconds", output)
     if not match:
@@ -180,6 +310,10 @@ def main() -> int:
     parser.add_argument("--work-dir", type=Path, default=None, help="Directory for pattern/readback/log/result files.")
     parser.add_argument("--timeout", type=float, default=120.0, help="OpenOCD timeout in seconds.")
     parser.add_argument("--no-reset", action="store_true", help="Use halt instead of reset halt before the RAM test.")
+    parser.add_argument("--h750-clock-init", choices=["direct-480", "reset-run-480", "none"], default="direct-480",
+                        help="Prepare STM32H750 target clock before RAM test. Default direct-480.")
+    parser.add_argument("--reset-run-ms", type=int, default=500,
+                        help="Run time in ms for --h750-clock-init reset-run-480. Default 500.")
     args = parser.parse_args()
 
     if args.swd_khz <= 0:
@@ -208,9 +342,19 @@ def main() -> int:
 
     openocd, scripts = resolve_openocd(args.openocd, args.scripts)
     reset_cmd = "halt" if args.no_reset else "reset halt"
-    commands = [
-        "init",
-        reset_cmd,
+    commands = ["init"]
+    if args.h750_clock_init == "reset-run-480":
+        if args.no_reset:
+            commands += ["halt"]
+        else:
+            commands += ["reset run", f"sleep {max(0, args.reset_run_ms)}", "halt"]
+    else:
+        commands.append(reset_cmd)
+        if args.h750_clock_init == "direct-480":
+            commands += h750_480mhz_openocd_commands()
+
+    commands += h750_clock_probe_commands()
+    commands += [
         f'echo "HB_RAM_WRITE_TIME [time {{load_image "{tcl_path(pattern)}" 0x{address:08X} bin}} 1]"',
     ]
     commands += [
@@ -234,6 +378,8 @@ def main() -> int:
         "swd_khz_requested": args.swd_khz,
         "openocd_actual_khz": run["actual_openocd_khz"],
         "dpidr": run["dpidr"],
+        "h750_clock_init": args.h750_clock_init,
+        "h750_clock_summary": summarize_h750_clock(str(run["output"])),
         "loader_addr": f"0x{args.loader_addr:08X}",
         "address": f"0x{address:08X}",
         "length": length,
@@ -259,6 +405,17 @@ def main() -> int:
     print(f"address=0x{address:08X} length=0x{length:X} ({length} bytes)")
     print(f"work_dir={work_dir}")
     print(f"openocd_returncode={run['returncode']} actual_khz={run['actual_openocd_khz']} dpidr={run['dpidr']}")
+    clock_summary = result["h750_clock_summary"]
+    computed = clock_summary.get("computed", {}) if isinstance(clock_summary, dict) else {}
+    pwr = clock_summary.get("pwr", {}) if isinstance(clock_summary, dict) else {}
+    print(
+        "h750_clock="
+        f"init={args.h750_clock_init} "
+        f"source={clock_summary.get('sysclk_source_status') if isinstance(clock_summary, dict) else None} "
+        f"sysclk_mhz={computed.get('sysclk_mhz')} hclk_mhz={computed.get('hclk_mhz')} "
+        f"vos={pwr.get('vos')} vos_ready={pwr.get('vos_ready')} "
+        f"ldo={pwr.get('ldo_enabled')} overdrive={pwr.get('overdrive_enabled')}"
+    )
     if write_s is not None:
         print(f"write_s={write_s:.6f} write_MBps={mbps(length, write_s):.3f}")
     else:

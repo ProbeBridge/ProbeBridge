@@ -31,8 +31,11 @@ REGS = {
     "RCC_PLLCFGR": RCC_BASE + 0x2C,
     "RCC_PLL1DIVR": RCC_BASE + 0x30,
     "RCC_PLL1FRACR": RCC_BASE + 0x34,
+    "RCC_APB4ENR": RCC_BASE + 0xF4,
     "FLASH_ACR": FLASH_BASE + 0x00,
+    "PWR_CR3": PWR_BASE + 0x0C,
     "PWR_D3CR": PWR_BASE + 0x18,
+    "SYSCFG_PWRCR": 0x5800042C,
 }
 
 
@@ -207,6 +210,9 @@ def decode_clock(reg: dict[str, int], hse_hz: int, hsi_hz: int, csi_hz: int) -> 
         "pwr": {
             "vos": (pwr_d3cr >> 14) & 0x3,
             "vos_ready": bool(pwr_d3cr & (1 << 13)),
+            "ldo_enabled": bool(reg["PWR_CR3"] & (1 << 1)),
+            "syscfg_clock_enabled": bool(reg["RCC_APB4ENR"] & (1 << 1)),
+            "overdrive_enabled": bool(reg["SYSCFG_PWRCR"] & 1),
         },
     }
 
@@ -290,7 +296,13 @@ def main() -> int:
             f"computed=sysclk={comp['sysclk_mhz']:.6g}MHz "
             f"d1_core={comp['d1_core_mhz']:.6g}MHz hclk={comp['hclk_mhz']:.6g}MHz"
         )
-        print(f"flash_latency_ws={decoded['flash_latency_ws']} vos={decoded['pwr']['vos']} vos_ready={decoded['pwr']['vos_ready']}")
+        print(
+            f"flash_latency_ws={decoded['flash_latency_ws']} "
+            f"vos={decoded['pwr']['vos']} vos_ready={decoded['pwr']['vos_ready']} "
+            f"ldo={decoded['pwr']['ldo_enabled']} "
+            f"syscfg_clk={decoded['pwr']['syscfg_clock_enabled']} "
+            f"overdrive={decoded['pwr']['overdrive_enabled']}"
+        )
     if result["pc"] or result["msp"]:
         print(f"pc={result['pc']} msp={result['msp']}")
     return 0 if rc == 0 and not missing else 1

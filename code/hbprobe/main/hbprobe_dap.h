@@ -52,6 +52,14 @@ typedef struct __attribute__((packed)) {
     uint32_t source_mst_div;
     uint32_t source_pre_div;
     uint32_t clock_reg;
+    uint32_t gpspi2_clk_src_sel;
+    uint32_t gpspi2_hs_div_reg;
+    uint32_t gpspi2_mst_div_reg;
+    uint32_t gpspi2_clock_reg;
+    uint32_t gpspi3_clk_src_sel;
+    uint32_t gpspi3_hs_div_reg;
+    uint32_t gpspi3_mst_div_reg;
+    uint32_t gpspi3_clock_reg;
 } hbprobe_swd_spi_status_t;
 
 typedef enum {
