@@ -38,20 +38,25 @@ def require_macos(allow_non_macos: bool) -> None:
 
 def run(cmd: list[str], *, cwd: Path = REPO, check: bool = True) -> subprocess.CompletedProcess[str]:
     print("+", shlex.join(str(part) for part in cmd), flush=True)
-    return subprocess.run(
+    result = subprocess.run(
         [str(part) for part in cmd],
         cwd=cwd,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        check=check,
+        check=False,
     )
+    if result.stdout:
+        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+    if check and result.returncode != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode, [str(part) for part in cmd], output=result.stdout
+        )
+    return result
 
 
 def run_print(cmd: list[str], *, cwd: Path = REPO, check: bool = True) -> subprocess.CompletedProcess[str]:
     result = run(cmd, cwd=cwd, check=check)
-    if result.stdout:
-        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     return result
 
 
@@ -59,7 +64,7 @@ def run_idf_shell(command: str, *, cwd: Path = HBPROBE_DIR, check: bool = True) 
     if not IDF_EXPORT.exists():
         fail(f"IDF export script not found: {IDF_EXPORT}")
     script = f"set -e; . {shlex.quote(str(IDF_EXPORT))} >/tmp/hb_idf_export.log; {command}"
-    return run_print(["bash", "-lc", script], cwd=cwd, check=check)
+    return run_print(["zsh", "-lc", script], cwd=cwd, check=check)
 
 
 def bulk_cmd(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:

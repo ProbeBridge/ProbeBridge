@@ -122,6 +122,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_RAW_MEM_DIRECT_DEFAULT_BUFFER_BYTES (64U * 1024U)
 #define HBPROBE_LA_RAW_MEM_DIRECT_MAX_INTERNAL_BYTES (128U * 1024U)
 #define HBPROBE_LA_RAW_MEM_DIRECT_SETUP_DESC_GUARD 4096U
+#define HBPROBE_LA_RAW_MEM_DIRECT_SEGMENT_MAX 4096U
 #define HBPROBE_LA_RAW_MEM_DATA_WIDTH_DEFAULT HBPROBE_LA_CHANNEL_COUNT
 #define HBPROBE_LA_RAW_MEM_BITSCRAMBLER_LAYOUT_DEFAULT HBPROBE_LA_RLE_BENCH_LAYOUT_16CH_4S
 #define HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_ITERATIONS 10U
@@ -271,6 +272,11 @@ typedef struct {
     uint8_t *data;
     size_t len;
 } hbprobe_la_raw_block_t;
+
+typedef struct {
+    uint32_t offset;
+    uint32_t len;
+} hbprobe_la_raw_mem_direct_segment_t;
 
 typedef struct {
     uint8_t *data;
@@ -569,6 +575,10 @@ static uint32_t s_raw_mem_direct_payload_bytes;
 static uint32_t s_raw_mem_requested_direct_payload_bytes;
 static uint32_t s_raw_mem_direct_payload_caps;
 static uintptr_t s_raw_mem_last_edata_addr;
+static hbprobe_la_raw_mem_direct_segment_t
+    s_raw_mem_direct_segments[HBPROBE_LA_RAW_MEM_DIRECT_SEGMENT_MAX];
+static volatile uint32_t s_raw_mem_direct_segment_count;
+static volatile uint64_t s_raw_mem_direct_segment_bytes;
 static uint64_t s_raw_mem_target_bytes;
 static uint32_t s_raw_mem_rx_bytes = HBPROBE_LA_RAW_MEM_DEFAULT_RX_BYTES;
 static uint32_t s_raw_mem_data_width = HBPROBE_LA_RAW_MEM_DATA_WIDTH_DEFAULT;
@@ -945,6 +955,8 @@ static void hbprobe_la_raw_mem_release_capture_buffers(void)
     s_raw_mem_direct_payload_bytes = 0;
     s_raw_mem_direct_payload_caps = 0;
     s_raw_mem_last_edata_addr = 0;
+    s_raw_mem_direct_segment_count = 0;
+    s_raw_mem_direct_segment_bytes = 0;
 }
 
 static void hbprobe_la_raw_mem_setup_error(esp_err_t err, uint32_t line)
@@ -8941,9 +8953,27 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
                     s_raw_mem_first_callback_seen = 1U;
                     s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_RUNNING;
                 }
-                if (s_raw_mem_direct_payload == NULL || s_raw_mem_direct_payload_bytes == 0U ||
-                    data_end < data_addr || data_addr < payload_addr || data_end > payload_end) {
+                bool data_in_range =
+                    s_raw_mem_direct_payload != NULL &&
+                    s_raw_mem_direct_payload_bytes != 0U &&
+                    data_end >= data_addr &&
+                    data_addr >= payload_addr &&
+                    data_end <= payload_end;
+                if (!data_in_range) {
                     s_counters.raw_mem_edata_out_of_range_count++;
+                }
+                if (data_in_range) {
+                    uint32_t seg_idx = s_raw_mem_direct_segment_count;
+                    if (seg_idx < HBPROBE_LA_RAW_MEM_DIRECT_SEGMENT_MAX) {
+                        s_raw_mem_direct_segments[seg_idx].offset =
+                            (uint32_t)(data_addr - payload_addr);
+                        s_raw_mem_direct_segments[seg_idx].len = recv_bytes;
+                        s_raw_mem_direct_segment_count = seg_idx + 1U;
+                        s_raw_mem_direct_segment_bytes += recv_bytes;
+                    } else {
+                        s_counters.raw_mem_buffer_overflow++;
+                        s_counters.rx_overflow++;
+                    }
                 }
                 if (s_raw_mem_last_edata_addr != 0U && data_addr < s_raw_mem_last_edata_addr) {
                     s_counters.raw_mem_descriptor_wrap_count++;
@@ -9521,6 +9551,81 @@ static const uint8_t *hbprobe_la_raw_mem_read_ptr(uint32_t offset, uint32_t *len
         }
     }
     return base + offset;
+}
+
+static uint32_t hbprobe_la_raw_mem_read_copy(uint32_t offset, uint8_t *dst,
+                                             uint32_t length)
+{
+    if (dst == NULL || length == 0U) {
+        return 0U;
+    }
+
+    uint32_t seg_count = s_raw_mem_direct_segment_count;
+    if (s_raw_mem_direct_payload != NULL &&
+        s_raw_mem_direct_payload_bytes > 0U &&
+        seg_count != 0U) {
+        if (seg_count > HBPROBE_LA_RAW_MEM_DIRECT_SEGMENT_MAX) {
+            seg_count = HBPROBE_LA_RAW_MEM_DIRECT_SEGMENT_MAX;
+        }
+        uint64_t valid_len = s_raw_mem_direct_segment_bytes;
+        if (offset >= valid_len) {
+            return 0U;
+        }
+        uint64_t available = valid_len - offset;
+        if (length > available) {
+            length = (uint32_t)available;
+        }
+
+        uint32_t copied = 0U;
+        uint64_t logical = 0U;
+        for (uint32_t i = 0; i < seg_count && copied < length; i++) {
+            uint32_t seg_off = s_raw_mem_direct_segments[i].offset;
+            uint32_t seg_len = s_raw_mem_direct_segments[i].len;
+            if (seg_len == 0U ||
+                seg_off >= s_raw_mem_direct_payload_bytes ||
+                seg_len > s_raw_mem_direct_payload_bytes - seg_off) {
+                continue;
+            }
+            uint64_t seg_begin = logical;
+            uint64_t seg_end = logical + seg_len;
+            if ((uint64_t)offset < seg_end &&
+                (uint64_t)offset + length > seg_begin) {
+                uint32_t inside = 0U;
+                if ((uint64_t)offset > seg_begin) {
+                    inside = (uint32_t)((uint64_t)offset - seg_begin);
+                }
+                uint32_t take = seg_len - inside;
+                uint32_t remain = length - copied;
+                if (take > remain) {
+                    take = remain;
+                }
+                const uint8_t *src = s_raw_mem_direct_payload + seg_off + inside;
+                uint32_t sync_start = ((uint32_t)(seg_off + inside)) &
+                                      ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+                uint64_t sync_end = ((uint64_t)seg_off + inside + take +
+                                     HBPROBE_LA_CACHE_LINE_SIZE - 1U) &
+                                    ~(uint64_t)(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
+                if (sync_end <= s_raw_mem_direct_payload_bytes &&
+                    sync_end > sync_start) {
+                    (void)esp_cache_msync(s_raw_mem_direct_payload + sync_start,
+                                          (size_t)(sync_end - sync_start),
+                                          ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+                }
+                memcpy(dst + copied, src, take);
+                copied += take;
+            }
+            logical = seg_end;
+        }
+        return copied;
+    }
+
+    uint32_t copy_len = length;
+    const uint8_t *src = hbprobe_la_raw_mem_read_ptr(offset, &copy_len);
+    if (copy_len > 0U && src != NULL) {
+        memcpy(dst, src, copy_len);
+        return copy_len;
+    }
+    return 0U;
 }
 
 static const uint8_t *hbprobe_la_prle_bench_read_ptr(uint32_t offset, uint32_t *length)
@@ -10574,6 +10679,8 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     s_raw_mem_stop_completed = false;
     s_raw_mem_stop_request_us = 0;
     s_raw_mem_last_edata_addr = 0;
+    s_raw_mem_direct_segment_count = 0;
+    s_raw_mem_direct_segment_bytes = 0;
     s_bench_mode = mode;
     s_counters.bench_mode = mode;
     if (raw_mem_mode) {
@@ -12627,10 +12734,8 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         if (length > sizeof(s_raw_mem_read_bounce)) {
             length = sizeof(s_raw_mem_read_bounce);
         }
-        const uint8_t *src = hbprobe_la_raw_mem_read_ptr(offset, &length);
-        if (length > 0U && src != NULL) {
-            memcpy(s_raw_mem_read_bounce, src, length);
-        }
+        length = hbprobe_la_raw_mem_read_copy(offset, s_raw_mem_read_bounce,
+                                              length);
         return tud_control_xfer(rhport, request, s_raw_mem_read_bounce, (uint16_t)length);
     }
 
