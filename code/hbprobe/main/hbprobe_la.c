@@ -4424,8 +4424,19 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_word_rle_emit_16x4_pair_u64(
     *run_count = 0;
     *aborted = false;
 
-    for (uint32_t word = 0; word < word_count; word++) {
-        const uint8_t *p = raw + word * 64U + pair;
+    const uint8_t *p = raw + pair;
+    current = (uint64_t)p[0U] |
+              ((uint64_t)p[8U] << 8U) |
+              ((uint64_t)p[16U] << 16U) |
+              ((uint64_t)p[24U] << 24U) |
+              ((uint64_t)p[32U] << 32U) |
+              ((uint64_t)p[40U] << 40U) |
+              ((uint64_t)p[48U] << 48U) |
+              ((uint64_t)p[56U] << 56U);
+    run = 1U;
+    p += 64U;
+
+    for (uint32_t word = 1; word < word_count; word++, p += 64U) {
         const uint64_t value =
             (uint64_t)p[0U] |
             ((uint64_t)p[8U] << 8U) |
@@ -4435,10 +4446,7 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_word_rle_emit_16x4_pair_u64(
             ((uint64_t)p[40U] << 40U) |
             ((uint64_t)p[48U] << 48U) |
             ((uint64_t)p[56U] << 56U);
-        if (run == 0U) {
-            current = value;
-            run = 1U;
-        } else if (value == current && run < UINT32_MAX) {
+        if (value == current && run < UINT32_MAX) {
             run++;
         } else {
             if (!hbprobe_la_word_rle_put_u64_run(dst, capacity, &offset,
