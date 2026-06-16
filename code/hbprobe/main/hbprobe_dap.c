@@ -1676,53 +1676,6 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack_start_wait(hbprobe_swd_spi_
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_tx8_mode2_request_start_wait(uint8_t packet)
-{
-    if (!hbprobe_swd_spi_wait_idle()) {
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
-        return false;
-    }
-
-    hbprobe_dap_connect_swd_spi_req_ack();
-
-    spi_user_reg_t user = GPSPI3.user;
-    user.val = s_swd_spi_rx_user_reg;
-    user.usr_command = 0;
-    user.usr_dummy = 0;
-    user.usr_addr = 0;
-    user.usr_mosi = 1;
-    user.usr_miso = 0;
-    user.usr_dummy_idle = 0;
-    user.usr_mosi_highpart = 0;
-    user.usr_miso_highpart = 0;
-    GPSPI3.user.val = user.val;
-    GPSPI3.ms_dlen.ms_data_bitlen = 7U;
-    GPSPI3.ctrl.val = s_swd_spi_ctrl_reg;
-    GPSPI3.misc.val = s_swd_spi_misc_reg;
-    GPSPI3.data_buf[0].buf = packet;
-    GPSPI3.data_buf[1].buf = 0U;
-    GPSPI3.dma_conf.val &= ~((1U << 27) | (1U << 28));
-    GPSPI3.dma_int_clr.val = 0xFFFFFFFFU;
-    s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
-
-    if (!hbprobe_swd_spi_apply_config()) {
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
-        return false;
-    }
-
-    GPSPI3.cmd.usr = 1;
-    if (!hbprobe_swd_spi_wait_idle()) {
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
-        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
-        return false;
-    }
-
-    hbprobe_dap_release_swd_turnaround();
-    s_swd_spi_request_calls++;
-    s_swd_spi_last_err = ESP_OK;
-    return true;
-}
-
 static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet,
                                                                   uint32_t *raw_ack)
 {
@@ -1856,17 +1809,15 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
 
     uint32_t raw_ack = 0U;
     if (use_split) {
-        const uint8_t request_packet = hbprobe_swd_request_packet(request);
+        const uint32_t request_word = hbprobe_swd_request_packet(request);
 
         /*
-         * Diagnostic split mode: drive the request with a standalone TX8
-         * transaction using the same sample edge as RX/mode2, then release
-         * SWDIO and sample turnaround+ACK with a separate RX/mode2
-         * transaction. This checks whether the older TX/mode3 request path
-         * is the reason standalone request+ACK modes read all-ones ACK.
+         * Diagnostic split mode: drive the request with the same standalone
+         * TX/mode3 path used by spi-req, then release SWDIO and sample
+         * turnaround+ACK with a separate RX/mode2 transaction.
          */
-        HBPROBE_SWD_MARKER_SET();      /* pulse 0: TX8 mode2 request */
-        if (!hbprobe_swd_spi_tx8_mode2_request_start_wait(request_packet)) {
+        HBPROBE_SWD_MARKER_SET();      /* pulse 0: TX8 request */
+        if (!hbprobe_swd_spi_direct_tx_words(8U, &request_word, 1U, true)) {
             HBPROBE_SWD_MARKER_CLR();
             hbprobe_swd_spi_fast_fail(ack_out);
             return true;

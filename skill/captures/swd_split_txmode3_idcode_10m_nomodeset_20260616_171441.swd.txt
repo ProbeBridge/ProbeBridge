@@ -1,0 +1,2 @@
+45-115 swd-1: read: IDCODE
+628-648 swd-1: ack: NOREPLY

@@ -80,3 +80,47 @@ This capture cannot prove SWDIO request/ACK placement because CH8 had no visible
 3. If request is correct but ACK is phase-shifted, add a temporary RX5 diagnostic that records both `(bits >> 1) & 7` and `(bits >> 2) & 7`.
 4. If request is wrong, compare the standalone TX8 waveform against the known-good `spi-reqack-dummy` command phase before changing the native path.
 5. Keep production/default DAPLink on dedicated GPIO until a vendor diagnostic mode is waveform-proven.
+
+## CH8 reconnected retest
+
+After reconnecting LA `CH8` to SWDIO, the split-mode capture was repeated with the host command using both `--skip-mode` and `--skip-dap-init`, so the capture window contains only one transfer and does not include SWD mode-set/SWJ initialization clocks.
+
+Key capture:
+
+- SR: `skill/captures/swd_split_txmode3_idcode_10m_nomodeset_20260616_171441.sr`
+- DSView: `skill/captures/swd_split_txmode3_idcode_10m_nomodeset_20260616_171441.dsl`
+- Channels: `CH8=SWDIO`, `CH9=SWCLK`, `CH4=marker`
+- Sample rate: 80 MHz
+
+Protocol decode:
+
+```text
+45-115 swd-1: read: IDCODE
+628-648 swd-1: ack: NOREPLY
+```
+
+Edge/burst analysis:
+
+```text
+request bits=10100101 DP R A=0x0
+ack=invalid_111
+req_gap=6.425 us
+```
+
+The retest proves that the standalone TX/mode3 request phase can emit the correct IDCODE request after CH8 is connected and `--skip-mode` avoids mode-set clock artifacts. The failure is now after the request: target ACK is not observed.
+
+Comparison capture:
+
+- `skill/captures/swd_spireq_req00_10m_skipinit_20260616_171052.sr`
+- This old `spi-req` path also emits a correct standalone request, but ACK is `NOREPLY`.
+
+Conclusion:
+
+`spi-reqack-split` is not a viable fast path in its current form because SWDIO is released by software only after the TX8 transaction completes. The target appears to require the request-to-turnaround/ACK transition to be handled without this software-late release. The working `spi-reqack-dummy` path keeps request, turnaround dummy clock, and ACK sampling inside one SPI transaction, so SWDIO OE changes under peripheral control instead of after CPU polling.
+
+Engineering direction:
+
+- Do not merge standalone TX8 + later RX4 into the native DAPLink path.
+- Keep using a single SPI transaction for request + turnaround + ACK (`spi-reqack-dummy` style).
+- For true 32 MHz work, focus on fixing the combined command/dummy/MISO timing or a hardware-controlled OE phase, not on software-split TX/RX.
+- The probe was restored to `dedicated` 10 MHz after the test.
