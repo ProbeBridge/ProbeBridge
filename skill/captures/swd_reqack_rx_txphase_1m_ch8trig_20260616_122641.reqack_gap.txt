@@ -1,0 +1,35 @@
+file=skill\captures\swd_reqack_rx_txphase_1m_ch8trig_20260616_122641.sr
+samples=998815 samplerate=100.000MHz
+channels: stage=CH3 marker=CH4 swclk=CH9
+pulse order: 0:reqack_spi_wait, 1:ack_fifo_read, 2:ack_decode, 3:rx32_shape_preload, 4:gpio_matrix_to_rx_spi, 5:rx32_launch, 6:rx32_fifo_unpack_route, 7:parity_turnaround_restore
+transfer[0] width=37.880us swclk_rising=12 pulses=3
+  ack_last_rise=87.660us
+  pulse0 reqack_spi_wait: start=75.410us width=14250.0ns
+  pulse1 ack_fifo_read: start=89.910us width=350.0ns
+  pulse2 ack_decode: start=90.510us width=330.0ns
+  ack_to_spi_done_tail=2000.0ns
+
+summary:
+ack_to_spi_done_tail: n=1 min=2000.0ns median=2000.0ns max=2000.0ns
+ack_fifo_read_width: n=1 min=350.0ns median=350.0ns max=350.0ns
+ack_decode_width: n=1 min=330.0ns median=330.0ns max=330.0ns
+ack4_spi_wait_width: n=0
+ack4_fifo_read_width: n=0
+ack4_decode_width: n=0
+rx32_shape_preload_width: n=0
+gpio_matrix_to_rx_spi_width: n=0
+gpio_matrix_to_rx32_spi_width: n=0
+rx32_launch_width: n=0
+rx32_fifo_unpack_route_width: n=0
+gap_reqack_spi_wait_to_ack_fifo_read: n=1 min=250.0ns median=250.0ns max=250.0ns
+gap_ack_fifo_read_to_ack_decode: n=1 min=250.0ns median=250.0ns max=250.0ns
+gap_ack_decode_to_rx32_shape_preload: n=0
+gap_rx32_shape_preload_to_gpio_matrix_to_rx_spi: n=0
+gap_gpio_matrix_to_rx_spi_to_rx32_launch: n=0
+gap_ack4_spi_wait_to_ack4_fifo_read: n=0
+gap_ack4_fifo_read_to_ack4_decode: n=0
+gap_ack4_decode_to_gpio_matrix_to_rx32_spi: n=0
+gap_gpio_matrix_to_rx32_spi_to_rx32_launch: n=0
+ack_to_rdata_first: n=0
+rx32_launch_to_rdata_first: n=0
+rx32_launch_done_to_rdata_first: n=0

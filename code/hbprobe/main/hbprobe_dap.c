@@ -1443,7 +1443,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
         break;
     case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12: {
         spi_user_reg_t user = GPSPI3.user;
-        user.val = s_swd_spi_rx_user_reg;
+        user.val = s_swd_spi_tx_user_reg;
         user.usr_command = 1;
         user.usr_dummy = 1;
         user.usr_addr = 0;
@@ -1460,7 +1460,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
     }
     case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_DUMMY4: {
         spi_user_reg_t user = GPSPI3.user;
-        user.val = s_swd_spi_rx_user_reg;
+        user.val = s_swd_spi_tx_user_reg;
         user.usr_command = 1;
         user.usr_dummy = 1;
         user.usr_addr = 0;
@@ -1477,7 +1477,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
     }
     case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX4: {
         spi_user_reg_t user = GPSPI3.user;
-        user.val = s_swd_spi_rx_user_reg;
+        user.val = s_swd_spi_tx_user_reg;
         user.usr_command = 1;
         user.usr_dummy = 0;
         user.usr_addr = 0;
@@ -1493,7 +1493,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
     }
     case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX5: {
         spi_user_reg_t user = GPSPI3.user;
-        user.val = s_swd_spi_rx_user_reg;
+        user.val = s_swd_spi_tx_user_reg;
         user.usr_command = 1;
         user.usr_dummy = 0;
         user.usr_addr = 0;
@@ -1703,32 +1703,58 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
         return true;
     }
 
-    HBPROBE_SWD_MARKER_SET();
     hbprobe_dap_connect_swd_spi_req_ack();
     uint32_t raw_ack = 0U;
-    if (!hbprobe_swd_spi_req_ack_start_wait(ack_shape,
-                                            hbprobe_swd_request_packet(request),
-                                            &raw_ack)) {
+    if (!hbprobe_swd_spi_fast_apply_shape(ack_shape)) {
+        hbprobe_swd_spi_fast_fail(ack_out);
+        return true;
+    }
+    GPSPI3.user2.usr_command_value = hbprobe_swd_request_packet(request);
+    GPSPI3.data_buf[0].buf = 0U;
+    GPSPI3.data_buf[1].buf = 0U;
+    if (!hbprobe_swd_spi_apply_config()) {
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+        hbprobe_swd_spi_fast_fail(ack_out);
+        return true;
+    }
+
+    /* Marker pulses in this branch are decoded by skill/analyze_swd_reqack_gap.py. */
+    HBPROBE_SWD_MARKER_SET();      /* pulse 0: req+ACK SPI transaction wait */
+    GPSPI3.cmd.usr = 1;
+    if (!hbprobe_swd_spi_wait_idle()) {
+        HBPROBE_SWD_MARKER_CLR();
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
         hbprobe_swd_spi_fast_fail(ack_out);
         return true;
     }
     HBPROBE_SWD_MARKER_CLR();
 
-    HBPROBE_SWD_MARKER_SET();
+    HBPROBE_SWD_MARKER_SET();      /* pulse 1: ACK raw FIFO read */
+    raw_ack = GPSPI3.data_buf[0].buf;
+    HBPROBE_SWD_MARKER_CLR();
+
+    HBPROBE_SWD_MARKER_SET();      /* pulse 2: ACK decode and state update */
     ack = hbprobe_swd_spi_req_ack_decode(ack_shape, raw_ack);
     s_swd_spi_last_read_count = hbprobe_swd_spi_req_ack_rx_bits(ack_shape);
     s_swd_spi_last_read_raw = raw_ack;
     s_swd_spi_last_read_value = ack;
     s_swd_spi_last_read_transform = use_dummy ? 4U : 5U;
+    HBPROBE_SWD_MARKER_CLR();
+
     if (ack == DAP_TRANSFER_OK) {
         if (is_read) {
+            HBPROBE_SWD_MARKER_SET();  /* pulse 3: RX32 shape/buffer preload */
             if (!s_swd_spi2_rx_ready &&
                 !hbprobe_swd_spi_fast_apply_shape(HBPROBE_SWD_SPI_FAST_SHAPE_RX32)) {
+                HBPROBE_SWD_MARKER_CLR();
                 hbprobe_swd_spi_fast_fail(ack_out);
                 return true;
             }
             GPSPI3.data_buf[0].buf = 0U;
             GPSPI3.data_buf[1].buf = 0U;
+            HBPROBE_SWD_MARKER_CLR();
         } else if (data != NULL) {
             if (!hbprobe_swd_spi_fast_apply_shape(HBPROBE_SWD_SPI_FAST_SHAPE_TX33)) {
                 hbprobe_swd_spi_fast_fail(ack_out);
@@ -1738,11 +1764,10 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
             GPSPI3.data_buf[1].buf = hbprobe_swd_parity32(*data);
         }
     }
-    HBPROBE_SWD_MARKER_CLR();
 
     if (ack == DAP_TRANSFER_OK) {
         if (is_read) {
-            HBPROBE_SWD_MARKER_SET();
+            HBPROBE_SWD_MARKER_SET();  /* pulse 4: GPIO matrix route to RX SPI */
             if (s_swd_spi2_rx_ready) {
                 hbprobe_dap_connect_swd_spi2_rx();
             } else {
@@ -1753,17 +1778,36 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
             uint32_t raw = 0U;
             bool rx_ok;
             if (s_swd_spi2_rx_ready) {
-                rx_ok = hbprobe_swd_spi2_rx32_start_wait(&raw);
+                GPSPI2.data_buf[0].buf = 0U;
+                GPSPI2.data_buf[1].buf = 0U;
+                HBPROBE_SWD_MARKER_SET();  /* pulse 5: RX32 transaction launch */
+                GPSPI2.cmd.usr = 1;
+                HBPROBE_SWD_MARKER_CLR();
+                rx_ok = hbprobe_swd_spi2_wait_idle();
+                if (rx_ok) {
+                    raw = GPSPI2.data_buf[0].buf;
+                } else {
+                    s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+                    s_swd_spi2_rx_ready = false;
+                }
             } else {
-                rx_ok = hbprobe_swd_spi_fast_start_wait();
-                raw = GPSPI3.data_buf[0].buf;
+                HBPROBE_SWD_MARKER_SET();  /* pulse 5: RX32 transaction launch */
+                GPSPI3.cmd.usr = 1;
+                HBPROBE_SWD_MARKER_CLR();
+                rx_ok = hbprobe_swd_spi_wait_idle();
+                if (rx_ok) {
+                    raw = GPSPI3.data_buf[0].buf;
+                } else {
+                    s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+                    s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+                }
             }
             if (!rx_ok) {
                 hbprobe_swd_spi_fast_fail(ack_out);
                 return true;
             }
 
-            HBPROBE_SWD_MARKER_SET();
+            HBPROBE_SWD_MARKER_SET();  /* pulse 6: RX32 FIFO/unpack and SPI->GPIO route */
             val = hbprobe_swd_reverse_bits_each_byte(raw);
             s_swd_spi_last_read_count = 32U;
             s_swd_spi_last_read_raw = raw;
@@ -1982,12 +2026,29 @@ bool IRAM_ATTR hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, u
     hbprobe_dap_connect_swd_spi2_rx();
     HBPROBE_SWD_MARKER_CLR();
     uint32_t raw_ack4 = 0U;
-    if (!hbprobe_swd_spi2_ack4_start_wait(&raw_ack4)) {
+    if (!s_swd_spi2_ack4_ready) {
         hbprobe_swd_spi_fast_fail(ack_out);
         return true;
     }
+    GPSPI2.data_buf[0].buf = 0U;
+    GPSPI2.data_buf[1].buf = 0U;
+    HBPROBE_SWD_MARKER_SET();      /* pulse 2: ACK4 SPI transaction wait */
+    GPSPI2.cmd.usr = 1;
+    if (!hbprobe_swd_spi2_wait_idle()) {
+        HBPROBE_SWD_MARKER_CLR();
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        s_swd_spi2_ack4_ready = false;
+        hbprobe_swd_spi_fast_fail(ack_out);
+        return true;
+    }
+    HBPROBE_SWD_MARKER_CLR();
+
+    HBPROBE_SWD_MARKER_SET();      /* pulse 3: ACK4 raw FIFO read */
+    raw_ack4 = GPSPI2.data_buf[0].buf;
+    HBPROBE_SWD_MARKER_CLR();
+
     /*
-     * CH3 pulse 2: ACK4 FIFO read/unpack plus conditional GPIO restore.
+     * CH3 pulse 4: ACK4 FIFO unpack/decode plus conditional GPIO restore.
      */
     HBPROBE_SWD_MARKER_SET();
     const uint32_t ack4_bits = hbprobe_swd_reverse_bits_each_byte(raw_ack4) & 0x0FU;
@@ -2093,7 +2154,7 @@ bool IRAM_ATTR hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, u
                 return true;
             }
             /*
-             * CH3 pulse 2: RX32 complete -> GPIO parity sample ready. This
+             * CH3 pulse 7: RX32 complete -> GPIO parity sample ready. This
              * includes raw FIFO read, byte-bit unpack, and SPI-to-GPIO route.
              */
             HBPROBE_SWD_MARKER_SET();

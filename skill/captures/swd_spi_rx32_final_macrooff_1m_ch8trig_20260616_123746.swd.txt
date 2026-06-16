@@ -1,0 +1,2 @@
+8666-9366 swd-1: read: IDCODE
+9785-9960 swd-1: ack: NOREPLY
