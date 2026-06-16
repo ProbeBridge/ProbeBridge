@@ -101,6 +101,8 @@
 #define HBPROBE_REQ_LA_HW_PATTERN_STOP               0x63
 #define HBPROBE_REQ_LA_HW_PATTERN_INFO               0x64
 #define HBPROBE_REQ_LA_PRLE_BENCH_READ               0x65
+#define HBPROBE_REQ_LA_PRLE_STREAM_START             0x66
+#define HBPROBE_REQ_LA_PRLE_STREAM_STOP              0x67
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -928,6 +930,22 @@ typedef struct __attribute__((packed)) {
     uint32_t psram_block_overflow_count;
     uint32_t psram_block_last_sequence_low;
     uint32_t psram_block_last_payload_bytes;
+    uint32_t usb_stream_active;
+    uint32_t usb_stream_ep_count;
+    uint32_t usb_stream_ready_count;
+    uint32_t usb_stream_inflight_count;
+    uint32_t usb_stream_submit_count;
+    uint32_t usb_stream_complete_count;
+    uint32_t usb_stream_claim_fail_count;
+    uint32_t usb_stream_xfer_fail_count;
+    uint32_t usb_stream_stale_complete_count;
+    uint32_t usb_stream_inflight_mask;
+    uint32_t usb_stream_current_block;
+    uint32_t usb_stream_block_bytes;
+    uint32_t usb_stream_cache_sync_count;
+    uint32_t usb_stream_cache_sync_avg_us;
+    uint32_t usb_stream_cache_sync_max_us;
+    uint32_t usb_stream_last_error;
     uint64_t target_bytes;
     uint64_t bytes_observed;
     uint64_t bytes_copied;
@@ -937,6 +955,9 @@ typedef struct __attribute__((packed)) {
     uint64_t copied_bytes_per_sec;
     uint64_t encoded_bytes_per_sec;
     uint64_t written_bytes_per_sec;
+    uint64_t usb_stream_bytes_submitted;
+    uint64_t usb_stream_bytes_completed;
+    uint64_t usb_stream_bytes_per_sec;
 } hbprobe_la_prle_bench_info_t;
 
 #define HBPROBE_LA_PRLE_BENCH_MAGIC 0x4C415052u

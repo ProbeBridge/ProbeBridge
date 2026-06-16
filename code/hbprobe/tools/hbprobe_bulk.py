@@ -107,6 +107,8 @@ REQ_LA_HW_PATTERN_START = 0x62
 REQ_LA_HW_PATTERN_STOP = 0x63
 REQ_LA_HW_PATTERN_INFO = 0x64
 REQ_LA_PRLE_BENCH_READ = 0x65
+REQ_LA_PRLE_STREAM_START = 0x66
+REQ_LA_PRLE_STREAM_STOP = 0x67
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -204,7 +206,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 81) + ("Q" * 9)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 97) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -242,10 +244,20 @@ LA_PRLE_BENCH_KEYS = (
     "psram_block_header_error_count", "psram_block_frame_split_count",
     "psram_block_padding_bytes", "psram_block_overflow_count",
     "psram_block_last_sequence_low", "psram_block_last_payload_bytes",
+    "usb_stream_active", "usb_stream_ep_count", "usb_stream_ready_count",
+    "usb_stream_inflight_count", "usb_stream_submit_count",
+    "usb_stream_complete_count", "usb_stream_claim_fail_count",
+    "usb_stream_xfer_fail_count", "usb_stream_stale_complete_count",
+    "usb_stream_inflight_mask", "usb_stream_current_block",
+    "usb_stream_block_bytes", "usb_stream_cache_sync_count",
+    "usb_stream_cache_sync_avg_us", "usb_stream_cache_sync_max_us",
+    "usb_stream_last_error",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
     "encoded_bytes_per_sec", "written_bytes_per_sec",
+    "usb_stream_bytes_submitted", "usb_stream_bytes_completed",
+    "usb_stream_bytes_per_sec",
 )
 LA_EP_IN_BENCH_SOURCES = {
     "psram": 0,
@@ -1066,6 +1078,54 @@ def ctrl_la_prle_bench_read(dev, offset, length, timeout_ms=None):
     return bytes(out)
 
 
+def ctrl_la_prle_stream_start(dev, ep_count, timeout_ms=None):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PRLE_STREAM_START,
+                      int(ep_count) & 0xFFFF, 0, None, timeout_ms)
+
+
+def ctrl_la_prle_stream_stop(dev, timeout_ms=None):
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PRLE_STREAM_STOP, 0, 0, None, timeout_ms)
+
+
+def read_prle_usb_stream_once(dev, endpoints, chunk_size, timeout_ms):
+    chunks = []
+    for ep in endpoints:
+        try:
+            data = usb_bulk_read_direct(dev, ep, INTERFACE_LA, chunk_size, timeout_ms)
+        except usb.core.USBTimeoutError:
+            continue
+        except usb.core.USBError as exc:
+            if getattr(exc, "errno", None) == 2:
+                continue
+            raise
+        if data:
+            chunks.append((ep, data))
+    return chunks
+
+
+def update_prle_stream_stats(stats, ep, data):
+    stats["bytes"] += len(data)
+    stats["reads"] += 1
+    stats["by_ep"][ep] = stats["by_ep"].get(ep, 0) + len(data)
+    if len(data) < stats["block_bytes"]:
+        stats["short_reads"] += 1
+    header_size = struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)
+    if len(data) < header_size:
+        stats["bad_headers"] += 1
+        return
+    try:
+        header = decode_la_prle_block_header(data[:header_size])
+    except RuntimeError:
+        stats["bad_headers"] += 1
+        return
+    sequence = header["sequence"]
+    if stats["last_sequence"] is not None and sequence != stats["last_sequence"] + 1:
+        stats["sequence_errors"] += 1
+    stats["last_sequence"] = sequence
+    stats["blocks"] += 1
+    stats["payload_bytes"] += int(header["payload_bytes"])
+
+
 def decode_la_prle_block_header(raw):
     size = struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)
     if len(raw) < size:
@@ -1219,7 +1279,7 @@ def gpio_pin_test(args):
         "low": 1,
         "high": 2,
     }
-    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    dev = find_device(INTERFACE_LA, claim=bool(args.stream_usb), configure=False)
     ctrl_gpio_pin_test(dev, args.gpio, modes[args.gpio_mode])
     print(f"GPIO{args.gpio} set to {args.gpio_mode}")
 
@@ -1756,16 +1816,71 @@ def la_parlio_rle_psram_bench(args):
         ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
+    stream_stats = None
+    stream_start = None
+    stream_end = None
+    stream_eps = [EP_LA_IN0]
+    if args.stream_usb:
+        ep_count = max(1, min(int(args.stream_ep_count), 2))
+        stream_eps = [EP_LA_IN0] if ep_count == 1 else [EP_LA_IN0, EP_LA_IN1]
+        stream_stats = {
+            "bytes": 0,
+            "payload_bytes": 0,
+            "reads": 0,
+            "blocks": 0,
+            "bad_headers": 0,
+            "sequence_errors": 0,
+            "short_reads": 0,
+            "last_sequence": None,
+            "block_bytes": int(args.stream_chunk_size),
+            "by_ep": {},
+        }
+        ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms)
+        stream_start = time.perf_counter()
+
     deadline = time.monotonic() + max(args.seconds + 2.0, 3.0)
     status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
     if not args.quiet:
         print("la-parlio-rle-psram-start:", status)
     while not status.get("done") and time.monotonic() < deadline:
-        time.sleep(0.01)
+        if stream_stats is None:
+            time.sleep(0.01)
+        else:
+            chunks = read_prle_usb_stream_once(
+                dev, stream_eps, int(args.stream_chunk_size),
+                int(args.stream_timeout_ms))
+            for ep, data in chunks:
+                update_prle_stream_stats(stream_stats, ep, data)
+            if not chunks:
+                time.sleep(0.002)
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
     if not status.get("done") and status.get("active"):
         ctrl_la_prle_bench_stop(dev)
         time.sleep(0.05)
+        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+
+    if stream_stats is not None:
+        try:
+            usb.util.release_interface(dev, INTERFACE_LA)
+        except usb.core.USBError:
+            pass
+        dev = find_device(INTERFACE_LA, claim=True, configure=False)
+        drain_deadline = time.monotonic() + max(float(args.stream_drain_seconds), 0.1)
+        while time.monotonic() < drain_deadline:
+            chunks = read_prle_usb_stream_once(
+                dev, stream_eps, int(args.stream_chunk_size),
+                int(args.stream_timeout_ms))
+            for ep, data in chunks:
+                update_prle_stream_stats(stream_stats, ep, data)
+            status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+            if (not chunks and not status.get("active") and
+                    int(status.get("usb_stream_ready_count") or 0) == 0 and
+                    int(status.get("usb_stream_inflight_count") or 0) == 0):
+                break
+            if not chunks:
+                time.sleep(0.002)
+        ctrl_la_prle_stream_stop(dev, args.timeout_ms)
+        stream_end = time.perf_counter()
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
 
     print("la-parlio-rle-psram-stop:", status)
@@ -1866,6 +1981,39 @@ def la_parlio_rle_psram_bench(args):
         f"{status.get('psram_largest_free_block')}",
         f"last_error=0x{int(status.get('last_error') or 0):08x}",
     )
+    print(
+        "prle-usb-stream:",
+        f"active={status.get('usb_stream_active')}",
+        f"eps={status.get('usb_stream_ep_count')}",
+        f"submit/complete={status.get('usb_stream_submit_count')}/"
+        f"{status.get('usb_stream_complete_count')}",
+        f"ready/inflight={status.get('usb_stream_ready_count')}/"
+        f"{status.get('usb_stream_inflight_count')}",
+        f"claim/xfer/stale={status.get('usb_stream_claim_fail_count')}/"
+        f"{status.get('usb_stream_xfer_fail_count')}/"
+        f"{status.get('usb_stream_stale_complete_count')}",
+        f"completed={status.get('usb_stream_bytes_completed')}",
+        f"rate={rate3(status.get('usb_stream_bytes_per_sec'))}",
+        f"cache_sync={status.get('usb_stream_cache_sync_avg_us')}/"
+        f"{status.get('usb_stream_cache_sync_max_us')}us",
+        f"err=0x{int(status.get('usb_stream_last_error') or 0):08x}",
+    )
+    if stream_stats is not None:
+        elapsed = max((stream_end or time.perf_counter()) - (stream_start or time.perf_counter()), 1e-9)
+        ep_bytes = ",".join(
+            f"0x{ep:02x}:{count}" for ep, count in sorted(stream_stats["by_ep"].items()))
+        print(
+            "prle-usb-host:",
+            rate_line("payload", stream_stats["bytes"], elapsed),
+            f"reads={stream_stats['reads']}",
+            f"blocks={stream_stats['blocks']}",
+            f"payload_bytes={stream_stats['payload_bytes']}",
+            f"short_reads={stream_stats['short_reads']}",
+            f"bad_headers={stream_stats['bad_headers']}",
+            f"sequence_errors={stream_stats['sequence_errors']}",
+            f"last_sequence={stream_stats['last_sequence']}",
+            f"by_ep={ep_bytes}",
+        )
     if int(status.get("psram_block_finalized_count") or 0) > 0:
         header_len = int(status.get("psram_block_header_bytes") or 64)
         header_len = min(max(header_len, struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)), 1024)
@@ -1892,6 +2040,11 @@ def la_parlio_rle_psram_bench(args):
            ("raw_overflow", "encode_overflow", "psram_overflow",
             "psram_block_overflow_count", "psram_block_header_error_count")):
         raise SystemExit(2)
+    if args.stream_usb:
+        try:
+            usb.util.release_interface(dev, INTERFACE_LA)
+        except usb.core.USBError:
+            pass
 
 
 def la_pack_bench(args):
@@ -4014,6 +4167,16 @@ def main():
                         help="CS-high gap in SPI bit times for la-rle-bench/la-word-rle-bench")
     parser.add_argument("--psram-buffer-bytes", type=int, default=1024 * 1024,
                         help="PSRAM ring size for la-rle-bench encoded output")
+    parser.add_argument("--stream-usb", action="store_true",
+                        help="for la-parlio-rle-psram-bench, stream finalized PRLE PSRAM blocks over LA EP IN")
+    parser.add_argument("--stream-ep-count", type=int, choices=(1, 2), default=2,
+                        help="LA EP IN count used by PRLE USB stream")
+    parser.add_argument("--stream-chunk-size", type=int, default=65024,
+                        help="host bulk read size for PRLE USB stream blocks")
+    parser.add_argument("--stream-timeout-ms", type=int, default=50,
+                        help="per-endpoint host bulk read timeout for PRLE USB stream")
+    parser.add_argument("--stream-drain-seconds", type=float, default=2.0,
+                        help="time to drain PRLE USB stream after capture stop")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
                         help="delay after starting pattern before LA debug capture")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,

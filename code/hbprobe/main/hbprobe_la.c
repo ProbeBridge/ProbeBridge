@@ -167,7 +167,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FILLING 1U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_READY 2U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT 3U
-#define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT 2U
+#define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT 4U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_FINAL 0x00000001U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_STOP 0x00000002U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP 0x00000004U
@@ -820,6 +820,25 @@ static volatile uint32_t s_ep_in_bench_ring_resync_count;
 static uint32_t s_ep_in_bench_ring_sync_cursor;
 static TaskHandle_t s_ep_in_bench_sync_task;
 
+static volatile bool s_prle_usb_stream_active;
+static uint32_t s_prle_usb_stream_ep_count = 1U;
+static volatile bool s_prle_usb_stream_ep_in_flight[HBPROBE_LA_EP_IN_BENCH_MAX_EPS];
+static volatile uint32_t s_prle_usb_stream_inflight_block[HBPROBE_LA_EP_IN_BENCH_MAX_EPS];
+static volatile uint32_t s_prle_usb_stream_current_block;
+static volatile uint32_t s_prle_usb_stream_submit_count;
+static volatile uint32_t s_prle_usb_stream_complete_count;
+static volatile uint32_t s_prle_usb_stream_claim_fail_count;
+static volatile uint32_t s_prle_usb_stream_xfer_fail_count;
+static volatile uint32_t s_prle_usb_stream_stale_complete_count;
+static volatile uint64_t s_prle_usb_stream_bytes_submitted;
+static volatile uint64_t s_prle_usb_stream_bytes_completed;
+static uint64_t s_prle_usb_stream_start_us;
+static uint64_t s_prle_usb_stream_first_submit_us;
+static uint32_t s_prle_usb_stream_last_error;
+static uint32_t s_prle_usb_stream_cache_sync_count;
+static uint64_t s_prle_usb_stream_cache_sync_total_us;
+static uint32_t s_prle_usb_stream_cache_sync_max_us;
+
 static esp_err_t hbprobe_la_stop(void);
 static void hbprobe_la_raw_mem_stop_task(void *arg);
 static void hbprobe_la_gpio_trigger_task(void *arg);
@@ -832,6 +851,8 @@ static void hbprobe_la_hw_pattern_stop(void);
 static void hbprobe_la_ep_in_bench_sync_task(void *arg);
 static void hbprobe_la_ep_in_bench_submit_next(void);
 static void hbprobe_la_ep_in_bench_release_buffers(void);
+static void hbprobe_la_prle_usb_stream_submit_next(void);
+static void hbprobe_la_prle_usb_stream_stop(void);
 static uint64_t hbprobe_la_rate_u64(uint64_t bytes, uint64_t duration_us);
 static void hbprobe_la_prle_bench_get_info(hbprobe_la_prle_bench_info_t *info);
 
@@ -7540,6 +7561,188 @@ static void hbprobe_la_prle_update_block_status_info(void)
     s_prle_info.psram_block_overflow_count = s_prle_psram_block_overflow_count;
 }
 
+static bool hbprobe_la_prle_usb_blocks_valid(void)
+{
+    return s_prle_psram != NULL &&
+           s_prle_psram_block_state != NULL &&
+           s_prle_psram_block_bytes != 0U &&
+           s_prle_psram_block_count != 0U;
+}
+
+static uint32_t hbprobe_la_prle_usb_stream_inflight_mask(void)
+{
+    uint32_t mask = 0U;
+    for (uint32_t i = 0; i < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; i++) {
+        if (s_prle_usb_stream_ep_in_flight[i]) {
+            mask |= BIT(i);
+        }
+    }
+    return mask;
+}
+
+static uint32_t hbprobe_la_prle_usb_stream_inflight_count(void)
+{
+    uint32_t count = 0U;
+    for (uint32_t i = 0; i < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; i++) {
+        if (s_prle_usb_stream_ep_in_flight[i]) {
+            count++;
+        }
+    }
+    return count;
+}
+
+static void hbprobe_la_prle_usb_stream_reset_state(void)
+{
+    s_prle_usb_stream_active = false;
+    s_prle_usb_stream_ep_count = 1U;
+    s_prle_usb_stream_current_block = 0U;
+    for (uint32_t i = 0; i < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; i++) {
+        s_prle_usb_stream_ep_in_flight[i] = false;
+        s_prle_usb_stream_inflight_block[i] = UINT32_MAX;
+    }
+    s_prle_usb_stream_submit_count = 0U;
+    s_prle_usb_stream_complete_count = 0U;
+    s_prle_usb_stream_claim_fail_count = 0U;
+    s_prle_usb_stream_xfer_fail_count = 0U;
+    s_prle_usb_stream_stale_complete_count = 0U;
+    s_prle_usb_stream_bytes_submitted = 0ULL;
+    s_prle_usb_stream_bytes_completed = 0ULL;
+    s_prle_usb_stream_start_us = 0ULL;
+    s_prle_usb_stream_first_submit_us = 0ULL;
+    s_prle_usb_stream_last_error = 0U;
+    s_prle_usb_stream_cache_sync_count = 0U;
+    s_prle_usb_stream_cache_sync_total_us = 0ULL;
+    s_prle_usb_stream_cache_sync_max_us = 0U;
+}
+
+static bool hbprobe_la_prle_usb_stream_idle(void)
+{
+    return hbprobe_la_prle_usb_stream_inflight_count() == 0U;
+}
+
+static bool hbprobe_la_prle_usb_stream_wait_idle(uint32_t timeout_ms)
+{
+    uint32_t waited = 0U;
+    while (!hbprobe_la_prle_usb_stream_idle() && waited < timeout_ms) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        waited++;
+    }
+    return hbprobe_la_prle_usb_stream_idle();
+}
+
+static void hbprobe_la_prle_usb_stream_restore_ready(uint32_t slot,
+                                                     uint32_t block)
+{
+    portENTER_CRITICAL(&s_la_state_lock);
+    if (slot < HBPROBE_LA_EP_IN_BENCH_MAX_EPS) {
+        s_prle_usb_stream_ep_in_flight[slot] = false;
+        s_prle_usb_stream_inflight_block[slot] = UINT32_MAX;
+    }
+    if (block < s_prle_psram_block_count &&
+        s_prle_psram_block_state != NULL &&
+        s_prle_psram_block_state[block] == HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT) {
+        s_prle_psram_block_state[block] = HBPROBE_LA_PRLE_PSRAM_BLOCK_READY;
+        s_prle_psram_block_ready_count++;
+    }
+    hbprobe_la_prle_update_block_status_info();
+    portEXIT_CRITICAL(&s_la_state_lock);
+}
+
+static void hbprobe_la_prle_usb_stream_submit_next(void)
+{
+    if (!s_prle_usb_stream_active || !s_usb_open ||
+        !hbprobe_la_prle_usb_blocks_valid()) {
+        return;
+    }
+
+    uint32_t ep_count = s_prle_usb_stream_ep_count;
+    if (ep_count == 0U || ep_count > HBPROBE_LA_EP_IN_BENCH_MAX_EPS) {
+        ep_count = 1U;
+    }
+
+    for (uint32_t slot = 0; slot < ep_count; slot++) {
+        if (s_prle_usb_stream_ep_in_flight[slot]) {
+            continue;
+        }
+
+        uint32_t block = s_prle_usb_stream_current_block;
+        bool found = false;
+        portENTER_CRITICAL(&s_la_state_lock);
+        for (uint32_t attempt = 0; attempt < s_prle_psram_block_count; attempt++) {
+            if (block >= s_prle_psram_block_count) {
+                block = 0U;
+            }
+            if (s_prle_psram_block_state[block] ==
+                HBPROBE_LA_PRLE_PSRAM_BLOCK_READY) {
+                s_prle_psram_block_state[block] =
+                    HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT;
+                if (s_prle_psram_block_ready_count > 0U) {
+                    s_prle_psram_block_ready_count--;
+                }
+                s_prle_usb_stream_ep_in_flight[slot] = true;
+                s_prle_usb_stream_inflight_block[slot] = block;
+                s_prle_usb_stream_current_block = block + 1U;
+                hbprobe_la_prle_update_block_status_info();
+                found = true;
+                break;
+            }
+            block++;
+        }
+        portEXIT_CRITICAL(&s_la_state_lock);
+        if (!found) {
+            continue;
+        }
+
+        uint8_t ep_addr = hbprobe_la_ep_in_bench_ep_addr(slot);
+        uint8_t *ptr = s_prle_psram + (size_t)block * s_prle_psram_block_bytes;
+        if (!usbd_edpt_claim(0, ep_addr)) {
+            s_prle_usb_stream_claim_fail_count++;
+            hbprobe_la_prle_usb_stream_restore_ready(slot, block);
+            continue;
+        }
+        bool ok = usbd_edpt_xfer(0, ep_addr, ptr, s_prle_psram_block_bytes);
+        if (!ok) {
+            s_prle_usb_stream_xfer_fail_count++;
+            s_prle_usb_stream_last_error = (uint32_t)ESP_FAIL;
+            usbd_edpt_release(0, ep_addr);
+            hbprobe_la_prle_usb_stream_restore_ready(slot, block);
+            continue;
+        }
+
+        if (s_prle_usb_stream_first_submit_us == 0ULL) {
+            s_prle_usb_stream_first_submit_us = (uint64_t)esp_timer_get_time();
+        }
+        s_prle_usb_stream_submit_count++;
+        s_prle_usb_stream_bytes_submitted += s_prle_psram_block_bytes;
+    }
+}
+
+static esp_err_t hbprobe_la_prle_usb_stream_start(uint32_t ep_count)
+{
+    if (!s_usb_open || !hbprobe_la_prle_usb_blocks_valid() ||
+        s_ep_in_bench_active || s_ep_in_bench_in_flight) {
+        s_prle_usb_stream_last_error = (uint32_t)ESP_ERR_INVALID_STATE;
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (ep_count == 0U || ep_count > HBPROBE_LA_EP_IN_BENCH_MAX_EPS) {
+        s_prle_usb_stream_last_error = (uint32_t)ESP_ERR_INVALID_ARG;
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    s_prle_usb_stream_ep_count = ep_count;
+    s_prle_usb_stream_active = true;
+    if (s_prle_usb_stream_start_us == 0ULL) {
+        s_prle_usb_stream_start_us = (uint64_t)esp_timer_get_time();
+    }
+    hbprobe_la_prle_usb_stream_submit_next();
+    return ESP_OK;
+}
+
+static void hbprobe_la_prle_usb_stream_stop(void)
+{
+    s_prle_usb_stream_active = false;
+}
+
 static void hbprobe_la_prle_fill_block_header(uint8_t *dst, uint32_t block_idx,
                                               uint32_t payload_bytes,
                                               uint32_t frame_count,
@@ -7992,12 +8195,37 @@ static void hbprobe_la_prle_note_writer_result(uint32_t stage_idx,
         return;
     }
 
+    bool submit_after_ready = false;
     if (ret == ESP_OK && stage->final_chunk &&
         s_prle_psram_block_state[block_idx] == HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT) {
-        s_prle_psram_block_state[block_idx] = HBPROBE_LA_PRLE_PSRAM_BLOCK_READY;
-        s_prle_psram_block_ready_count++;
-        s_prle_psram_block_finalized_count++;
-        s_prle_psram_block_header_write_count++;
+        int64_t sync_start = esp_timer_get_time();
+        esp_err_t sync_ret = esp_cache_msync(
+            s_prle_psram + (size_t)block_idx * s_prle_psram_block_bytes,
+            hbprobe_la_cache_sync_len(s_prle_psram_block_bytes),
+            ESP_CACHE_MSYNC_FLAG_TYPE_DATA | ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+        uint32_t sync_us = (uint32_t)(esp_timer_get_time() - sync_start);
+        s_prle_usb_stream_cache_sync_count++;
+        s_prle_usb_stream_cache_sync_total_us += sync_us;
+        if (sync_us > s_prle_usb_stream_cache_sync_max_us) {
+            s_prle_usb_stream_cache_sync_max_us = sync_us;
+        }
+        if (sync_ret == ESP_OK) {
+            portENTER_CRITICAL(&s_la_state_lock);
+            s_prle_psram_block_state[block_idx] = HBPROBE_LA_PRLE_PSRAM_BLOCK_READY;
+            s_prle_psram_block_ready_count++;
+            s_prle_psram_block_finalized_count++;
+            s_prle_psram_block_header_write_count++;
+            hbprobe_la_prle_update_block_status_info();
+            portEXIT_CRITICAL(&s_la_state_lock);
+            submit_after_ready = true;
+        } else {
+            s_prle_psram_block_state[block_idx] = HBPROBE_LA_PRLE_PSRAM_BLOCK_FREE;
+            s_prle_psram_block_free_count++;
+            s_prle_psram_block_header_error_count++;
+            s_prle_info.psram_overflow++;
+            s_prle_info.last_error = (uint32_t)sync_ret;
+            s_prle_usb_stream_last_error = (uint32_t)sync_ret;
+        }
     } else if (ret == ESP_OK) {
         /* Intermediate chunk: keep the logical block in-flight until final chunk. */
     } else {
@@ -8009,6 +8237,9 @@ static void hbprobe_la_prle_note_writer_result(uint32_t stage_idx,
     }
     hbprobe_la_prle_update_block_status_info();
     hbprobe_la_prle_return_stage(stage_idx);
+    if (submit_after_ready) {
+        hbprobe_la_prle_usb_stream_submit_next();
+    }
 }
 
 static void hbprobe_la_prle_psram_writer_task(void *arg)
@@ -9643,6 +9874,7 @@ static uint32_t hbprobe_la_prle_psram_bytes(void)
 static void hbprobe_la_prle_bench_reset_info(uint32_t sample_rate_hz)
 {
     const bool direct_mode = hbprobe_la_prle_direct_mode();
+    hbprobe_la_prle_usb_stream_reset_state();
     memset(&s_prle_info, 0, sizeof(s_prle_info));
     s_prle_info.magic = HBPROBE_LA_PRLE_BENCH_MAGIC;
     s_prle_info.version = HBPROBE_LA_VERSION;
@@ -9821,6 +10053,15 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
 
 static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
 {
+    bool free_capture = !keep_capture;
+    if (free_capture) {
+        hbprobe_la_prle_usb_stream_stop();
+        if (!hbprobe_la_prle_usb_stream_wait_idle(100U)) {
+            free_capture = false;
+            s_prle_info.last_error = (uint32_t)ESP_ERR_TIMEOUT;
+            s_prle_usb_stream_last_error = (uint32_t)ESP_ERR_TIMEOUT;
+        }
+    }
     hbprobe_la_prle_destroy_pair_workers();
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_COUNT; i++) {
         heap_caps_free(s_prle_raw_blocks[i].data);
@@ -9868,7 +10109,7 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
         vQueueDelete(s_prle_psram_stage_ready_q);
         s_prle_psram_stage_ready_q = NULL;
     }
-    if (!keep_capture) {
+    if (free_capture) {
         heap_caps_free(s_prle_psram);
         s_prle_psram = NULL;
         s_prle_psram_bytes = 0;
@@ -9892,6 +10133,7 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
         s_prle_psram_block_overflow_count = 0U;
         s_prle_psram_block_next_sequence = 0ULL;
         s_prle_psram_block_open = false;
+        hbprobe_la_prle_usb_stream_reset_state();
     }
     if (s_prle_raw_free_q != NULL) {
         vQueueDelete(s_prle_raw_free_q);
@@ -11569,6 +11811,38 @@ static void hbprobe_la_prle_bench_get_info(hbprobe_la_prle_bench_info_t *info)
         snapshot.psram_block_padding_bytes = s_prle_psram_block_padding_bytes;
         snapshot.psram_block_overflow_count = s_prle_psram_block_overflow_count;
     }
+    snapshot.usb_stream_active = s_prle_usb_stream_active ? 1U : 0U;
+    snapshot.usb_stream_ep_count = s_prle_usb_stream_ep_count;
+    snapshot.usb_stream_ready_count = s_prle_psram_block_ready_count;
+    snapshot.usb_stream_inflight_count = hbprobe_la_prle_usb_stream_inflight_count();
+    snapshot.usb_stream_submit_count = s_prle_usb_stream_submit_count;
+    snapshot.usb_stream_complete_count = s_prle_usb_stream_complete_count;
+    snapshot.usb_stream_claim_fail_count = s_prle_usb_stream_claim_fail_count;
+    snapshot.usb_stream_xfer_fail_count = s_prle_usb_stream_xfer_fail_count;
+    snapshot.usb_stream_stale_complete_count = s_prle_usb_stream_stale_complete_count;
+    snapshot.usb_stream_inflight_mask = hbprobe_la_prle_usb_stream_inflight_mask();
+    snapshot.usb_stream_current_block = s_prle_usb_stream_current_block;
+    snapshot.usb_stream_block_bytes = s_prle_psram_block_bytes;
+    snapshot.usb_stream_cache_sync_count = s_prle_usb_stream_cache_sync_count;
+    snapshot.usb_stream_cache_sync_avg_us =
+        s_prle_usb_stream_cache_sync_count ?
+        (uint32_t)(s_prle_usb_stream_cache_sync_total_us /
+                   s_prle_usb_stream_cache_sync_count) : 0U;
+    snapshot.usb_stream_cache_sync_max_us = s_prle_usb_stream_cache_sync_max_us;
+    snapshot.usb_stream_last_error = s_prle_usb_stream_last_error;
+    snapshot.usb_stream_bytes_submitted = s_prle_usb_stream_bytes_submitted;
+    snapshot.usb_stream_bytes_completed = s_prle_usb_stream_bytes_completed;
+    uint64_t stream_elapsed_us = 0ULL;
+    uint64_t stream_start_us = s_prle_usb_stream_first_submit_us ?
+        s_prle_usb_stream_first_submit_us : s_prle_usb_stream_start_us;
+    if (stream_start_us != 0ULL) {
+        uint64_t now_us = (uint64_t)esp_timer_get_time();
+        if (now_us > stream_start_us) {
+            stream_elapsed_us = now_us - stream_start_us;
+        }
+    }
+    snapshot.usb_stream_bytes_per_sec =
+        hbprobe_la_rate_u64(snapshot.usb_stream_bytes_completed, stream_elapsed_us);
     *info = snapshot;
 }
 
@@ -12257,6 +12531,20 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_xfer(rhport, request, s_raw_mem_read_bounce, (uint16_t)length);
     }
 
+    case HBPROBE_REQ_LA_PRLE_STREAM_START: {
+        uint32_t ep_count = request->wValue & 0x0003U;
+        if (ep_count == 0U) {
+            ep_count = 1U;
+        }
+        esp_err_t ret = hbprobe_la_prle_usb_stream_start(ep_count);
+        s_prle_info.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_PRLE_STREAM_STOP:
+        hbprobe_la_prle_usb_stream_stop();
+        return tud_control_status(rhport, request);
+
     case HBPROBE_REQ_LA_HW_PATTERN_CONFIG: {
         uint32_t selector = (request->wValue >> 12) & 0x0FU;
         uint32_t value = ((uint32_t)(request->wValue & 0x0FFFU) << 16) |
@@ -12297,6 +12585,39 @@ bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
     int ep_slot = hbprobe_la_ep_in_bench_slot(ep_addr);
     if (ep_slot < 0) {
         return false;
+    }
+
+    if (s_prle_usb_stream_active || !hbprobe_la_prle_usb_stream_idle()) {
+        uint32_t slot = (uint32_t)ep_slot;
+        if (slot < s_prle_usb_stream_ep_count &&
+            s_prle_usb_stream_ep_in_flight[slot]) {
+            uint32_t block = s_prle_usb_stream_inflight_block[slot];
+            s_prle_usb_stream_complete_count++;
+            s_prle_usb_stream_bytes_completed += xferred_bytes;
+            portENTER_CRITICAL(&s_la_state_lock);
+            if (block < s_prle_psram_block_count &&
+                s_prle_psram_block_state != NULL &&
+                s_prle_psram_block_state[block] ==
+                HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT) {
+                s_prle_psram_block_state[block] =
+                    HBPROBE_LA_PRLE_PSRAM_BLOCK_FREE;
+                s_prle_psram_block_free_count++;
+                s_prle_usb_stream_ep_in_flight[slot] = false;
+                s_prle_usb_stream_inflight_block[slot] = UINT32_MAX;
+                hbprobe_la_prle_update_block_status_info();
+            } else {
+                s_prle_usb_stream_stale_complete_count++;
+                s_prle_usb_stream_ep_in_flight[slot] = false;
+                s_prle_usb_stream_inflight_block[slot] = UINT32_MAX;
+            }
+            portEXIT_CRITICAL(&s_la_state_lock);
+            if (s_prle_usb_stream_active) {
+                hbprobe_la_prle_usb_stream_submit_next();
+            }
+        } else {
+            s_prle_usb_stream_stale_complete_count++;
+        }
+        return true;
     }
 
     if (s_ep_in_bench_active || s_ep_in_bench_in_flight) {
