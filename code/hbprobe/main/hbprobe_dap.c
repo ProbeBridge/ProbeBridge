@@ -712,7 +712,7 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
 {
-    if (mode > HBPROBE_SWD_IO_SPI_REQACK_RX) {
+    if (mode > HBPROBE_SWD_IO_SPI_REQACK_SPLIT) {
         mode = HBPROBE_DEFAULT_SWD_IO_MODE;
     }
 
@@ -1110,6 +1110,7 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_direct_rx(uint32_t bit_count,
     GPIO.out_w1ts.val = PIN_SWCLK_MASK;
     GPIO.enable_w1ts.val = PIN_SWCLK_MASK;
     GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
+    s_swd_route = HBPROBE_SWD_ROUTE_GPIO_INPUT;
     s_swd_spi_last_err = ESP_OK;
     return true;
 }
@@ -1675,6 +1676,53 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack_start_wait(hbprobe_swd_spi_
     return true;
 }
 
+static inline bool IRAM_ATTR hbprobe_swd_spi_tx8_mode2_request_start_wait(uint8_t packet)
+{
+    if (!hbprobe_swd_spi_wait_idle()) {
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    hbprobe_dap_connect_swd_spi_req_ack();
+
+    spi_user_reg_t user = GPSPI3.user;
+    user.val = s_swd_spi_rx_user_reg;
+    user.usr_command = 0;
+    user.usr_dummy = 0;
+    user.usr_addr = 0;
+    user.usr_mosi = 1;
+    user.usr_miso = 0;
+    user.usr_dummy_idle = 0;
+    user.usr_mosi_highpart = 0;
+    user.usr_miso_highpart = 0;
+    GPSPI3.user.val = user.val;
+    GPSPI3.ms_dlen.ms_data_bitlen = 7U;
+    GPSPI3.ctrl.val = s_swd_spi_ctrl_reg;
+    GPSPI3.misc.val = s_swd_spi_misc_reg;
+    GPSPI3.data_buf[0].buf = packet;
+    GPSPI3.data_buf[1].buf = 0U;
+    GPSPI3.dma_conf.val &= ~((1U << 27) | (1U << 28));
+    GPSPI3.dma_int_clr.val = 0xFFFFFFFFU;
+    s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+
+    if (!hbprobe_swd_spi_apply_config()) {
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        return false;
+    }
+
+    GPSPI3.cmd.usr = 1;
+    if (!hbprobe_swd_spi_wait_idle()) {
+        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+        return false;
+    }
+
+    hbprobe_dap_release_swd_turnaround();
+    s_swd_spi_request_calls++;
+    s_swd_spi_last_err = ESP_OK;
+    return true;
+}
+
 static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet,
                                                                   uint32_t *raw_ack)
 {
@@ -1781,8 +1829,9 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
     const hbprobe_swd_io_mode_t mode = s_swd_io_mode;
     const bool use_dummy = mode == HBPROBE_SWD_IO_SPI_REQACK_DUMMY;
     const bool use_rx = mode == HBPROBE_SWD_IO_SPI_REQACK_RX;
+    const bool use_split = mode == HBPROBE_SWD_IO_SPI_REQACK_SPLIT;
     if (!s_swd_spi_enabled || s_swd_spi == NULL || s_swd_spi_in == NULL ||
-        (!use_dummy && !use_rx)) {
+        (!use_dummy && !use_rx && !use_split)) {
         return false;
     }
 
@@ -1805,44 +1854,71 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
         return true;
     }
 
-    hbprobe_dap_connect_swd_spi_req_ack();
     uint32_t raw_ack = 0U;
-    if (!hbprobe_swd_spi_fast_apply_shape(ack_shape)) {
-        hbprobe_swd_spi_fast_fail(ack_out);
-        return true;
-    }
-    GPSPI3.user2.usr_command_value = hbprobe_swd_request_packet(request);
-    GPSPI3.data_buf[0].buf = 0U;
-    GPSPI3.data_buf[1].buf = 0U;
-    if (!hbprobe_swd_spi_apply_config()) {
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
-        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
-        hbprobe_swd_spi_fast_fail(ack_out);
-        return true;
-    }
+    if (use_split) {
+        const uint8_t request_packet = hbprobe_swd_request_packet(request);
 
-    /* Marker pulses in this branch are decoded by skill/analyze_swd_reqack_gap.py. */
-    HBPROBE_SWD_MARKER_SET();      /* pulse 0: req+ACK SPI transaction wait */
-    GPSPI3.cmd.usr = 1;
-    if (!hbprobe_swd_spi_wait_idle()) {
+        /*
+         * Diagnostic split mode: drive the request with a standalone TX8
+         * transaction using the same sample edge as RX/mode2, then release
+         * SWDIO and sample turnaround+ACK with a separate RX/mode2
+         * transaction. This checks whether the older TX/mode3 request path
+         * is the reason standalone request+ACK modes read all-ones ACK.
+         */
+        HBPROBE_SWD_MARKER_SET();      /* pulse 0: TX8 mode2 request */
+        if (!hbprobe_swd_spi_tx8_mode2_request_start_wait(request_packet)) {
+            HBPROBE_SWD_MARKER_CLR();
+            hbprobe_swd_spi_fast_fail(ack_out);
+            return true;
+        }
         HBPROBE_SWD_MARKER_CLR();
-        s_swd_spi_last_err = ESP_ERR_TIMEOUT;
-        s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
-        hbprobe_swd_spi_fast_fail(ack_out);
-        return true;
-    }
-    HBPROBE_SWD_MARKER_CLR();
 
-    HBPROBE_SWD_MARKER_SET();      /* pulse 1: ACK raw FIFO read */
-    raw_ack = GPSPI3.data_buf[0].buf;
-    HBPROBE_SWD_MARKER_CLR();
+        HBPROBE_SWD_MARKER_SET();      /* pulse 1: RX4 turnaround+ACK */
+        if (!hbprobe_swd_spi_direct_rx(4U, &raw_ack, NULL)) {
+            HBPROBE_SWD_MARKER_CLR();
+            hbprobe_swd_spi_fast_fail(ack_out);
+            return true;
+        }
+        HBPROBE_SWD_MARKER_CLR();
+    } else {
+        hbprobe_dap_connect_swd_spi_req_ack();
+        if (!hbprobe_swd_spi_fast_apply_shape(ack_shape)) {
+            hbprobe_swd_spi_fast_fail(ack_out);
+            return true;
+        }
+        GPSPI3.user2.usr_command_value = hbprobe_swd_request_packet(request);
+        GPSPI3.data_buf[0].buf = 0U;
+        GPSPI3.data_buf[1].buf = 0U;
+        if (!hbprobe_swd_spi_apply_config()) {
+            s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+            s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+            hbprobe_swd_spi_fast_fail(ack_out);
+            return true;
+        }
+
+        /* Marker pulses in this branch are decoded by skill/analyze_swd_reqack_gap.py. */
+        HBPROBE_SWD_MARKER_SET();      /* pulse 0: req+ACK SPI transaction wait */
+        GPSPI3.cmd.usr = 1;
+        if (!hbprobe_swd_spi_wait_idle()) {
+            HBPROBE_SWD_MARKER_CLR();
+            s_swd_spi_last_err = ESP_ERR_TIMEOUT;
+            s_swd_spi_fast_shape = HBPROBE_SWD_SPI_FAST_SHAPE_NONE;
+            hbprobe_swd_spi_fast_fail(ack_out);
+            return true;
+        }
+        HBPROBE_SWD_MARKER_CLR();
+
+        HBPROBE_SWD_MARKER_SET();      /* pulse 1: ACK raw FIFO read */
+        raw_ack = GPSPI3.data_buf[0].buf;
+        HBPROBE_SWD_MARKER_CLR();
+    }
 
     HBPROBE_SWD_MARKER_SET();      /* pulse 2: ACK decode and state update */
     ack = hbprobe_swd_spi_req_ack_decode(ack_shape, raw_ack);
     s_swd_spi_last_read_count = hbprobe_swd_spi_req_ack_rx_bits(ack_shape);
     s_swd_spi_last_read_raw = raw_ack;
     s_swd_spi_last_read_value = ack;
-    s_swd_spi_last_read_transform = use_dummy ? 4U : 5U;
+    s_swd_spi_last_read_transform = use_dummy ? 4U : (use_split ? 8U : 5U);
     HBPROBE_SWD_MARKER_CLR();
 
     if (ack == DAP_TRANSFER_OK) {
@@ -1899,7 +1975,7 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
             s_swd_spi_last_read_count = read_spi_bits;
             s_swd_spi_last_read_raw = ((uint64_t)raw1 << 32) | raw0;
             s_swd_spi_last_read_value = val;
-            s_swd_spi_last_read_transform = use_dummy ? 6U : 7U;
+            s_swd_spi_last_read_transform = use_dummy ? 6U : (use_split ? 9U : 7U);
             s_swd_spi_read_bits_calls++;
             s_swd_spi_read_32_calls++;
             if (read_spi_bits >= 34U) {
@@ -1985,7 +2061,8 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
 bool IRAM_ATTR hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out)
 {
     if (s_swd_io_mode == HBPROBE_SWD_IO_SPI_REQACK_DUMMY ||
-        s_swd_io_mode == HBPROBE_SWD_IO_SPI_REQACK_RX) {
+        s_swd_io_mode == HBPROBE_SWD_IO_SPI_REQACK_RX ||
+        s_swd_io_mode == HBPROBE_SWD_IO_SPI_REQACK_SPLIT) {
         return hbprobe_swd_spi_reqack_transfer_fast(request, data, ack_out);
     }
 

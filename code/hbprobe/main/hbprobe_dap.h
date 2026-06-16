@@ -67,6 +67,7 @@ typedef enum {
     HBPROBE_SWD_IO_DEDICATED_SPI_DATA34 = 9,
     HBPROBE_SWD_IO_SPI_REQACK_DUMMY = 10,
     HBPROBE_SWD_IO_SPI_REQACK_RX = 11,
+    HBPROBE_SWD_IO_SPI_REQACK_SPLIT = 12,
 } hbprobe_swd_io_mode_t;
 
 typedef struct __attribute__((packed)) {
