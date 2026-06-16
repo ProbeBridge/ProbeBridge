@@ -210,6 +210,11 @@ LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 97) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
+LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
+LA_CHANNEL_HEADER_FMT = "<BBBBII"
+LA_CHANNEL_HEADER_SIZE = struct.calcsize(LA_CHANNEL_HEADER_FMT)
+LA_ENCODING_WORD_RLE = 2
+LA_WORD_RLE_UNIT_BYTES = 8
 LA_HW_PATTERN_FMT = "<IHH" + ("I" * 12)
 LA_HW_PATTERN_MAGIC = 0x4C414857
 LA_PRLE_BENCH_KEYS = (
@@ -1124,6 +1129,31 @@ def update_prle_stream_stats(stats, ep, data):
     stats["last_sequence"] = sequence
     stats["blocks"] += 1
     stats["payload_bytes"] += int(header["payload_bytes"])
+    if stats.get("capture_blocks"):
+        if sequence in stats["blocks_by_sequence"]:
+            stats["duplicate_sequences"] += 1
+        stats["blocks_by_sequence"][sequence] = bytes(data)
+
+
+def finalize_prle_stream_stats(stats):
+    sequences = sorted(stats.get("blocks_by_sequence", {}))
+    if not sequences:
+        stats["sorted_sequence_errors"] = 0
+        return
+    errors = 0
+    expected = sequences[0]
+    for sequence in sequences:
+        if sequence != expected:
+            errors += 1
+            expected = sequence
+        expected += 1
+    stats["sorted_sequence_errors"] = errors
+
+
+def write_prle_raw_blocks(path, blocks_by_sequence):
+    with open(path, "wb") as f:
+        for sequence in sorted(blocks_by_sequence):
+            f.write(blocks_by_sequence[sequence])
 
 
 def decode_la_prle_block_header(raw):
@@ -1142,6 +1172,200 @@ def decode_la_prle_block_header(raw):
         raise RuntimeError(
             f"bad PRLE block header magic: 0x{header['magic']:08x}")
     return header
+
+
+def decode_varint_u32(data, offset, end):
+    value = 0
+    shift = 0
+    for _ in range(5):
+        if offset >= end:
+            raise RuntimeError("short PRLE varint")
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if (byte & 0x80) == 0:
+            return value, offset
+        shift += 7
+    raise RuntimeError("oversized PRLE varint")
+
+
+def parse_la_channel_header(data, offset, end):
+    if offset + LA_CHANNEL_HEADER_SIZE > end:
+        raise RuntimeError("short LA channel header")
+    values = struct.unpack_from(LA_CHANNEL_HEADER_FMT, data, offset)
+    keys = ("channel", "encoding", "initial_level", "aux",
+            "encoded_len", "run_count")
+    return dict(zip(keys, values))
+
+
+def parse_la_prle_pair_frame_header(data, offset, end):
+    if offset + LA_FRAME_HEADER_SIZE > end:
+        raise RuntimeError("short PRLE pair frame header")
+    values = struct.unpack_from(LA_FRAME_HEADER_FMT, data, offset)
+    keys = (
+        "magic", "version", "header_len", "sequence", "sample_rate_hz",
+        "pair_mask", "sample_count", "payload_len", "flags",
+        "raw_len", "raw_overflow", "raw_total",
+    )
+    header = dict(zip(keys, values))
+    if header["magic"] != LA_PRLE_PAIR_FRAME_MAGIC:
+        raise RuntimeError(
+            f"bad PRLE pair frame magic: 0x{header['magic']:08x}")
+    if header["header_len"] != LA_FRAME_HEADER_SIZE:
+        raise RuntimeError(
+            f"unsupported PRLE pair header length: {header['header_len']}")
+    frame_end = offset + header["header_len"] + header["payload_len"]
+    if frame_end > end:
+        raise RuntimeError(
+            f"short PRLE pair frame payload: need {frame_end - offset}, "
+            f"have {end - offset}")
+    return header, frame_end
+
+
+def apply_prle_pair_word(logic, sample_base, sample_count, pair, value):
+    even_ch = pair * 2
+    odd_ch = even_ch + 1
+    even_byte = 0 if even_ch < 8 else 1
+    odd_byte = 0 if odd_ch < 8 else 1
+    even_mask = 1 << (even_ch & 7)
+    odd_mask = 1 << (odd_ch & 7)
+    for group in range(8):
+        pair_byte = (value >> (group * 8)) & 0xFF
+        group_base = sample_base + group * 4
+        for phase in range(4):
+            sample = group_base + phase
+            if sample >= sample_count:
+                return
+            out = sample * 2
+            if pair_byte & (1 << phase):
+                logic[out + even_byte] |= even_mask
+            if pair_byte & (1 << (4 + phase)):
+                logic[out + odd_byte] |= odd_mask
+
+
+def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header):
+    if header["encoding"] != LA_ENCODING_WORD_RLE:
+        raise RuntimeError(
+            f"unsupported PRLE channel encoding: {header['encoding']}")
+    if header["aux"] != LA_WORD_RLE_UNIT_BYTES:
+        raise RuntimeError(
+            f"unsupported PRLE word unit: {header['aux']}")
+    offset = 0
+    end = len(payload)
+    word_index = 0
+    run_count = 0
+    while offset < end:
+        if offset + LA_WORD_RLE_UNIT_BYTES > end:
+            raise RuntimeError("short PRLE u64 word")
+        value = struct.unpack_from("<Q", payload, offset)[0]
+        offset += LA_WORD_RLE_UNIT_BYTES
+        run, offset = decode_varint_u32(payload, offset, end)
+        run_count += 1
+        for _ in range(run):
+            apply_prle_pair_word(logic, word_index * 32, sample_count,
+                                 pair, value)
+            word_index += 1
+    expected_words = (sample_count + 31) // 32
+    if word_index != expected_words:
+        raise RuntimeError(
+            f"PRLE pair {pair} decoded {word_index} words, "
+            f"expected {expected_words}")
+    if run_count != header["run_count"]:
+        raise RuntimeError(
+            f"PRLE pair {pair} decoded {run_count} runs, "
+            f"header says {header['run_count']}")
+
+
+def decode_prle_pair_frame_to_sigrok_logic(frame):
+    header, frame_end = parse_la_prle_pair_frame_header(frame, 0, len(frame))
+    if frame_end != len(frame):
+        raise RuntimeError(
+            f"PRLE frame length mismatch: header {frame_end}, "
+            f"buffer {len(frame)}")
+    sample_count = int(header["sample_count"])
+    logic = bytearray(sample_count * 2)
+    offset = header["header_len"]
+    payload_end = frame_end
+    seen_pairs = 0
+    while offset < payload_end:
+        ch_header = parse_la_channel_header(frame, offset, payload_end)
+        offset += LA_CHANNEL_HEADER_SIZE
+        encoded_len = int(ch_header["encoded_len"])
+        if offset + encoded_len > payload_end:
+            raise RuntimeError("PRLE channel payload exceeds frame")
+        pair = int(ch_header["channel"])
+        if pair >= 8:
+            raise RuntimeError(f"invalid PRLE pair index: {pair}")
+        decode_prle_pair_channel_to_logic(
+            logic, sample_count, pair, frame[offset:offset + encoded_len],
+            ch_header)
+        seen_pairs |= 1 << pair
+        offset += encoded_len
+    expected_pairs = int(header["pair_mask"]) & 0xFF
+    if seen_pairs != expected_pairs:
+        raise RuntimeError(
+            f"PRLE pair mask mismatch: seen 0x{seen_pairs:02x}, "
+            f"expected 0x{expected_pairs:02x}")
+    return bytes(logic), header
+
+
+def iter_prle_frames_from_block(block):
+    block_header = decode_la_prle_block_header(
+        block[:struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)])
+    header_len = int(block_header["header_bytes"])
+    payload_len = int(block_header["payload_bytes"])
+    payload_start = header_len
+    payload_end = payload_start + payload_len
+    if header_len < struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT):
+        raise RuntimeError(f"invalid PRLE block header length: {header_len}")
+    if payload_end > len(block):
+        raise RuntimeError(
+            f"short PRLE block payload: need {payload_end}, have {len(block)}")
+
+    offset = payload_start
+    frame_index = 0
+    while offset < payload_end:
+        frame_header, frame_end = parse_la_prle_pair_frame_header(
+            block, offset, payload_end)
+        yield block_header, frame_header, block[offset:frame_end]
+        offset = frame_end
+        frame_index += 1
+    if frame_index != int(block_header["frame_count"]):
+        raise RuntimeError(
+            f"PRLE block sequence {block_header['sequence']} frame count "
+            f"{frame_index}, header says {block_header['frame_count']}")
+
+
+def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence):
+    logic = bytearray()
+    frame_count = 0
+    sample_rate_hz = 0
+    sample_count = 0
+    last_frame_sequence = None
+    for sequence in sorted(blocks_by_sequence):
+        block = blocks_by_sequence[sequence]
+        for _block_header, frame_header, frame in iter_prle_frames_from_block(block):
+            frame_logic, decoded_header = decode_prle_pair_frame_to_sigrok_logic(frame)
+            if sample_rate_hz == 0:
+                sample_rate_hz = int(decoded_header["sample_rate_hz"])
+            elif sample_rate_hz != int(decoded_header["sample_rate_hz"]):
+                raise RuntimeError("PRLE sample rate changed inside stream")
+            frame_sequence = int(decoded_header["sequence"])
+            if (last_frame_sequence is not None and
+                    frame_sequence != last_frame_sequence + 1):
+                raise RuntimeError(
+                    f"PRLE frame sequence jump: {last_frame_sequence} -> "
+                    f"{frame_sequence}")
+            last_frame_sequence = frame_sequence
+            logic += frame_logic
+            sample_count += int(decoded_header["sample_count"])
+            frame_count += 1
+    return bytes(logic), {
+        "blocks": len(blocks_by_sequence),
+        "frames": frame_count,
+        "samples": sample_count,
+        "sample_rate_hz": sample_rate_hz,
+    }
 
 
 def ctrl_la_hw_pattern_config(dev, selector, value):
@@ -1806,6 +2030,8 @@ def la_parlio_rle_psram_bench(args):
     psram_bytes = int(args.psram_buffer_bytes)
     if psram_bytes < 8192:
         raise SystemExit("--psram-buffer-bytes must be at least 8192")
+    if (args.prle_output or args.sr_output) and not args.stream_usb:
+        raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_prle_bench_config(dev, 1, int(args.active_channels))
@@ -1820,9 +2046,11 @@ def la_parlio_rle_psram_bench(args):
     stream_start = None
     stream_end = None
     stream_eps = [EP_LA_IN0]
+    prle_decode_info = None
     if args.stream_usb:
         ep_count = max(1, min(int(args.stream_ep_count), 2))
         stream_eps = [EP_LA_IN0] if ep_count == 1 else [EP_LA_IN0, EP_LA_IN1]
+        capture_blocks = bool(args.prle_output or args.sr_output)
         stream_stats = {
             "bytes": 0,
             "payload_bytes": 0,
@@ -1834,6 +2062,10 @@ def la_parlio_rle_psram_bench(args):
             "last_sequence": None,
             "block_bytes": int(args.stream_chunk_size),
             "by_ep": {},
+            "capture_blocks": capture_blocks,
+            "blocks_by_sequence": {},
+            "duplicate_sequences": 0,
+            "sorted_sequence_errors": 0,
         }
         ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms)
         stream_start = time.perf_counter()
@@ -1882,6 +2114,19 @@ def la_parlio_rle_psram_bench(args):
         ctrl_la_prle_stream_stop(dev, args.timeout_ms)
         stream_end = time.perf_counter()
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        finalize_prle_stream_stats(stream_stats)
+        if args.prle_output:
+            write_prle_raw_blocks(args.prle_output,
+                                  stream_stats["blocks_by_sequence"])
+        if args.sr_output:
+            logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
+                stream_stats["blocks_by_sequence"])
+            sample_rate = (prle_decode_info["sample_rate_hz"] or
+                           int(args.sample_rate_hz))
+            write_sigrok_sr(args.sr_output, logic, sample_rate, 16)
+            rc = run_sigrok_decoder(args.sr_output, args.sigrok_decode)
+            if rc:
+                raise SystemExit(rc)
 
     print("la-parlio-rle-psram-stop:", status)
     print(
@@ -2011,9 +2256,21 @@ def la_parlio_rle_psram_bench(args):
             f"short_reads={stream_stats['short_reads']}",
             f"bad_headers={stream_stats['bad_headers']}",
             f"sequence_errors={stream_stats['sequence_errors']}",
+            f"sorted_sequence_errors={stream_stats['sorted_sequence_errors']}",
+            f"duplicates={stream_stats['duplicate_sequences']}",
             f"last_sequence={stream_stats['last_sequence']}",
             f"by_ep={ep_bytes}",
         )
+        if prle_decode_info is not None:
+            print(
+                "prle-decode:",
+                f"blocks={prle_decode_info['blocks']}",
+                f"frames={prle_decode_info['frames']}",
+                f"samples={prle_decode_info['samples']}",
+                f"sample_rate={prle_decode_info['sample_rate_hz']}",
+                f"sr_output={args.sr_output}",
+                f"prle_output={args.prle_output or ''}",
+            )
     if int(status.get("psram_block_finalized_count") or 0) > 0:
         header_len = int(status.get("psram_block_header_bytes") or 64)
         header_len = min(max(header_len, struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)), 1024)
@@ -4177,6 +4434,8 @@ def main():
                         help="per-endpoint host bulk read timeout for PRLE USB stream")
     parser.add_argument("--stream-drain-seconds", type=float, default=2.0,
                         help="time to drain PRLE USB stream after capture stop")
+    parser.add_argument("--prle-output",
+                        help="write streamed fixed-size PRLE PSRAM blocks in sequence order")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
                         help="delay after starting pattern before LA debug capture")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
