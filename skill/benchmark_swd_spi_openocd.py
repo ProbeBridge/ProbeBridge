@@ -42,6 +42,8 @@ IO_MODES = {
     "dedic-spi-data32": 7,
     "dedic-spi-data33": 8,
     "dedic-spi-data34": 9,
+    "spi-reqack-dummy": 10,
+    "spi-reqack-rx": 11,
 }
 
 SPI_STATUS_FIELDS = [
@@ -380,7 +382,7 @@ def main() -> int:
                         help="Backward-compatible shorthand: on=spi-split, off=gpio when --io-mode(s) is absent.")
     parser.add_argument("--io-mode", choices=tuple(IO_MODES), default=None)
     parser.add_argument("--io-modes", default=None,
-                        help="Comma-separated modes: gpio,spi-split,spi-req,spi-rx32,spi-byte.")
+                        help="Comma-separated SWD I/O modes; see IO_MODES in this script.")
     parser.add_argument("--address", type=lambda x: int(x, 0), default=0x24000000)
     parser.add_argument("--size", type=lambda x: int(x, 0), default=256 * 1024)
     parser.add_argument("--out", default=r"skill\swd_spi_rw_benchmark_results.json")

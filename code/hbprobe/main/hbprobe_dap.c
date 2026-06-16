@@ -37,6 +37,9 @@ typedef enum {
     HBPROBE_SWD_SPI_FAST_SHAPE_NONE = 0,
     HBPROBE_SWD_SPI_FAST_SHAPE_TX8,
     HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12,
+    HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_DUMMY4,
+    HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX4,
+    HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX5,
     HBPROBE_SWD_SPI_FAST_SHAPE_RX32,
     HBPROBE_SWD_SPI_FAST_SHAPE_RX36,
     HBPROBE_SWD_SPI_FAST_SHAPE_TX32,
@@ -636,7 +639,7 @@ static esp_err_t hbprobe_swd_spi_init(uint32_t clock_hz)
 
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
 {
-    if (mode > HBPROBE_SWD_IO_DEDICATED_SPI_DATA34) {
+    if (mode > HBPROBE_SWD_IO_SPI_REQACK_RX) {
         mode = HBPROBE_DEFAULT_SWD_IO_MODE;
     }
 
@@ -1455,9 +1458,62 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
         GPSPI3.ms_dlen.ms_data_bitlen = 2U;    /* 3-bit SWD ACK */
         break;
     }
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_DUMMY4: {
+        spi_user_reg_t user = GPSPI3.user;
+        user.val = s_swd_spi_rx_user_reg;
+        user.usr_command = 1;
+        user.usr_dummy = 1;
+        user.usr_addr = 0;
+        user.usr_mosi = 0;
+        user.usr_miso = 1;
+        user.usr_dummy_idle = 0;
+        user.usr_mosi_highpart = 0;
+        user.usr_miso_highpart = 0;
+        GPSPI3.user.val = user.val;
+        GPSPI3.user1.usr_dummy_cyclelen = 0U;  /* one SWD turnaround clock */
+        GPSPI3.user2.usr_command_bitlen = 7U;  /* 8-bit SWD request */
+        GPSPI3.ms_dlen.ms_data_bitlen = 3U;    /* 3-bit ACK + write turnaround */
+        break;
+    }
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX4: {
+        spi_user_reg_t user = GPSPI3.user;
+        user.val = s_swd_spi_rx_user_reg;
+        user.usr_command = 1;
+        user.usr_dummy = 0;
+        user.usr_addr = 0;
+        user.usr_mosi = 0;
+        user.usr_miso = 1;
+        user.usr_dummy_idle = 0;
+        user.usr_mosi_highpart = 0;
+        user.usr_miso_highpart = 0;
+        GPSPI3.user.val = user.val;
+        GPSPI3.user2.usr_command_bitlen = 7U;  /* 8-bit SWD request */
+        GPSPI3.ms_dlen.ms_data_bitlen = 3U;    /* turnaround + 3-bit ACK */
+        break;
+    }
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX5: {
+        spi_user_reg_t user = GPSPI3.user;
+        user.val = s_swd_spi_rx_user_reg;
+        user.usr_command = 1;
+        user.usr_dummy = 0;
+        user.usr_addr = 0;
+        user.usr_mosi = 0;
+        user.usr_miso = 1;
+        user.usr_dummy_idle = 0;
+        user.usr_mosi_highpart = 0;
+        user.usr_miso_highpart = 0;
+        GPSPI3.user.val = user.val;
+        GPSPI3.user2.usr_command_bitlen = 7U;  /* 8-bit SWD request */
+        GPSPI3.ms_dlen.ms_data_bitlen = 4U;    /* turnaround + 3-bit ACK + write turnaround */
+        break;
+    }
     case HBPROBE_SWD_SPI_FAST_SHAPE_TX32:
         GPSPI3.user.val = s_swd_spi_tx_user_reg;
         GPSPI3.ms_dlen.ms_data_bitlen = 31U;
+        break;
+    case HBPROBE_SWD_SPI_FAST_SHAPE_TX33:
+        GPSPI3.user.val = s_swd_spi_tx_user_reg;
+        GPSPI3.ms_dlen.ms_data_bitlen = 32U;
         break;
     case HBPROBE_SWD_SPI_FAST_SHAPE_RX32:
         GPSPI3.user.val = s_swd_spi_rx_user_reg;
@@ -1485,14 +1541,15 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fa
     return true;
 }
 
-static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet,
-                                                                  uint32_t *raw_ack)
+static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack_start_wait(hbprobe_swd_spi_fast_shape_t shape,
+                                                                uint8_t packet,
+                                                                uint32_t *raw_ack)
 {
     if (raw_ack == NULL) {
         s_swd_spi_last_err = ESP_ERR_INVALID_ARG;
         return false;
     }
-    if (!hbprobe_swd_spi_fast_apply_shape(HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12)) {
+    if (!hbprobe_swd_spi_fast_apply_shape(shape)) {
         return false;
     }
     GPSPI3.user2.usr_command_value = packet;
@@ -1515,6 +1572,44 @@ static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet
     }
     *raw_ack = GPSPI3.data_buf[0].buf;
     return true;
+}
+
+static inline bool IRAM_ATTR hbprobe_swd_spi_req_ack12_start_wait(uint8_t packet,
+                                                                  uint32_t *raw_ack)
+{
+    return hbprobe_swd_spi_req_ack_start_wait(HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12,
+                                              packet, raw_ack);
+}
+
+static inline uint32_t IRAM_ATTR hbprobe_swd_spi_req_ack_decode(hbprobe_swd_spi_fast_shape_t shape,
+                                                                uint32_t raw_ack)
+{
+    const uint32_t bits = hbprobe_swd_reverse_bits_each_byte(raw_ack);
+    switch (shape) {
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12:
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_DUMMY4:
+        return bits & 0x07U;
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX4:
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX5:
+        return (bits >> 1) & 0x07U;
+    default:
+        return DAP_TRANSFER_ERROR;
+    }
+}
+
+static inline uint32_t IRAM_ATTR hbprobe_swd_spi_req_ack_rx_bits(hbprobe_swd_spi_fast_shape_t shape)
+{
+    switch (shape) {
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12:
+        return 3U;
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_DUMMY4:
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX4:
+        return 4U;
+    case HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX5:
+        return 5U;
+    default:
+        return 0U;
+    }
 }
 
 static inline bool IRAM_ATTR hbprobe_swd_spi_fast_start_wait(void)
@@ -1574,8 +1669,200 @@ static inline void IRAM_ATTR hbprobe_swd_spi_fast_fail(uint8_t *ack_out)
     }
 }
 
+static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
+                                                           uint32_t *data,
+                                                           uint8_t *ack_out)
+{
+    if (ack_out == NULL || DAP_Data.swd_conf.turnaround != 1U) {
+        return false;
+    }
+
+    const hbprobe_swd_io_mode_t mode = s_swd_io_mode;
+    const bool use_dummy = mode == HBPROBE_SWD_IO_SPI_REQACK_DUMMY;
+    const bool use_rx = mode == HBPROBE_SWD_IO_SPI_REQACK_RX;
+    if (!s_swd_spi_enabled || s_swd_spi == NULL || s_swd_spi_in == NULL ||
+        (!use_dummy && !use_rx)) {
+        return false;
+    }
+
+    uint32_t ack;
+    uint32_t bit;
+    uint32_t val = 0U;
+    const bool is_read = (request & DAP_TRANSFER_RnW) != 0U;
+    const hbprobe_swd_spi_fast_shape_t ack_shape = use_dummy ?
+        (is_read ? HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK12 :
+                   HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_DUMMY4) :
+        (is_read ? HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX4 :
+                   HBPROBE_SWD_SPI_FAST_SHAPE_REQ_ACK_RX5);
+    const bool ack_phase_has_write_turnaround = !is_read;
+
+    HBPROBE_SWD_STAGE_SET();
+
+    if (!hbprobe_swd_spi_wait_idle()) {
+        hbprobe_swd_spi_fast_fail(ack_out);
+        return true;
+    }
+
+    HBPROBE_SWD_MARKER_SET();
+    hbprobe_dap_connect_swd_spi_req_ack();
+    uint32_t raw_ack = 0U;
+    if (!hbprobe_swd_spi_req_ack_start_wait(ack_shape,
+                                            hbprobe_swd_request_packet(request),
+                                            &raw_ack)) {
+        hbprobe_swd_spi_fast_fail(ack_out);
+        return true;
+    }
+    HBPROBE_SWD_MARKER_CLR();
+
+    HBPROBE_SWD_MARKER_SET();
+    ack = hbprobe_swd_spi_req_ack_decode(ack_shape, raw_ack);
+    s_swd_spi_last_read_count = hbprobe_swd_spi_req_ack_rx_bits(ack_shape);
+    s_swd_spi_last_read_raw = raw_ack;
+    s_swd_spi_last_read_value = ack;
+    s_swd_spi_last_read_transform = use_dummy ? 4U : 5U;
+    if (ack == DAP_TRANSFER_OK) {
+        if (is_read) {
+            if (!s_swd_spi2_rx_ready &&
+                !hbprobe_swd_spi_fast_apply_shape(HBPROBE_SWD_SPI_FAST_SHAPE_RX32)) {
+                hbprobe_swd_spi_fast_fail(ack_out);
+                return true;
+            }
+            GPSPI3.data_buf[0].buf = 0U;
+            GPSPI3.data_buf[1].buf = 0U;
+        } else if (data != NULL) {
+            if (!hbprobe_swd_spi_fast_apply_shape(HBPROBE_SWD_SPI_FAST_SHAPE_TX33)) {
+                hbprobe_swd_spi_fast_fail(ack_out);
+                return true;
+            }
+            GPSPI3.data_buf[0].buf = *data;
+            GPSPI3.data_buf[1].buf = hbprobe_swd_parity32(*data);
+        }
+    }
+    HBPROBE_SWD_MARKER_CLR();
+
+    if (ack == DAP_TRANSFER_OK) {
+        if (is_read) {
+            HBPROBE_SWD_MARKER_SET();
+            if (s_swd_spi2_rx_ready) {
+                hbprobe_dap_connect_swd_spi2_rx();
+            } else {
+                hbprobe_dap_connect_swd_spi_rx();
+            }
+            HBPROBE_SWD_MARKER_CLR();
+
+            uint32_t raw = 0U;
+            bool rx_ok;
+            if (s_swd_spi2_rx_ready) {
+                rx_ok = hbprobe_swd_spi2_rx32_start_wait(&raw);
+            } else {
+                rx_ok = hbprobe_swd_spi_fast_start_wait();
+                raw = GPSPI3.data_buf[0].buf;
+            }
+            if (!rx_ok) {
+                hbprobe_swd_spi_fast_fail(ack_out);
+                return true;
+            }
+
+            HBPROBE_SWD_MARKER_SET();
+            val = hbprobe_swd_reverse_bits_each_byte(raw);
+            s_swd_spi_last_read_count = 32U;
+            s_swd_spi_last_read_raw = raw;
+            s_swd_spi_last_read_value = val;
+            s_swd_spi_last_read_transform = 1U;
+            s_swd_spi_read_bits_calls++;
+            s_swd_spi_read_32_calls++;
+            hbprobe_dap_release_swd_input_clock();
+            HBPROBE_SWD_MARKER_CLR();
+
+            bit = hbprobe_swd_gpio_read_bit();
+            if ((hbprobe_swd_parity32(val) ^ bit) & 1U) {
+                ack = DAP_TRANSFER_ERROR;
+                s_swd_spi_byte_data_fail++;
+            } else if (data != NULL) {
+                *data = val;
+            }
+            s_swd_spi_read_bits_ok++;
+
+            HBPROBE_SWD_MARKER_SET();
+            for (uint32_t n = DAP_Data.swd_conf.turnaround; n != 0U; n--) {
+                hbprobe_swd_gpio_clock_cycle();
+            }
+            hbprobe_dap_prepare_swdio_gpio_output(1U);
+            HBPROBE_SWD_MARKER_CLR();
+        } else {
+            if (data == NULL) {
+                ack = DAP_TRANSFER_ERROR;
+            } else {
+                HBPROBE_SWD_MARKER_SET();
+                if (!ack_phase_has_write_turnaround) {
+                    for (uint32_t n = DAP_Data.swd_conf.turnaround; n != 0U; n--) {
+                        hbprobe_swd_gpio_clock_cycle();
+                    }
+                }
+                hbprobe_dap_connect_swd_spi_tx();
+                HBPROBE_SWD_MARKER_CLR();
+                if (!hbprobe_swd_spi_fast_start_wait()) {
+                    hbprobe_swd_spi_fast_fail(ack_out);
+                    return true;
+                }
+
+                HBPROBE_SWD_MARKER_SET();
+                hbprobe_dap_restore_swd_gpio(1U);
+                HBPROBE_SWD_MARKER_CLR();
+                s_swd_spi_write_data_calls++;
+                s_swd_spi_write_32_calls++;
+            }
+        }
+
+        if (request & DAP_TRANSFER_TIMESTAMP) {
+            DAP_Data.timestamp = TIMESTAMP_GET();
+        }
+        hbprobe_swd_gpio_idle_cycles(DAP_Data.transfer.idle_cycles);
+        GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+    } else if ((ack == DAP_TRANSFER_WAIT) || (ack == DAP_TRANSFER_FAULT)) {
+        if (DAP_Data.swd_conf.data_phase && is_read) {
+            for (uint32_t n = 33U; n != 0U; n--) {
+                hbprobe_swd_gpio_clock_cycle();
+            }
+        }
+        if (!ack_phase_has_write_turnaround) {
+            for (uint32_t n = DAP_Data.swd_conf.turnaround; n != 0U; n--) {
+                hbprobe_swd_gpio_clock_cycle();
+            }
+        }
+        hbprobe_dap_prepare_swdio_gpio_output(1U);
+        if (DAP_Data.swd_conf.data_phase && !is_read) {
+            GPIO.out_w1tc.val = PIN_SWDIO_MASK;
+            for (uint32_t n = 33U; n != 0U; n--) {
+                hbprobe_swd_gpio_clock_cycle();
+            }
+        }
+        GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+    } else {
+        uint32_t recovery_cycles = DAP_Data.swd_conf.turnaround + 33U;
+        if (ack_phase_has_write_turnaround && recovery_cycles != 0U) {
+            recovery_cycles--;
+        }
+        for (uint32_t n = recovery_cycles; n != 0U; n--) {
+            hbprobe_swd_gpio_clock_cycle();
+        }
+        hbprobe_dap_prepare_swdio_gpio_output(1U);
+    }
+
+    s_swd_spi_last_err = (ack == DAP_TRANSFER_ERROR) ? ESP_ERR_INVALID_RESPONSE : ESP_OK;
+    *ack_out = (uint8_t)ack;
+    HBPROBE_SWD_MARKER_CLR();
+    HBPROBE_SWD_STAGE_CLR();
+    return true;
+}
+
 bool IRAM_ATTR hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out)
 {
+    if (s_swd_io_mode == HBPROBE_SWD_IO_SPI_REQACK_DUMMY ||
+        s_swd_io_mode == HBPROBE_SWD_IO_SPI_REQACK_RX) {
+        return hbprobe_swd_spi_reqack_transfer_fast(request, data, ack_out);
+    }
+
     if (!s_swd_spi_enabled || s_swd_spi == NULL || s_swd_spi_in == NULL ||
         s_swd_io_mode != HBPROBE_SWD_IO_SPI_RX32 || ack_out == NULL) {
         return false;

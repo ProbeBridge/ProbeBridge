@@ -145,6 +145,8 @@ SWD_IO_MODES = {
     "dedic-spi-data32": 7,
     "dedic-spi-data33": 8,
     "dedic-spi-data34": 9,
+    "spi-reqack-dummy": 10,
+    "spi-reqack-rx": 11,
 }
 
 LA_PACK_PATTERNS = {

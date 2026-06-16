@@ -63,6 +63,8 @@ IO_MODES = {
     "spi-req": 2,
     "spi-rx32": 3,
     "spi-byte": 4,
+    "spi-reqack-dummy": 10,
+    "spi-reqack-rx": 11,
 }
 
 DELAY_SELECTORS = {
