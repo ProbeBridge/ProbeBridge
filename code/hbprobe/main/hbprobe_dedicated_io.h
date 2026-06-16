@@ -10,12 +10,14 @@
 
 #define HBPROBE_DEDIC_SWCLK_CH 0U
 #define HBPROBE_DEDIC_SWDIO_CH 1U
-#define HBPROBE_DEDIC_NRESET_CH 2U
-#define HBPROBE_DEDIC_DIR_CH 3U
+#define HBPROBE_DEDIC_MARKER_CH 2U
+#define HBPROBE_DEDIC_STAGE_CH 3U
+#define HBPROBE_DEDIC_DIR_CH 4U
 
 #define HBPROBE_DEDIC_SWCLK_MASK (1U << HBPROBE_DEDIC_SWCLK_CH)
 #define HBPROBE_DEDIC_SWDIO_MASK (1U << HBPROBE_DEDIC_SWDIO_CH)
-#define HBPROBE_DEDIC_NRESET_MASK (1U << HBPROBE_DEDIC_NRESET_CH)
+#define HBPROBE_DEDIC_MARKER_MASK (1U << HBPROBE_DEDIC_MARKER_CH)
+#define HBPROBE_DEDIC_STAGE_MASK (1U << HBPROBE_DEDIC_STAGE_CH)
 #define HBPROBE_DEDIC_DIR_MASK (1U << HBPROBE_DEDIC_DIR_CH)
 
 esp_err_t hbprobe_dedicated_io_init(void);
@@ -87,6 +89,26 @@ static inline void IRAM_ATTR hbprobe_dedicated_swdio_set(void)
 static inline void IRAM_ATTR hbprobe_dedicated_swdio_clr(void)
 {
     RV_CLEAR_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_SWDIO_MASK);
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_marker_set(void)
+{
+    RV_SET_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_MARKER_MASK);
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_marker_clr(void)
+{
+    RV_CLEAR_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_MARKER_MASK);
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_stage_set(void)
+{
+    RV_SET_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_STAGE_MASK);
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_stage_clr(void)
+{
+    RV_CLEAR_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_STAGE_MASK);
 }
 
 static inline uint32_t IRAM_ATTR hbprobe_dedicated_swdio_in(void)

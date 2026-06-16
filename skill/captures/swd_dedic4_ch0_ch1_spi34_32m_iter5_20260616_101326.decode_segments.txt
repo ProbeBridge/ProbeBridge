@@ -1,0 +1,15 @@
+sr=skill\captures\swd_dedic4_ch0_ch1_spi34_32m_iter5_20260616_101326.sr
+samplerate=250.000MHz rows=5
+row 0 transfer_width=10544.0ns read_width=6564.0ns req_to_ack=216.0ns ack_width=220.0ns ack_to_data=1168.0ns data_width=928.0ns data_to_end=1360.0ns
+row 1 transfer_width=3880.0ns read_width=572.0ns req_to_ack=156.0ns ack_width=148.0ns ack_to_data=916.0ns data_width=932.0ns data_to_end=1072.0ns
+row 2 transfer_width=3836.0ns read_width=528.0ns req_to_ack=156.0ns ack_width=124.0ns ack_to_data=900.0ns data_width=932.0ns data_to_end=1112.0ns
+row 3 transfer_width=3792.0ns read_width=516.0ns req_to_ack=148.0ns ack_width=128.0ns ack_to_data=896.0ns data_width=932.0ns data_to_end=1096.0ns
+row 4 transfer_width=3804.0ns read_width=516.0ns req_to_ack=152.0ns ack_width=128.0ns ack_to_data=892.0ns data_width=932.0ns data_to_end=1104.0ns
+summary
+transfer_width: n=5 min=3792.0ns median=3836.0ns max=10544.0ns
+read_width: n=5 min=516.0ns median=528.0ns max=6564.0ns
+req_to_ack: n=5 min=148.0ns median=156.0ns max=216.0ns
+ack_width: n=5 min=124.0ns median=128.0ns max=220.0ns
+ack_to_data: n=5 min=892.0ns median=900.0ns max=1168.0ns
+data_width: n=5 min=928.0ns median=932.0ns max=932.0ns
+data_to_end: n=5 min=1072.0ns median=1104.0ns max=1360.0ns

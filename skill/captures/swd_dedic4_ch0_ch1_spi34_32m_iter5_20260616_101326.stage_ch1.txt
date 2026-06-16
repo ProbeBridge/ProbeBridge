@@ -1,0 +1,52 @@
+sr=skill\captures\swd_dedic4_ch0_ch1_spi34_32m_iter5_20260616_101326.sr
+samples=2000215 samplerate=250.000MHz
+channels transfer=CH0 stage=CH1 swclk=CH9
+windows transfer=6 stage=0 swclk_rising=382
+CH0_high: n=6 min=3792.0ns median=3858.0ns max=20568.0ns
+CH0_low: n=5 min=404.0ns median=444.0ns max=1998664.0ns
+CH0_period: n=5 median=4324.0ns freq=0.231MHz
+CH1 toggle: no high windows
+transfer[0] start=77.044us width=20.568us swclk_edges=0 stage_pulses=0
+transfer[1] start=2096.276us width=10.544us swclk_edges=46 stage_pulses=0
+transfer[2] start=2107.296us width=3.880us swclk_edges=46 stage_pulses=0
+transfer[3] start=2111.620us width=3.836us swclk_edges=46 stage_pulses=0
+transfer[4] start=2115.860us width=3.792us swclk_edges=46 stage_pulses=0
+transfer[5] start=2120.056us width=3.804us swclk_edges=46 stage_pulses=0
+transfer_width: n=6 min=3792.0ns median=3858.0ns max=20568.0ns
+transfer_gap: n=5 min=404.0ns median=444.0ns max=1998664.0ns
+transfer_swclk_edges: min=0 median=46.0 max=46
+phase_request_period: n=35 min=64.0ns median=76.0ns max=5940.0ns
+phase_request_high: n=40 min=36.0ns median=50.0ns max=3372.0ns
+phase_request_low: n=40 min=20.0ns median=28.0ns max=2568.0ns
+phase_request_duty_pct: n=40 min=50.0 median=63.6 max=83.9
+phase_turnaround_ack_period: n=15 min=60.0ns median=64.0ns max=108.0ns
+phase_turnaround_ack_high: n=20 min=28.0ns median=32.0ns max=1108.0ns
+phase_turnaround_ack_low: n=20 min=8.0ns median=32.0ns max=80.0ns
+phase_turnaround_ack_duty_pct: n=20 min=25.9 median=50.0 max=99.3
+phase_data_period: n=155 min=28.0ns median=28.0ns max=32.0ns
+phase_data_high: n=160 min=16.0ns median=20.0ns max=20.0ns
+phase_data_low: n=160 min=8.0ns median=12.0ns max=12.0ns
+phase_data_duty_pct: n=160 min=57.1 median=62.5 max=71.4
+phase_parity_period: n=0
+phase_parity_high: n=5 min=16.0ns median=20.0ns max=20.0ns
+phase_parity_low: n=5 min=8.0ns median=12.0ns max=12.0ns
+phase_parity_duty_pct: n=5 min=57.1 median=62.5 max=71.4
+phase_turnaround_out_period: n=0
+phase_turnaround_out_high: n=4 min=1484.0ns median=1494.0ns max=1812.0ns
+phase_turnaround_out_low: n=0
+phase_turnaround_out_duty_pct: n=0
+request_or_reqack_width: n=0
+request_or_reqack_prev_swclk_gap: n=0
+request_or_reqack_next_swclk_gap: n=0
+ack_unpack_or_data_prep_width: n=0
+ack_unpack_or_data_prep_prev_swclk_gap: n=0
+ack_unpack_or_data_prep_next_swclk_gap: n=0
+data_spi_route_width: n=0
+data_spi_route_prev_swclk_gap: n=0
+data_spi_route_next_swclk_gap: n=0
+data_done_to_parity_width: n=0
+data_done_to_parity_prev_swclk_gap: n=0
+data_done_to_parity_next_swclk_gap: n=0
+parity_to_output_restore_width: n=0
+parity_to_output_restore_prev_swclk_gap: n=0
+parity_to_output_restore_next_swclk_gap: n=0

@@ -184,13 +184,14 @@ void hbprobe_dap_port_setup(void)
         hbprobe_dedicated_io_set_enabled(true);
         hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK |
                                      HBPROBE_DEDIC_SWDIO_MASK |
-                                     HBPROBE_DEDIC_NRESET_MASK,
+                                     HBPROBE_DEDIC_MARKER_MASK |
+                                     HBPROBE_DEDIC_STAGE_MASK,
                                      HBPROBE_DEDIC_SWCLK_MASK |
-                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                     HBPROBE_DEDIC_NRESET_MASK);
+                                     HBPROBE_DEDIC_SWDIO_MASK);
         hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                         HBPROBE_DEDIC_SWDIO_MASK |
-                                        HBPROBE_DEDIC_NRESET_MASK);
+                                        HBPROBE_DEDIC_MARKER_MASK |
+                                        HBPROBE_DEDIC_STAGE_MASK);
     }
 }
 
@@ -687,10 +688,10 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
             hbprobe_dedicated_io_set_enabled(true);
             hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK |
                                          HBPROBE_DEDIC_SWDIO_MASK |
-                                         HBPROBE_DEDIC_NRESET_MASK,
+                                         HBPROBE_DEDIC_MARKER_MASK |
+                                         HBPROBE_DEDIC_STAGE_MASK,
                                          HBPROBE_DEDIC_SWCLK_MASK |
-                                         HBPROBE_DEDIC_SWDIO_MASK |
-                                         HBPROBE_DEDIC_NRESET_MASK);
+                                         HBPROBE_DEDIC_SWDIO_MASK);
             hbprobe_dap_connect_swd_dedicated();
         } else {
             hbprobe_swd_spi_state_clear();

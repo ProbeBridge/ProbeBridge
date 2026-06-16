@@ -2776,11 +2776,12 @@ static void hbprobe_dedic_io_bench_run_verify(uint32_t encoded_mode, uint32_t it
         return;
     }
 
-    base_high = HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK |
+    base_high = HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK |
                 edge_mask;
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                    HBPROBE_DEDIC_NRESET_MASK);
+                                    HBPROBE_DEDIC_MARKER_MASK |
+                                    HBPROBE_DEDIC_STAGE_MASK);
     hbprobe_dedic_bench_write_all(base_high);
     hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
 
@@ -2795,7 +2796,8 @@ static void hbprobe_dedic_io_bench_run_verify(uint32_t encoded_mode, uint32_t it
     hbprobe_dedic_bench_write_all(base_high);
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                    HBPROBE_DEDIC_NRESET_MASK);
+                                    HBPROBE_DEDIC_MARKER_MASK |
+                                    HBPROBE_DEDIC_STAGE_MASK);
     hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
     info->checksum = checksum ^ 0x07070000U ^ raw_mode;
     hbprobe_dedic_verify_finalize(info, total_ops, total_periods);
@@ -2916,12 +2918,13 @@ static void NOINLINE_ATTR hbprobe_dedic_io_align_bench_run(uint32_t encoded_mode
     }
 
     const uint32_t base_high = HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK |
-                               HBPROBE_DEDIC_NRESET_MASK | edge_mask;
+                               edge_mask;
     const uint32_t low = base_high & ~edge_mask;
     const uint32_t high = base_high | edge_mask;
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                    HBPROBE_DEDIC_NRESET_MASK);
+                                    HBPROBE_DEDIC_MARKER_MASK |
+                                    HBPROBE_DEDIC_STAGE_MASK);
     hbprobe_dedic_bench_write_all(base_high);
     hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
 
@@ -2930,7 +2933,8 @@ static void NOINLINE_ATTR hbprobe_dedic_io_align_bench_run(uint32_t encoded_mode
     hbprobe_dedic_bench_write_all(base_high);
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                    HBPROBE_DEDIC_NRESET_MASK);
+                                    HBPROBE_DEDIC_MARKER_MASK |
+                                    HBPROBE_DEDIC_STAGE_MASK);
     hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
 
     const uint32_t total_ops = 64U * HBPROBE_DEDIC_ALIGN_ITERATIONS;
@@ -3068,11 +3072,11 @@ static void NOINLINE_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t ite
         return;
     }
 
-    const uint32_t base_high = HBPROBE_DEDIC_NRESET_MASK |
-                               HBPROBE_DEDIC_SWCLK_MASK |
+    const uint32_t base_high = HBPROBE_DEDIC_SWCLK_MASK |
                                HBPROBE_DEDIC_SWDIO_MASK;
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
-                                    HBPROBE_DEDIC_NRESET_MASK);
+                                    HBPROBE_DEDIC_MARKER_MASK |
+                                    HBPROBE_DEDIC_STAGE_MASK);
     if (mode == HBPROBE_DEDIC_BENCH_MODE_READ_SETCLR ||
         mode == HBPROBE_DEDIC_BENCH_MODE_READ_WRITEALL) {
         hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK);
@@ -3131,7 +3135,8 @@ static void NOINLINE_ATTR hbprobe_dedic_io_bench_run(uint32_t mode, uint32_t ite
     hbprobe_dedic_bench_write_all(base_high);
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                    HBPROBE_DEDIC_NRESET_MASK);
+                                    HBPROBE_DEDIC_MARKER_MASK |
+                                    HBPROBE_DEDIC_STAGE_MASK);
     info->swclk_output_enabled = (GPIO.enable.val & PIN_SWCLK_MASK) ? 1U : 0U;
     info->swdio_output_enabled = (GPIO.enable.val & PIN_SWDIO_MASK) ? 1U : 0U;
 

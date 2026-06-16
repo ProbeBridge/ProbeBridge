@@ -42,7 +42,7 @@
 #define PIN_SWCLK_GPIO GPIO_NUM_7
 #define PIN_SWDIO_GPIO GPIO_NUM_8
 #define PIN_nRESET_GPIO GPIO_NUM_6
-#define PIN_SWD_MARKER_GPIO GPIO_NUM_32
+#define PIN_SWD_MARKER_GPIO GPIO_NUM_45
 #define PIN_SWD_STAGE_GPIO GPIO_NUM_48
 #define PIN_SWCLK_MASK (1UL << PIN_SWCLK_GPIO)
 #define PIN_SWDIO_MASK (1UL << PIN_SWDIO_GPIO)
@@ -150,21 +150,37 @@ __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 
 __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_MARKER_SET(void)
 {
+    if (hbprobe_dedicated_io_fast_enabled()) {
+        hbprobe_dedicated_marker_set();
+        return;
+    }
     GPIO.out1_w1ts.val = PIN_SWD_MARKER_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_MARKER_CLR(void)
 {
+    if (hbprobe_dedicated_io_fast_enabled()) {
+        hbprobe_dedicated_marker_clr();
+        return;
+    }
     GPIO.out1_w1tc.val = PIN_SWD_MARKER_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_STAGE_SET(void)
 {
+    if (hbprobe_dedicated_io_fast_enabled()) {
+        hbprobe_dedicated_stage_set();
+        return;
+    }
     GPIO.out1_w1ts.val = PIN_SWD_STAGE_MASK;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_STAGE_CLR(void)
 {
+    if (hbprobe_dedicated_io_fast_enabled()) {
+        hbprobe_dedicated_stage_clr();
+        return;
+    }
     GPIO.out1_w1tc.val = PIN_SWD_STAGE_MASK;
 }
 
@@ -176,19 +192,11 @@ __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_STAGE_CLR(void)
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_nRESET_IN(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_NRESET_MASK) ? 1U : 0U;
-    }
     return (GPIO.in.val & PIN_nRESET_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_write_mask(HBPROBE_DEDIC_NRESET_MASK,
-                                     bit ? HBPROBE_DEDIC_NRESET_MASK : 0U);
-        return;
-    }
     if (bit & 1U) {
         GPIO.out_w1ts.val = PIN_nRESET_MASK;
     } else {
