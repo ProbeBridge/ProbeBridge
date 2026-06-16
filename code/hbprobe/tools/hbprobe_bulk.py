@@ -294,6 +294,9 @@ LA_HW_PATTERN_KINDS = {
     "gray15clk": 11,
     "counter14clk": 12,
     "gray14clk": 13,
+    "density-lowclk": 14,
+    "density-mixedclk": 15,
+    "density-highclk": 16,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -2910,7 +2913,8 @@ def la_hw_pattern_start(args):
     else:
         pattern_hz = args.base_hz if args.hw_kind in (
         "pwm", "counter", "counter12", "walking16", "counter16", "gray16",
-        "counter15clk", "gray15clk", "counter14clk", "gray14clk"
+        "counter15clk", "gray15clk", "counter14clk", "gray14clk",
+        "density-lowclk", "density-mixedclk", "density-highclk"
         ) else args.spi_clock_hz
         ctrl_la_hw_pattern_config(dev, 2, pattern_hz)
     ctrl_la_hw_pattern_start(dev, kind)
@@ -2951,7 +2955,8 @@ def la_hw_pattern_start(args):
             f"PARLIO_TX {args.hw_kind} D0..D15; GPIO17=TX clk out. "
             "Connect data pins to LA0..LA15 and GPIO17 to GPIO16 for external RX clock."
         )
-    elif args.hw_kind in ("counter15clk", "gray15clk", "counter14clk", "gray14clk"):
+    elif args.hw_kind in ("counter15clk", "gray15clk", "counter14clk", "gray14clk",
+                          "density-lowclk", "density-mixedclk", "density-highclk"):
         data_bits = 14 if "14" in args.hw_kind else 15
         print(
             f"pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6,GPIO13,GPIO14,GPIO15="

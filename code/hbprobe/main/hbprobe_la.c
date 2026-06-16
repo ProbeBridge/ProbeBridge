@@ -196,6 +196,9 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK 11U
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK 12U
 #define HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK 13U
+#define HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK 14U
+#define HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK 15U
+#define HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK 16U
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_SPI_CLOCK_HZ (1U * 1000U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_I2C_CLOCK_HZ (100U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_UART_BAUD 115200U
@@ -213,6 +216,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_COUNTER15_SAMPLES (1U << HBPROBE_LA_HW_PATTERN_COUNTER15_BITS)
 #define HBPROBE_LA_HW_PATTERN_COUNTER15_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER15_SAMPLES * 2U)
 #define HBPROBE_LA_HW_PATTERN_COUNTER14_BITS 14U
+#define HBPROBE_LA_HW_PATTERN_DENSITY_SAMPLES 1024U
+#define HBPROBE_LA_HW_PATTERN_DENSITY_BYTES (HBPROBE_LA_HW_PATTERN_DENSITY_SAMPLES * 2U)
 #define HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES 16U
 #define HBPROBE_LA_HW_PATTERN_WALKING16_BYTES (HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES * 2U)
 #define HBPROBE_LA_HW_PATTERN_I2C_DATA_BYTES 4U
@@ -11581,6 +11586,90 @@ static esp_err_t hbprobe_la_hw_pattern_prepare_counter_bits(uint32_t bits,
     return ESP_OK;
 }
 
+static uint8_t hbprobe_la_hw_pattern_hash8(uint32_t value)
+{
+    value ^= value >> 16U;
+    value *= 0x7FEB352DU;
+    value ^= value >> 15U;
+    value *= 0x846CA68BU;
+    value ^= value >> 16U;
+    return (uint8_t)value;
+}
+
+static uint8_t hbprobe_la_hw_pattern_density_pair_byte(uint32_t kind,
+                                                       uint32_t pair,
+                                                       uint32_t word,
+                                                       uint32_t group)
+{
+    bool raw_word = false;
+    if (kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) {
+        raw_word = true;
+    } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK) {
+        raw_word = pair == 2U || pair == 3U || pair == 7U;
+    }
+
+    if (raw_word) {
+        return hbprobe_la_hw_pattern_hash8((word + 1U) * 0x9E3779B9U ^
+                                           pair * 0x45D9F3BU ^
+                                           group * 0x119DE1F3U);
+    }
+
+    static const uint8_t base[8] = {
+        0x00U, 0xFFU, 0x0FU, 0xF0U,
+        0x33U, 0xCCU, 0x55U, 0xAAU,
+    };
+    uint8_t out = base[(pair + group) & 7U];
+    if (kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK) {
+        if (pair == 4U && ((word >> 4U) & 1U)) {
+            out ^= 0xFFU;
+        } else if (pair == 5U && ((word >> 3U) & 1U)) {
+            out ^= 0x33U;
+        }
+    } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK) {
+        if (pair == 6U && ((word >> 5U) & 1U)) {
+            out ^= 0xFFU;
+        }
+    }
+    return out;
+}
+
+static esp_err_t hbprobe_la_hw_pattern_prepare_density_payload(uint32_t kind,
+                                                               const uint8_t **payload,
+                                                               uint32_t *payload_bytes)
+{
+    if (payload == NULL || payload_bytes == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ESP_RETURN_ON_FALSE(HBPROBE_LA_HW_PATTERN_DENSITY_BYTES <=
+                        sizeof(s_hw_pattern_counter_payload),
+                        ESP_ERR_INVALID_SIZE, TAG,
+                        "density pattern buffer too small");
+
+    for (uint32_t sample = 0; sample < HBPROBE_LA_HW_PATTERN_DENSITY_SAMPLES; sample++) {
+        const uint32_t word = sample >> 5U;
+        const uint32_t group = (sample >> 2U) & 7U;
+        const uint32_t phase = sample & 3U;
+        uint16_t value = 0;
+        for (uint32_t pair = 0; pair < HBPROBE_LA_CHANNEL_COUNT / 2U; pair++) {
+            const uint8_t pair_byte =
+                hbprobe_la_hw_pattern_density_pair_byte(kind, pair, word, group);
+            const uint32_t even_ch = pair * 2U;
+            const uint32_t odd_ch = even_ch + 1U;
+            if (pair_byte & (1U << phase)) {
+                value |= (uint16_t)(1U << even_ch);
+            }
+            if (odd_ch < 15U && (pair_byte & (1U << (phase + 4U)))) {
+                value |= (uint16_t)(1U << odd_ch);
+            }
+        }
+        s_hw_pattern_counter_payload[2U * sample] = (uint8_t)(value & 0xFFU);
+        s_hw_pattern_counter_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
+    }
+    *payload = s_hw_pattern_counter_payload;
+    *payload_bytes = HBPROBE_LA_HW_PATTERN_DENSITY_BYTES;
+    return ESP_OK;
+}
+
 static void hbprobe_la_hw_pattern_spi_task(void *arg)
 {
     (void)arg;
@@ -11782,7 +11871,10 @@ static esp_err_t hbprobe_la_hw_pattern_config(uint32_t selector, uint32_t value)
 	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK &&
 	            value != HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK &&
 	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK &&
-	            value != HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
+	            value != HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) {
 	            return ESP_ERR_INVALID_ARG;
 	        }
         s_hw_pattern_requested_kind = value;
@@ -11821,7 +11913,10 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK &&
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK &&
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK &&
-	        kind != HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) {
 	        return ESP_ERR_INVALID_ARG;
 	    }
 
@@ -11853,7 +11948,10 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
         kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
         kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
         kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
-        kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
+        kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) {
         if (s_hw_pattern_spi_clock_hz == 0U) {
             s_hw_pattern_spi_clock_hz = 10U * 1000U * 1000U;
         }
@@ -11908,6 +12006,18 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
                 s_hw_pattern_last_error = (uint32_t)prep_ret;
                 return prep_ret;
             }
+        } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK ||
+                   kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK ||
+                   kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) {
+            data_width = 16U;
+            esp_err_t prep_ret =
+                hbprobe_la_hw_pattern_prepare_density_payload(kind,
+                                                              &payload,
+                                                              &payload_bytes);
+            if (prep_ret != ESP_OK) {
+                s_hw_pattern_last_error = (uint32_t)prep_ret;
+                return prep_ret;
+            }
         } else {
             for (uint32_t i = 0; i < payload_bytes; i++) {
                 const uint8_t lo = (uint8_t)((2U * i) & 0x0FU);
@@ -11928,7 +12038,10 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
                  kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
                  kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
                  kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
-                 kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) ?
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) ?
                 HBPROBE_LA_HW_PATTERN_TX_CLK_OUT_GPIO : -1,
             .valid_gpio_num = -1,
             .trans_queue_depth = 2,
@@ -11951,12 +12064,18 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
             kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
             kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
-            kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
+            kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) {
             for (uint32_t i = 0; i < data_width; i++) {
                 if ((kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
                      kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
                      kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
-                     kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) &&
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK ||
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_LOWCLK ||
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_MIXEDCLK ||
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_DENSITY_HIGHCLK) &&
                     i == 15U) {
                     continue;
                 }
