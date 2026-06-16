@@ -21,7 +21,8 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py <command>
 - Do not run parallel esptool operations on the same `/dev/cu.usbmodem*` port.
 - After `boot-rom` or flashing, if HBProbe does not re-enumerate, clear force-download bit 2 and hard-reset through USB Serial/JTAG.
 - Avoid boot strap pins `GPIO34`, `GPIO35`, `GPIO36`, `GPIO37`, and `GPIO38` for pattern outputs on this board.
-- For current counter/gap validation, default to `rx-bytes=4096`. `rx-bytes=32768` is known to reproduce about 44 us holes in direct raw-buffer captures.
+- The historical direct raw-buffer 44 us blank-window issue is a readback-window safety problem unless proven otherwise: direct DMA may continue writing after the target is reached until the stop task disables PARLIO. Use `pwm-gap-check` with the default 4MB payload / 1MB target / `rx-bytes=32768`; do not trust `.sr` readback when `partial_bytes_total > payload_bytes`.
+- For counter12 validation, default to `rx-bytes=4096` until the physical 12-bit loopback is proven clean.
 
 ## Current Board Wiring
 
@@ -72,8 +73,16 @@ Run the current safe counter12 direct raw-buffer capture and analyzer:
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py counter12-capture
 ```
 
+Run the current Task0 PWM direct raw-buffer gap check:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py pwm-gap-check
+```
+
+This command reboots the P4 back to the app first by default. That is intentional: direct raw-buffer setup needs a clean internal DMA heap, and earlier LA/PRLE runs can leave the heap fragmented enough to make the setup fail before sampling. The default payload is larger than the target so late callbacks after the target do not overwrite the logical readback window. Avoid using an 8MB direct payload for this quick check until the no-callback large-descriptor case is investigated.
+
 ## Interpretation Notes
 
-- `rx-bytes=4096` currently removes the large repeated 44 us holes seen with `rx-bytes=32768`.
-- Counter transition errors are not yet considered fixed. A clean Task0 mitigation means no long runs/gaps first; Task3 still requires correct 12-bit counter sequence validation.
+- `pwm-gap-check` analyzes D2/D3 rather than D0/D1 because D0 is at the 40MS/s Nyquist edge with a 20MHz source.
+- Counter transition errors are not yet considered fixed. Task3 requires correct 12-bit counter sequence validation after wiring is clean.
 - Normal 40 MHz streaming is not the correct path for high-rate 16-channel capture. Use direct PSRAM raw-buffer capture for bounded high-rate raw acquisition.

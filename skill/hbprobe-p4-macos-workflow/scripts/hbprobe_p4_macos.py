@@ -12,6 +12,7 @@ import shlex
 import subprocess
 import sys
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 
@@ -228,6 +229,13 @@ def boot_rom_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def force_reboot_to_app(args: argparse.Namespace) -> None:
+    if status_cmd(args) == 0:
+        boot_rom_cmd(args)
+        time.sleep(1.0)
+    reset_to_app_cmd(args)
+
+
 def build_cmd(args: argparse.Namespace) -> int:
     run_idf_shell("idf.py build", cwd=HBPROBE_DIR)
     return 0
@@ -305,6 +313,129 @@ def counter12_capture_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_sr_samplerate(metadata: str) -> int:
+    match = re.search(r"samplerate\s*=\s*([0-9]+)", metadata)
+    if not match:
+        fail("could not parse .sr samplerate")
+    return int(match.group(1))
+
+
+def parse_sr_unitsize(metadata: str) -> int:
+    match = re.search(r"unitsize\s*=\s*([0-9]+)", metadata)
+    if not match:
+        fail("could not parse .sr unitsize")
+    return int(match.group(1))
+
+
+def read_sr_logic_samples(path: Path) -> tuple[int, list[int]]:
+    with zipfile.ZipFile(path) as archive:
+        metadata = archive.read("metadata").decode(errors="replace")
+        sample_rate = parse_sr_samplerate(metadata)
+        unitsize = parse_sr_unitsize(metadata)
+        logic_names = [
+            name for name in archive.namelist()
+            if name.startswith("logic-") and not name.endswith("/")
+        ]
+        if not logic_names:
+            fail(f"no logic payload found in {path}")
+        data = archive.read(logic_names[0])
+    if unitsize not in (1, 2, 4):
+        fail(f"unsupported .sr unitsize={unitsize}")
+    if len(data) % unitsize != 0:
+        fail(f"logic payload length is not aligned to unitsize: {len(data)} vs {unitsize}")
+    values: list[int] = []
+    for offset in range(0, len(data), unitsize):
+        values.append(int.from_bytes(data[offset:offset + unitsize], "little"))
+    return sample_rate, values
+
+
+def channel_run_lengths(values: list[int], channel: int,
+                        skip_samples: int, skip_tail_samples: int) -> list[int]:
+    if skip_tail_samples:
+        window = values[skip_samples:-skip_tail_samples]
+    else:
+        window = values[skip_samples:]
+    if not window:
+        return []
+    runs: list[int] = []
+    prev = (window[0] >> channel) & 1
+    run = 1
+    for sample in window[1:]:
+        value = (sample >> channel) & 1
+        if value == prev:
+            run += 1
+        else:
+            runs.append(run)
+            prev = value
+            run = 1
+    runs.append(run)
+    return runs
+
+
+def pwm_gap_check_cmd(args: argparse.Namespace) -> int:
+    if args.reset_first:
+        force_reboot_to_app(args)
+    elif status_cmd(args) != 0:
+        reset_to_app_cmd(args)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = REPO / "capture" / "la_counter_gap_20260617"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = args.prefix or f"pwm_gap_rx{args.rx_bytes}_{stamp}"
+    raw = out_dir / f"{prefix}_raw.bin"
+    sr = out_dir / f"{prefix}.sr"
+
+    try:
+        bulk_cmd([
+            "la-hw-pattern-start",
+            "--hw-kind", "pwm",
+            "--base-hz", str(args.base_hz),
+            "--timeout-ms", str(args.timeout_ms),
+            "--quiet",
+        ])
+        bulk_cmd([
+            "la-capture-raw-buffer",
+            "--sample-rate", str(args.sample_rate_hz),
+            "--payload-bytes", str(args.payload_bytes),
+            "--target-bytes", str(args.target_bytes),
+            "--rx-bytes", str(args.rx_bytes),
+            "--read-window", "first",
+            "--read-all",
+            "--output", str(raw),
+            "--sr-output", str(sr),
+            "--timeout-ms", str(args.timeout_ms),
+            "--quiet",
+        ])
+    finally:
+        bulk_cmd(["la-hw-pattern-stop", "--timeout-ms", str(args.timeout_ms), "--quiet"],
+                 check=False)
+
+    sample_rate, values = read_sr_logic_samples(sr)
+    failed = False
+    print(f"pwm-gap-raw={raw}")
+    print(f"pwm-gap-sr={sr}")
+    print(f"sample_rate={sample_rate} samples={len(values)} rx_bytes={args.rx_bytes}")
+    for channel, divider in ((2, 4), (3, 8)):
+        freq = args.base_hz / divider
+        expected_half = sample_rate / (2.0 * freq)
+        threshold = expected_half * args.gap_factor
+        runs = channel_run_lengths(values, channel, args.skip_samples, args.skip_tail_samples)
+        if not runs:
+            fail(f"no runs for D{channel}")
+        long_runs = [run for run in runs if run > threshold]
+        print(
+            f"D{channel}: freq={freq:.0f}Hz expected_half={expected_half:.3f} "
+            f"run_min/avg/max={min(runs)}/{sum(runs) / len(runs):.6f}/{max(runs)} "
+            f"long_runs={len(long_runs)} threshold={threshold:.3f}"
+        )
+        if long_runs:
+            failed = True
+    if failed:
+        fail("PWM gap check failed", code=3)
+    print("PWM gap check PASS")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-non-macos", action="store_true",
@@ -332,6 +463,23 @@ def build_parser() -> argparse.ArgumentParser:
     counter.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768), default=4096)
     counter.add_argument("--prefix")
     counter.set_defaults(func=counter12_capture_cmd)
+
+    pwm_gap = sub.add_parser("pwm-gap-check", help="run PWM raw-buffer capture and check D2/D3 continuity")
+    pwm_gap.add_argument("--base-hz", type=int, default=20_000_000)
+    pwm_gap.add_argument("--sample-rate-hz", "--sample-rate", dest="sample_rate_hz",
+                         type=int, default=40_000_000)
+    pwm_gap.add_argument("--payload-bytes", type=int, default=4 * 1024 * 1024)
+    pwm_gap.add_argument("--target-bytes", type=int, default=1 * 1024 * 1024)
+    pwm_gap.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
+                         default=32768)
+    pwm_gap.add_argument("--gap-factor", type=float, default=2.5)
+    pwm_gap.add_argument("--skip-samples", type=int, default=1000)
+    pwm_gap.add_argument("--skip-tail-samples", type=int, default=1000)
+    pwm_gap.add_argument("--no-reset-first", dest="reset_first", action="store_false",
+                         help="do not reboot to a clean app before capture")
+    pwm_gap.set_defaults(reset_first=True)
+    pwm_gap.add_argument("--prefix")
+    pwm_gap.set_defaults(func=pwm_gap_check_cmd)
     return parser
 
 

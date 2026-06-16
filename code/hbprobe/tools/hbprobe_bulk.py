@@ -3378,16 +3378,28 @@ def la_capture_raw_buffer(args):
         print(f"la-capture-raw-buffer-start-error: {start_error}")
 
     observed = int(status.get("raw_mem_bytes_observed") or 0)
+    partial_total = int(status.get("partial_bytes_total") or 0)
     payload_size = int(status.get("raw_mem_payload_size") or payload_bytes)
     bounded = int(status.get("raw_mem_target_bytes") or target_bytes) <= payload_size
     wraps = int(status.get("raw_mem_descriptor_wrap_count") or 0)
-    overwritten = (not bounded) or observed > payload_size
-    if bounded and not overwritten:
+    late_callbacks = int(status.get("raw_mem_late_callbacks_after_full") or 0)
+    buffer_overflow = int(status.get("raw_mem_buffer_overflow") or 0)
+    total_dma_bytes = max(partial_total, observed)
+    physical_overwritten = total_dma_bytes > payload_size
+    no_data = observed == 0
+    readback_safe = bounded and not physical_overwritten and buffer_overflow == 0 and not no_data
+    if readback_safe:
         validity = "valid bounded burst"
         if wraps:
             validity += " (descriptor address wrapped, segment order preserved)"
     else:
         validity = "circular overwritten view"
+        if no_data:
+            validity += " (no payload observed)"
+        elif physical_overwritten:
+            validity += " (payload overwritten after stop request)"
+        elif buffer_overflow:
+            validity += " (segment/buffer overflow)"
 
     print("la-capture-raw-buffer-stop:", status)
     print(
@@ -3404,15 +3416,37 @@ def la_capture_raw_buffer(args):
         f"rx_overflow={status.get('rx_overflow')}",
         f"edata_out_of_range={status.get('raw_mem_edata_out_of_range_count')}",
         f"descriptor_wrap_count={status.get('raw_mem_descriptor_wrap_count')}",
+        f"partial_bytes_total={partial_total}",
+        f"late_callbacks={late_callbacks}",
+        f"buffer_overflow={buffer_overflow}",
         f"setup_stage={status.get('raw_mem_setup_stage')}",
         f"setup_error=0x{status.get('raw_mem_setup_error', 0):08x}@{status.get('raw_mem_setup_error_line')}",
         f"capture_done={status.get('raw_mem_capture_done')}",
         f"validity='{validity}'",
+        f"readback_safe={int(readback_safe)}",
         f"direct_mode={status.get('raw_mem_direct_mode')}",
         f"indirect_mount={status.get('raw_mem_indirect_mount')}",
         f"observed={observed}",
+        f"total_dma_bytes={total_dma_bytes}",
         f"checksum=0x{status.get('raw_mem_checksum', 0):08x}",
     )
+    if no_data:
+        print(
+            "raw-buffer-warning:",
+            "capture completed without any partial callback data; setup success alone is not a valid capture.",
+        )
+    if late_callbacks:
+        print(
+            "raw-buffer-warning:",
+            f"late_callbacks_after_full={late_callbacks}",
+            "DMA continued until the stop task disabled PARLIO.",
+        )
+    if physical_overwritten:
+        print(
+            "raw-buffer-warning:",
+            f"total_dma_bytes={total_dma_bytes} exceeds payload_bytes={payload_size};",
+            "recorded logical segments may point to overwritten payload memory.",
+        )
     if args.trigger == "gpio":
         print(
             "gpio-trigger:",
@@ -3426,6 +3460,14 @@ def la_capture_raw_buffer(args):
         )
 
     if args.read_window != "none":
+        if not readback_safe:
+            print(
+                "raw-buffer-readback: refused because the direct DMA payload is not a safe "
+                "bounded window; increase --payload-bytes or lower --target-bytes"
+            )
+            if args.output or args.sr_output:
+                raise SystemExit(3)
+            return
         available = min(
             int(status.get("raw_mem_bytes_observed") or 0),
             int(status.get("raw_mem_payload_size") or 0),
@@ -3472,6 +3514,8 @@ def la_capture_raw_buffer(args):
     if start_error is not None:
         raise SystemExit(2)
     if not status.get("raw_mem_capture_done"):
+        raise SystemExit(2)
+    if no_data:
         raise SystemExit(2)
 
 
