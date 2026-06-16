@@ -178,6 +178,10 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_FINAL 0x00000001U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_STOP 0x00000002U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP 0x00000004U
+#define HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL 0U
+#define HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL 1U
+#define HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO GPIO_NUM_16
+#define HBPROBE_LA_HW_PATTERN_TX_CLK_OUT_GPIO GPIO_NUM_17
 #define HBPROBE_LA_HW_PATTERN_KIND_NONE 0U
 #define HBPROBE_LA_HW_PATTERN_KIND_SPI 1U
 #define HBPROBE_LA_HW_PATTERN_KIND_UART 2U
@@ -186,6 +190,12 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 5U
 #define HBPROBE_LA_HW_PATTERN_KIND_I2C 6U
 #define HBPROBE_LA_HW_PATTERN_KIND_WALKING16 7U
+#define HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 8U
+#define HBPROBE_LA_HW_PATTERN_KIND_GRAY16 9U
+#define HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK 10U
+#define HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK 11U
+#define HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK 12U
+#define HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK 13U
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_SPI_CLOCK_HZ (1U * 1000U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_I2C_CLOCK_HZ (100U * 1000U)
 #define HBPROBE_LA_HW_PATTERN_DEFAULT_UART_BAUD 115200U
@@ -197,6 +207,12 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_BITS 12U
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES (1U << HBPROBE_LA_HW_PATTERN_COUNTER12_BITS)
 #define HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER12_SAMPLES * 2U)
+#define HBPROBE_LA_HW_PATTERN_COUNTER16_SAMPLES (1U << 16)
+#define HBPROBE_LA_HW_PATTERN_COUNTER16_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER16_SAMPLES * 2U)
+#define HBPROBE_LA_HW_PATTERN_COUNTER15_BITS 15U
+#define HBPROBE_LA_HW_PATTERN_COUNTER15_SAMPLES (1U << HBPROBE_LA_HW_PATTERN_COUNTER15_BITS)
+#define HBPROBE_LA_HW_PATTERN_COUNTER15_BYTES (HBPROBE_LA_HW_PATTERN_COUNTER15_SAMPLES * 2U)
+#define HBPROBE_LA_HW_PATTERN_COUNTER14_BITS 14U
 #define HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES 16U
 #define HBPROBE_LA_HW_PATTERN_WALKING16_BYTES (HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES * 2U)
 #define HBPROBE_LA_HW_PATTERN_I2C_DATA_BYTES 4U
@@ -555,6 +571,9 @@ static uint32_t s_hw_pattern_uart_baud;
 static volatile uint32_t s_hw_pattern_tx_bytes;
 static volatile uint32_t s_hw_pattern_error_count;
 static uint32_t s_hw_pattern_last_error;
+static uint8_t *s_hw_pattern_dynamic_payload;
+static uint32_t s_hw_pattern_dynamic_payload_bytes;
+static uint32_t s_hw_pattern_dynamic_payload_caps;
 static rmt_symbol_word_t s_hw_pattern_uart_symbols[HBPROBE_LA_HW_PATTERN_UART_SYMBOLS]
     __attribute__((aligned(4)));
 static uint8_t s_hw_pattern_counter_payload[HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES]
@@ -596,6 +615,9 @@ static uint32_t s_raw_mem_data_width = HBPROBE_LA_RAW_MEM_DATA_WIDTH_DEFAULT;
 static uint32_t s_raw_mem_bitscrambler_layout = HBPROBE_LA_RAW_MEM_BITSCRAMBLER_LAYOUT_DEFAULT;
 static uint32_t s_raw_mem_captured_data_width = HBPROBE_LA_RAW_MEM_DATA_WIDTH_DEFAULT;
 static uint32_t s_raw_mem_captured_bitscrambler_layout = HBPROBE_LA_RAW_MEM_BITSCRAMBLER_LAYOUT_DEFAULT;
+static uint32_t s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
+static gpio_num_t s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
+static parlio_sample_edge_t s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
 static bool s_raw_mem_auto_stop;
 static volatile bool s_raw_mem_stop_requested;
 static volatile bool s_raw_mem_stop_completed;
@@ -9900,6 +9922,31 @@ static esp_err_t hbprobe_la_raw_mem_set_format(uint32_t data_width, uint32_t lay
     return ESP_OK;
 }
 
+static esp_err_t hbprobe_la_raw_mem_set_clock(uint32_t mode,
+                                              uint32_t gpio,
+                                              uint32_t sample_edge)
+{
+    if (s_active || s_debug_capture_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (mode == HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL) {
+        s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
+        s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
+        s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
+        return ESP_OK;
+    }
+    if (mode != HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL ||
+        gpio > GPIO_NUM_MAX ||
+        (sample_edge != PARLIO_SAMPLE_EDGE_NEG &&
+         sample_edge != PARLIO_SAMPLE_EDGE_POS)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL;
+    s_raw_mem_rx_clk_in_gpio = (gpio_num_t)gpio;
+    s_raw_mem_sample_edge = (parlio_sample_edge_t)sample_edge;
+    return ESP_OK;
+}
+
 static esp_err_t hbprobe_la_raw_mem_set_setup_only(bool setup_only)
 {
     if (s_active || s_debug_capture_active) {
@@ -9912,7 +9959,10 @@ static esp_err_t hbprobe_la_raw_mem_set_setup_only(bool setup_only)
 static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz,
                                           uint32_t max_recv_size,
                                           uint32_t eof_data_len,
-                                          uint32_t data_width)
+                                          uint32_t data_width,
+                                          bool use_external_clk,
+                                          gpio_num_t clk_in_gpio,
+                                          parlio_sample_edge_t sample_edge)
 {
     esp_err_t ret = ESP_OK;
     if (data_width == 0U) {
@@ -9934,14 +9984,14 @@ static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz,
         .max_recv_size = max_recv_size,
         .dma_burst_size = 64,
         .data_width = data_width,
-        .clk_src = PARLIO_CLK_SRC_DEFAULT,
-        .ext_clk_freq_hz = 0,
+        .clk_src = use_external_clk ? PARLIO_CLK_SRC_EXTERNAL : PARLIO_CLK_SRC_DEFAULT,
+        .ext_clk_freq_hz = use_external_clk ? sample_rate_hz : 0,
         .exp_clk_freq_hz = sample_rate_hz,
-        .clk_in_gpio_num = GPIO_NUM_NC,
-        .clk_out_gpio_num = HBPROBE_LA_RX_CLK_OUT_GPIO,
+        .clk_in_gpio_num = use_external_clk ? clk_in_gpio : GPIO_NUM_NC,
+        .clk_out_gpio_num = use_external_clk ? GPIO_NUM_NC : HBPROBE_LA_RX_CLK_OUT_GPIO,
         .valid_gpio_num = GPIO_NUM_NC,
         .flags = {
-            .free_clk = 1,
+            .free_clk = use_external_clk ? 0 : 1,
             .clk_gate_en = false,
         },
     };
@@ -9953,11 +10003,13 @@ static esp_err_t hbprobe_la_create_parlio(uint32_t sample_rate_hz,
     }
 
     ESP_GOTO_ON_ERROR(parlio_new_rx_unit(&rx_cfg, &s_rx_unit), err, TAG, "new PARLIO RX unit failed");
-    ESP_GOTO_ON_ERROR(gpio_output_enable(HBPROBE_LA_RX_CLK_OUT_GPIO), err,
-                      TAG, "enable PARLIO RX clock GPIO failed");
+    if (!use_external_clk) {
+        ESP_GOTO_ON_ERROR(gpio_output_enable(HBPROBE_LA_RX_CLK_OUT_GPIO), err,
+                          TAG, "enable PARLIO RX clock GPIO failed");
+    }
 
     parlio_rx_soft_delimiter_config_t delimiter_cfg = {
-        .sample_edge = PARLIO_SAMPLE_EDGE_POS,
+        .sample_edge = sample_edge,
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
         .eof_data_len = eof_data_len,
         .timeout_ticks = 0,
@@ -10068,7 +10120,9 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
 
     ESP_RETURN_ON_ERROR(hbprobe_la_create_parlio(sample_rate_hz, HBPROBE_LA_RAW_BLOCK_SIZE,
                                                  HBPROBE_LA_RAW_BLOCK_SIZE,
-                                                 HBPROBE_LA_CHANNEL_COUNT),
+                                                 HBPROBE_LA_CHANNEL_COUNT,
+                                                 false, GPIO_NUM_NC,
+                                                 PARLIO_SAMPLE_EDGE_POS),
                         TAG, "create PARLIO failed");
     esp_err_t bs_ret = hbprobe_la_start_bitscrambler(HBPROBE_LA_RLE_BENCH_LAYOUT_16CH_4S);
     if (bs_ret != ESP_OK) {
@@ -10580,7 +10634,9 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
     esp_err_t ret = hbprobe_la_create_parlio(sample_rate_hz,
                                              receive_bytes,
                                              eof_bytes,
-                                             HBPROBE_LA_CHANNEL_COUNT);
+                                             HBPROBE_LA_CHANNEL_COUNT,
+                                             false, GPIO_NUM_NC,
+                                             PARLIO_SAMPLE_EDGE_POS);
     if (ret != ESP_OK) {
         s_prle_info.last_error = (uint32_t)ret;
         return ret;
@@ -10785,8 +10841,14 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     s_capture_start_us = esp_timer_get_time();
 
     uint32_t bench_eof_bytes = raw_mem_direct_mode ? s_raw_mem_rx_bytes : bench_rx_bytes;
+    bool use_external_clk = raw_mem_mode &&
+                            s_raw_mem_clock_mode == HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL;
     esp_err_t ret = hbprobe_la_create_parlio(sample_rate_hz, bench_rx_bytes,
-                                             bench_eof_bytes, bench_data_width);
+                                             bench_eof_bytes, bench_data_width,
+                                             use_external_clk,
+                                             use_external_clk ? s_raw_mem_rx_clk_in_gpio : GPIO_NUM_NC,
+                                             use_external_clk ? s_raw_mem_sample_edge :
+                                             PARLIO_SAMPLE_EDGE_POS);
     if (ret != ESP_OK) {
         if (raw_mem_direct_mode) {
             hbprobe_la_raw_mem_setup_error(ret, __LINE__);
@@ -10871,7 +10933,9 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         }
         s_raw_mem_setup_stage = HBPROBE_LA_RAW_MEM_SETUP_STARTED;
     }
-    hbprobe_la_force_rx_clk_output();
+    if (!use_external_clk) {
+        hbprobe_la_force_rx_clk_output();
+    }
 
     ESP_LOGI(TAG, "LA RX benchmark started: mode=%" PRIu32 ", %" PRIu32
              " Hz, rx_bytes=%" PRIu32,
@@ -11254,7 +11318,9 @@ static esp_err_t hbprobe_la_debug_capture_start(uint32_t sample_rate_hz, uint32_
 
     ret = hbprobe_la_create_parlio(sample_rate_hz, HBPROBE_LA_RAW_BLOCK_SIZE,
                                    HBPROBE_LA_RAW_BLOCK_SIZE,
-                                   HBPROBE_LA_CHANNEL_COUNT);
+                                   HBPROBE_LA_CHANNEL_COUNT,
+                                   false, GPIO_NUM_NC,
+                                   PARLIO_SAMPLE_EDGE_POS);
     if (ret != ESP_OK) {
         hbprobe_la_debug_capture_clear();
         s_debug_capture_last_error = (uint32_t)ret;
@@ -11445,11 +11511,12 @@ static void hbprobe_la_hw_pattern_release_pins(void)
     for (uint32_t i = 0; i < 4; i++) {
         pin_mask |= BIT64(s_la_loopback_gpios[i]);
     }
-    for (uint32_t i = 0; i < 12U; i++) {
+    for (uint32_t i = 0; i < HBPROBE_LA_CHANNEL_COUNT; i++) {
         if (s_la_counter12_gpios[i] >= 0) {
             pin_mask |= BIT64(s_la_counter12_gpios[i]);
         }
     }
+    pin_mask |= BIT64(HBPROBE_LA_HW_PATTERN_TX_CLK_OUT_GPIO);
     const gpio_config_t input_cfg = {
         .pin_bit_mask = pin_mask,
         .mode = GPIO_MODE_INPUT,
@@ -11458,6 +11525,51 @@ static void hbprobe_la_hw_pattern_release_pins(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     (void)gpio_config(&input_cfg);
+}
+
+static esp_err_t hbprobe_la_hw_pattern_prepare_counter_bits(uint32_t bits,
+                                                            bool gray,
+                                                            const uint8_t **payload,
+                                                            uint32_t *payload_bytes)
+{
+    if (payload == NULL || payload_bytes == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (bits == 0U || bits > 16U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint32_t samples = 1UL << bits;
+    const uint32_t mask = bits == 16U ? 0xFFFFU : ((1UL << bits) - 1U);
+    const uint32_t bytes = samples * 2U;
+    const uint32_t caps = bits <= HBPROBE_LA_HW_PATTERN_COUNTER14_BITS ?
+        (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) :
+        (MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    heap_caps_free(s_hw_pattern_dynamic_payload);
+    s_hw_pattern_dynamic_payload = heap_caps_aligned_alloc(
+        HBPROBE_LA_CACHE_LINE_SIZE, bytes, caps);
+    if (s_hw_pattern_dynamic_payload == NULL) {
+        s_hw_pattern_dynamic_payload_bytes = 0;
+        s_hw_pattern_dynamic_payload_caps = 0;
+        return ESP_ERR_NO_MEM;
+    }
+    s_hw_pattern_dynamic_payload_bytes = bytes;
+    s_hw_pattern_dynamic_payload_caps = caps;
+
+    for (uint32_t sample = 0; sample < samples; sample++) {
+        uint16_t value = (uint16_t)(sample & mask);
+        if (gray) {
+            value = (uint16_t)(value ^ (value >> 1));
+        }
+        value &= (uint16_t)mask;
+        s_hw_pattern_dynamic_payload[2U * sample] = (uint8_t)(value & 0xFFU);
+        s_hw_pattern_dynamic_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
+    }
+    ESP_RETURN_ON_ERROR(esp_cache_msync(s_hw_pattern_dynamic_payload, bytes,
+                                        ESP_CACHE_MSYNC_FLAG_DIR_C2M),
+                        TAG, "sync HW pattern payload for DMA failed");
+    *payload = s_hw_pattern_dynamic_payload;
+    *payload_bytes = bytes;
+    return ESP_OK;
 }
 
 static void hbprobe_la_hw_pattern_spi_task(void *arg)
@@ -11624,6 +11736,10 @@ static void hbprobe_la_hw_pattern_stop(void)
         (void)parlio_del_tx_unit(s_hw_pattern_counter_tx_unit);
         s_hw_pattern_counter_tx_unit = NULL;
     }
+    heap_caps_free(s_hw_pattern_dynamic_payload);
+    s_hw_pattern_dynamic_payload = NULL;
+    s_hw_pattern_dynamic_payload_bytes = 0;
+    s_hw_pattern_dynamic_payload_caps = 0;
     if (s_hw_pattern_rmt_channel != NULL) {
         (void)rmt_disable(s_hw_pattern_rmt_channel);
         (void)rmt_del_channel(s_hw_pattern_rmt_channel);
@@ -11651,7 +11767,13 @@ static esp_err_t hbprobe_la_hw_pattern_config(uint32_t selector, uint32_t value)
 	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
 	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 &&
 	            value != HBPROBE_LA_HW_PATTERN_KIND_I2C &&
-	            value != HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
+	            value != HBPROBE_LA_HW_PATTERN_KIND_WALKING16 &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_GRAY16 &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK &&
+	            value != HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
 	            return ESP_ERR_INVALID_ARG;
 	        }
         s_hw_pattern_requested_kind = value;
@@ -11684,7 +11806,13 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER &&
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 &&
 	        kind != HBPROBE_LA_HW_PATTERN_KIND_I2C &&
-	        kind != HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_WALKING16 &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_GRAY16 &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK &&
+	        kind != HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
 	        return ESP_ERR_INVALID_ARG;
 	    }
 
@@ -11710,12 +11838,19 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
 
     if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER ||
         kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 ||
-        kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
+        kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16 ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY16 ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
+        kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
         if (s_hw_pattern_spi_clock_hz == 0U) {
             s_hw_pattern_spi_clock_hz = 10U * 1000U * 1000U;
         }
         uint32_t data_width = 4U;
         uint32_t payload_bytes = HBPROBE_LA_HW_PATTERN_COUNTER4_BYTES;
+        const uint8_t *payload = s_hw_pattern_counter_payload;
         if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12) {
             data_width = 16U;
             payload_bytes = HBPROBE_LA_HW_PATTERN_COUNTER12_BYTES;
@@ -11732,6 +11867,38 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
                 s_hw_pattern_counter_payload[2U * sample] = (uint8_t)(value & 0xFFU);
                 s_hw_pattern_counter_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
             }
+        } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 ||
+                   kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY16) {
+            data_width = 16U;
+            esp_err_t prep_ret = hbprobe_la_hw_pattern_prepare_counter_bits(
+                16U, kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY16,
+                &payload, &payload_bytes);
+            if (prep_ret != ESP_OK) {
+                s_hw_pattern_last_error = (uint32_t)prep_ret;
+                return prep_ret;
+            }
+        } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
+                   kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK) {
+            data_width = 16U;
+            esp_err_t prep_ret = hbprobe_la_hw_pattern_prepare_counter_bits(
+                HBPROBE_LA_HW_PATTERN_COUNTER15_BITS,
+                kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK,
+                &payload, &payload_bytes);
+            if (prep_ret != ESP_OK) {
+                s_hw_pattern_last_error = (uint32_t)prep_ret;
+                return prep_ret;
+            }
+        } else if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
+                   kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
+            data_width = 16U;
+            esp_err_t prep_ret = hbprobe_la_hw_pattern_prepare_counter_bits(
+                HBPROBE_LA_HW_PATTERN_COUNTER14_BITS,
+                kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK,
+                &payload, &payload_bytes);
+            if (prep_ret != ESP_OK) {
+                s_hw_pattern_last_error = (uint32_t)prep_ret;
+                return prep_ret;
+            }
         } else {
             for (uint32_t i = 0; i < payload_bytes; i++) {
                 const uint8_t lo = (uint8_t)((2U * i) & 0x0FU);
@@ -11746,7 +11913,14 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             .input_clk_src_freq_hz = 0,
             .output_clk_freq_hz = s_hw_pattern_spi_clock_hz,
             .data_width = data_width,
-            .clk_out_gpio_num = -1,
+            .clk_out_gpio_num =
+                (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY16 ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
+                 kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) ?
+                HBPROBE_LA_HW_PATTERN_TX_CLK_OUT_GPIO : -1,
             .valid_gpio_num = -1,
             .trans_queue_depth = 2,
             .max_transfer_size = payload_bytes,
@@ -11754,12 +11928,29 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
             .shift_edge = PARLIO_SHIFT_EDGE_POS,
         };
+        if (tx_cfg.clk_out_gpio_num >= 0) {
+            (void)gpio_set_drive_capability(tx_cfg.clk_out_gpio_num,
+                                            GPIO_DRIVE_CAP_3);
+        }
         for (uint32_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
             tx_cfg.data_gpio_nums[i] = -1;
         }
         if (kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER12 ||
-            kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16) {
+            kind == HBPROBE_LA_HW_PATTERN_KIND_WALKING16 ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER16 ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY16 ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
+            kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) {
             for (uint32_t i = 0; i < data_width; i++) {
+                if ((kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER15CLK ||
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY15CLK ||
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_COUNTER14CLK ||
+                     kind == HBPROBE_LA_HW_PATTERN_KIND_GRAY14CLK) &&
+                    i == 15U) {
+                    continue;
+                }
                 tx_cfg.data_gpio_nums[i] = s_la_counter12_gpios[i];
                 if (s_la_counter12_gpios[i] >= 0) {
                     (void)gpio_set_drive_capability(s_la_counter12_gpios[i],
@@ -11792,7 +11983,7 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
             },
         };
         ret = parlio_tx_unit_transmit(s_hw_pattern_counter_tx_unit,
-                                      s_hw_pattern_counter_payload,
+                                      payload,
                                       payload_bytes * 8U,
                                       &trans_cfg);
         if (ret != ESP_OK) {
@@ -12710,6 +12901,9 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         hbprobe_la_init_counter_mins();
         s_capture_start_us = esp_timer_get_time();
         s_comp_policy = HBPROBE_LA_COMP_AUTO;
+        s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
+        s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
+        s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_LA_STATUS: {
@@ -12821,6 +13015,15 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         uint32_t data_width = request->wValue;
         uint32_t layout = request->wIndex;
         esp_err_t ret = hbprobe_la_raw_mem_set_format(data_width, layout);
+        s_counters.last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_LA_RAW_MEM_SET_CLOCK: {
+        uint32_t mode = request->wValue & 0x3U;
+        uint32_t sample_edge = (request->wValue >> 2) & 0x1U;
+        uint32_t gpio = request->wIndex;
+        esp_err_t ret = hbprobe_la_raw_mem_set_clock(mode, gpio, sample_edge);
         s_counters.last_error = (uint32_t)ret;
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }

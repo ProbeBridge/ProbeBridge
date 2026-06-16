@@ -113,6 +113,7 @@ REQ_LA_HW_PATTERN_INFO = 0x64
 REQ_LA_PRLE_BENCH_READ = 0x65
 REQ_LA_PRLE_STREAM_START = 0x66
 REQ_LA_PRLE_STREAM_STOP = 0x67
+REQ_LA_RAW_MEM_SET_CLOCK = 0x68
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -287,6 +288,12 @@ LA_HW_PATTERN_KINDS = {
     "counter12": 5,
     "i2c": 6,
     "walking16": 7,
+    "counter16": 8,
+    "gray16": 9,
+    "counter15clk": 10,
+    "gray15clk": 11,
+    "counter14clk": 12,
+    "gray14clk": 13,
 }
 PSRAM_BENCH_FMT = "<IHH" + ("I" * 49) + ("Q" * 24)
 PSRAM_BENCH_MAGIC = 0x48504250
@@ -749,6 +756,25 @@ def ctrl_la_raw_mem_set_format(dev, data_width, layout):
         raise ValueError("--raw-layout must be 16x4 or 8x8")
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_FORMAT,
                       data_width & 0xFFFF, layout & 0xFFFF, None)
+
+
+def ctrl_la_raw_mem_set_clock(dev, mode, rx_clk_gpio, sample_edge):
+    modes = {
+        "internal": 0,
+        "external": 1,
+    }
+    edges = {
+        "neg": 0,
+        "pos": 1,
+    }
+    if mode not in modes:
+        raise ValueError("--rx-clock must be internal or external")
+    if sample_edge not in edges:
+        raise ValueError("--rx-sample-edge must be neg or pos")
+    value = modes[mode] | (edges[sample_edge] << 2)
+    index = int(rx_clk_gpio) if mode == "external" else 0
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RAW_MEM_SET_CLOCK,
+                      value & 0xFFFF, index & 0xFFFF, None)
 
 
 def ctrl_la_raw_mem_set_direct_buffer(dev, buffer_bytes):
@@ -2881,7 +2907,8 @@ def la_hw_pattern_start(args):
         ctrl_la_hw_pattern_config(dev, 2, args.i2c_clock_hz)
     else:
         pattern_hz = args.base_hz if args.hw_kind in (
-            "pwm", "counter", "counter12", "walking16"
+        "pwm", "counter", "counter12", "walking16", "counter16", "gray16",
+        "counter15clk", "gray15clk", "counter14clk", "gray14clk"
         ) else args.spi_clock_hz
         ctrl_la_hw_pattern_config(dev, 2, pattern_hz)
     ctrl_la_hw_pattern_start(dev, kind)
@@ -2915,6 +2942,19 @@ def la_hw_pattern_start(args):
             "PARLIO_TX walking-one-hot D0..D15; connect GPIO26..33 to GPIO39..46, "
             "GPIO20/21/22/6 to GPIO47..50, GPIO13/14/15 to GPIO52..54, "
             "and GPIO12 to GPIO11 for LA0..LA15"
+        )
+    elif args.hw_kind in ("counter16", "gray16"):
+        print(
+            f"pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6,GPIO13,GPIO14,GPIO15,GPIO12="
+            f"PARLIO_TX {args.hw_kind} D0..D15; GPIO17=TX clk out. "
+            "Connect data pins to LA0..LA15 and GPIO17 to GPIO16 for external RX clock."
+        )
+    elif args.hw_kind in ("counter15clk", "gray15clk", "counter14clk", "gray14clk"):
+        data_bits = 14 if "14" in args.hw_kind else 15
+        print(
+            f"pins: GPIO26..33,GPIO20,GPIO21,GPIO22,GPIO6,GPIO13,GPIO14,GPIO15="
+            f"PARLIO_TX {args.hw_kind} D0..D{data_bits - 1}; GPIO12/D15 is not driven. "
+            "GPIO17=TX clk out; connect GPIO17 to GPIO16 and LA15/GPIO11 as the sample clock."
         )
     elif args.hw_kind == "i2c":
         print(
@@ -3157,6 +3197,8 @@ def la_bench_raw_mem(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     data_width, layout, layout_name = raw_mem_format_from_args(args, 16, "16x4")
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
+    ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
+                              args.rx_sample_edge)
     target_bytes = args.target_bytes or 0
     ctrl_la_raw_mem_set_target(dev, target_bytes, args.auto_stop)
     ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
@@ -3193,6 +3235,8 @@ def la_bench_raw_mem(args):
     print("la-bench-raw-mem-stop:", status)
     print(
         f"mode={args.mode} data_width={data_width} layout={layout_name} "
+        f"rx_clock={args.rx_clock} rx_clk_gpio={args.rx_clk_gpio if args.rx_clock == 'external' else -1} "
+        f"rx_sample_edge={args.rx_sample_edge} "
         f"sample_rate={args.sample_rate_hz} seconds={args.seconds:.3f} "
         f"rx_bytes={status.get('raw_mem_rx_bytes')} "
         f"target={status.get('raw_mem_target_bytes')} auto_stop={status.get('raw_mem_auto_stop')} "
@@ -3374,6 +3418,8 @@ def la_capture_raw_buffer(args):
 
     ctrl_la_raw_mem_release(dev)
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
+    ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
+                              args.rx_sample_edge)
     ctrl_la_raw_mem_set_target(dev, target_bytes, True)
     ctrl_la_raw_mem_set_rx_bytes(dev, args.rx_bytes)
     ctrl_la_raw_mem_set_direct_buffer(dev, payload_bytes)
@@ -3441,6 +3487,9 @@ def la_capture_raw_buffer(args):
         "raw-buffer-summary:",
         f"data_width={data_width}",
         f"layout={layout_name}",
+        f"rx_clock={args.rx_clock}",
+        f"rx_clk_gpio={args.rx_clk_gpio if args.rx_clock == 'external' else -1}",
+        f"rx_sample_edge={args.rx_sample_edge}",
         f"sample_rate_hz={status.get('sample_rate_hz')}",
         f"theoretical={rate3(status.get('raw_mem_theoretical_bytes_per_sec'))}",
         f"callback_window={rate3(status.get('raw_mem_callback_window_bytes_per_sec'))}",
@@ -4648,6 +4697,12 @@ def main():
     parser.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
                         default=4096,
                         help="PARLIO receive size for la-bench-raw-mem only")
+    parser.add_argument("--rx-clock", choices=("internal", "external"), default="internal",
+                        help="raw-memory capture clock source")
+    parser.add_argument("--rx-clk-gpio", type=int, default=16,
+                        help="external raw-memory RX clock input GPIO")
+    parser.add_argument("--rx-sample-edge", choices=("neg", "pos"), default="neg",
+                        help="sample edge for external raw-memory RX clock")
     parser.add_argument("--data-width", type=int, choices=(8, 16),
                         help="benchmark-only PARLIO data width for raw-memory capture")
     parser.add_argument("--raw-layout", choices=sorted(LA_RLE_LAYOUTS),

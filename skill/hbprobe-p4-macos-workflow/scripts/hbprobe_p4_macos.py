@@ -248,14 +248,25 @@ def flash_current_cmd(args: argparse.Namespace) -> int:
         time.sleep(1.0)
     run_idf_shell("idf.py build", cwd=HBPROBE_DIR)
     port = wait_rom_port(args.port, args.poll_seconds)
-    command = "cd build && " + shlex.join([
+    base = [
         "python", "-m", "esptool", "--chip", "esp32p4",
         "-p", port, "-b", str(args.baud),
+    ]
+    command = "cd build && " + shlex.join([
+        *base,
         "--before", "no-reset",
         "--after", "no-reset",
         "write-flash", "@flash_args",
     ])
-    run_idf_shell(command, cwd=HBPROBE_DIR)
+    result = run_idf_shell(command, cwd=HBPROBE_DIR, check=False)
+    if result.returncode != 0:
+        command = "cd build && " + shlex.join([
+            *base,
+            "--before", "usb-reset",
+            "--after", "no-reset",
+            "write-flash", "@flash_args",
+        ])
+        run_idf_shell(command, cwd=HBPROBE_DIR)
     reset_args = argparse.Namespace(
         port=port,
         timeout_ms=args.timeout_ms,
@@ -566,6 +577,213 @@ def walking16_capture_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def gray_to_binary(value: int, bits: int) -> int:
+    mask = (1 << bits) - 1
+    value &= mask
+    out = value
+    while value:
+        value >>= 1
+        out ^= value
+    return out & mask
+
+
+def analyze_counter16_sequence(values: list[int], pattern: str,
+                               skip_samples: int,
+                               skip_tail_samples: int,
+                               decode_mode: str = "all",
+                               clock_channel: int = 15,
+                               clock_edge: str = "rising") -> dict[str, object]:
+    if skip_tail_samples:
+        window = values[skip_samples:-skip_tail_samples]
+    else:
+        window = values[skip_samples:]
+
+    bits = 16
+    bit_match = re.search(r"(?:counter|gray)(1[45])clk", pattern)
+    if bit_match:
+        bits = int(bit_match.group(1))
+    mask = (1 << bits) - 1
+    source_count = len(window)
+    selected_samples: list[int] = []
+    selected_source_indices: list[int] = []
+    if decode_mode == "clock-edge":
+        if not 0 <= clock_channel < 16:
+            fail("--clock-channel must be in 0..15")
+        if len(window) >= 2:
+            prev = (window[0] >> clock_channel) & 1
+            for offset, sample in enumerate(window[1:], 1):
+                cur = (sample >> clock_channel) & 1
+                matched = ((clock_edge == "rising" and prev == 0 and cur == 1) or
+                           (clock_edge == "falling" and prev == 1 and cur == 0) or
+                           (clock_edge == "either" and prev != cur))
+                if matched:
+                    selected_samples.append(sample)
+                    selected_source_indices.append(skip_samples + offset)
+                prev = cur
+    else:
+        selected_samples = list(window)
+        selected_source_indices = list(range(skip_samples, skip_samples + len(window)))
+
+    decoded = [
+        gray_to_binary(value, bits) if pattern.startswith("gray")
+        else (value & mask)
+        for value in selected_samples
+    ]
+    errors: list[dict[str, int]] = []
+    duplicates = 0
+    skips = 0
+    backwards = 0
+    for idx, (prev, cur) in enumerate(zip(decoded, decoded[1:]), 1):
+        delta = (cur - prev) & mask
+        if delta != 1:
+            if delta == 0:
+                duplicates += 1
+            elif delta < (1 << (bits - 1)):
+                skips += 1
+            else:
+                backwards += 1
+            if len(errors) < 32:
+                errors.append({
+                    "sample": selected_source_indices[idx] if idx < len(selected_source_indices) else 0,
+                    "prev": prev,
+                    "actual": cur,
+                    "expected": (prev + 1) & mask,
+                    "delta": delta,
+                    "raw_prev": selected_samples[idx - 1] & 0xFFFF,
+                    "raw_actual": selected_samples[idx] & 0xFFFF,
+                })
+    return {
+        "samples_analyzed": len(decoded),
+        "source_samples_analyzed": source_count,
+        "decode_mode": decode_mode,
+        "clock_channel": clock_channel,
+        "clock_edge": clock_edge,
+        "first_decoded": decoded[0] if decoded else 0,
+        "last_decoded": decoded[-1] if decoded else 0,
+        "error_count": len(errors) + max(0, duplicates + skips + backwards - len(errors)),
+        "duplicate_count": duplicates,
+        "skip_count": skips,
+        "backward_count": backwards,
+        "first_errors": errors,
+    }
+
+
+def counter16_clocked_capture_cmd(args: argparse.Namespace) -> int:
+    if args.reset_first:
+        force_reboot_to_app(args)
+    elif status_cmd(args) != 0:
+        reset_to_app_cmd(args)
+
+    rates = [int(item.strip()) for item in args.clock_hz.split(",") if item.strip()]
+    if not rates:
+        fail("--clock-hz did not contain any rate")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = REPO / "capture" / "la_counter16_clocked_20260617"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    converter = REPO / "skill" / "sr_to_dsview_fast.py"
+    results = []
+    decode_mode = args.decode_mode
+    if decode_mode == "auto":
+        decode_mode = "clock-edge" if (
+            args.pattern in ("counter15clk", "gray15clk", "counter14clk", "gray14clk") and
+            args.rx_clock == "internal"
+        ) else "all"
+
+    for rate in rates:
+        if args.prefix:
+            prefix = f"{args.prefix}_{rate // 1000000}mhz" if len(rates) > 1 else args.prefix
+        else:
+            prefix = f"{args.pattern}_{rate // 1000000}mhz_{stamp}"
+        raw = out_dir / f"{prefix}_raw.bin"
+        sr = out_dir / f"{prefix}_{rate // 1000000}msps.sr"
+        dsl = sr.with_suffix(".dsl")
+        analysis_json = out_dir / f"{prefix}_analysis.json"
+
+        try:
+            bulk_cmd([
+                "la-hw-pattern-start",
+                "--hw-kind", args.pattern,
+                "--base-hz", str(rate),
+                "--timeout-ms", str(args.timeout_ms),
+            ])
+            bulk_cmd([
+                "la-capture-raw-buffer",
+                "--sample-rate", str(rate),
+                "--payload-bytes", str(args.payload_bytes),
+                "--target-bytes", str(args.target_bytes),
+                "--rx-bytes", str(args.rx_bytes),
+                "--rx-clock", args.rx_clock,
+                "--rx-clk-gpio", str(args.rx_clk_gpio),
+                "--rx-sample-edge", args.rx_sample_edge,
+                "--read-window", "first",
+                "--read-all",
+                "--output", str(raw),
+                "--sr-output", str(sr),
+                "--timeout-ms", str(args.timeout_ms),
+                "--quiet",
+            ], check=True)
+        finally:
+            bulk_cmd(["la-hw-pattern-stop", "--timeout-ms", str(args.timeout_ms)],
+                     check=False)
+
+        sample_rate, values = read_sr_logic_samples(sr)
+        analysis = analyze_counter16_sequence(values, args.pattern,
+                                              args.skip_samples,
+                                              args.skip_tail_samples,
+                                              decode_mode,
+                                              args.clock_channel,
+                                              args.clock_edge)
+        result = {
+            "pattern": args.pattern,
+            "clock_hz": rate,
+            "sample_rate_hz": sample_rate,
+            "raw": str(raw),
+            "sr": str(sr),
+            "dsl": str(dsl),
+            "rx_clk_gpio": args.rx_clk_gpio,
+            "rx_clock": args.rx_clock,
+            "rx_sample_edge": args.rx_sample_edge,
+            "skip_samples": args.skip_samples,
+            "skip_tail_samples": args.skip_tail_samples,
+            **analysis,
+        }
+        analysis_json.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
+                                 encoding="utf-8")
+        if converter.exists():
+            run_print([sys.executable, str(converter), str(sr), "-o", str(dsl), "--force"])
+
+        print(
+            "counter16-clocked-summary:",
+            f"pattern={args.pattern}",
+            f"clock_hz={rate}",
+            f"sample_rate={sample_rate}",
+            f"samples={analysis['samples_analyzed']}",
+            f"source_samples={analysis['source_samples_analyzed']}",
+            f"decode={analysis['decode_mode']}",
+            f"errors={analysis['error_count']}",
+            f"dups={analysis['duplicate_count']}",
+            f"skips={analysis['skip_count']}",
+            f"back={analysis['backward_count']}",
+            f"first=0x{analysis['first_decoded']:04x}",
+            f"last=0x{analysis['last_decoded']:04x}",
+            f"sr={sr}",
+            f"dsl={dsl}",
+            f"analysis={analysis_json}",
+        )
+        results.append(result)
+
+    total_errors = sum(int(item["error_count"]) for item in results)
+    summary = out_dir / f"{args.pattern}_clocked_sweep_{stamp}.json"
+    summary.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n",
+                       encoding="utf-8")
+    print(f"counter16-clocked-sweep={summary}")
+    if total_errors > args.max_errors:
+        fail(f"counter/gray clocked sweep failed: errors={total_errors}", code=3)
+    print("counter/gray clocked sweep PASS")
+    return 0
+
+
 def pwm_gap_check_cmd(args: argparse.Namespace) -> int:
     if args.reset_first:
         force_reboot_to_app(args)
@@ -676,6 +894,35 @@ def build_parser() -> argparse.ArgumentParser:
     walking.set_defaults(reset_first=True)
     walking.add_argument("--prefix")
     walking.set_defaults(func=walking16_capture_cmd)
+
+    clocked = sub.add_parser("counter16-clocked-capture",
+                             help="run source-clocked 16-bit counter/gray raw-buffer capture")
+    clocked.add_argument("--pattern",
+                         choices=("counter16", "gray16", "counter15clk", "gray15clk",
+                                  "counter14clk", "gray14clk"),
+                         default="gray15clk")
+    clocked.add_argument("--clock-hz", default="5000000,10000000,20000000,40000000",
+                         help="comma-separated TX/RX clock rates to sweep")
+    clocked.add_argument("--payload-bytes", type=int, default=4 * 1024 * 1024)
+    clocked.add_argument("--target-bytes", type=int, default=1 * 1024 * 1024)
+    clocked.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
+                         default=32768)
+    clocked.add_argument("--rx-clock", choices=("internal", "external"), default="external")
+    clocked.add_argument("--rx-clk-gpio", type=int, default=16)
+    clocked.add_argument("--rx-sample-edge", choices=("neg", "pos"), default="neg")
+    clocked.add_argument("--decode-mode", choices=("auto", "all", "clock-edge"),
+                         default="auto")
+    clocked.add_argument("--clock-channel", type=int, default=15)
+    clocked.add_argument("--clock-edge", choices=("rising", "falling", "either"),
+                         default="rising")
+    clocked.add_argument("--skip-samples", type=int, default=2048)
+    clocked.add_argument("--skip-tail-samples", type=int, default=1024)
+    clocked.add_argument("--max-errors", type=int, default=0)
+    clocked.add_argument("--no-reset-first", dest="reset_first", action="store_false",
+                         help="do not reboot to a clean app before capture")
+    clocked.set_defaults(reset_first=True)
+    clocked.add_argument("--prefix")
+    clocked.set_defaults(func=counter16_clocked_capture_cmd)
 
     pwm_gap = sub.add_parser("pwm-gap-check", help="run PWM raw-buffer capture and check D2/D3 continuity")
     pwm_gap.add_argument("--base-hz", type=int, default=20_000_000)

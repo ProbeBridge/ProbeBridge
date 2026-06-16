@@ -103,6 +103,7 @@
 #define HBPROBE_REQ_LA_PRLE_BENCH_READ               0x65
 #define HBPROBE_REQ_LA_PRLE_STREAM_START             0x66
 #define HBPROBE_REQ_LA_PRLE_STREAM_STOP              0x67
+#define HBPROBE_REQ_LA_RAW_MEM_SET_CLOCK             0x68
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {

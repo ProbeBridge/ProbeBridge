@@ -37,7 +37,11 @@ Counter12 pattern mapping:
 - `GPIO14 -> LA13 / GPIO53`
 - `GPIO15 -> LA14 / GPIO54`
 - `GPIO12 -> LA15 / GPIO11`
-- `GPIO23` is reserved for RX clock output.
+- `GPIO23` is reserved for internal RX clock output.
+- Source-clocked counter/gray tests use `GPIO17 -> GPIO16` for TX clock to RX external clock.
+- For `counter15clk` / `gray15clk`, `GPIO17` is also connected to LA15 / `GPIO11`.
+  In these modes firmware does not drive `GPIO12` as D15 data; D0..D14 carry the counter/gray value and D15 is the sample clock monitor.
+- `counter14clk` / `gray14clk` use the same wiring but keep the pattern payload in internal DMA RAM for high-speed source validation; D0..D13 carry data and D14 is fixed.
 
 ## Common Commands
 
@@ -94,6 +98,23 @@ Run the current Task0 PWM direct raw-buffer gap check:
 ```bash
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py pwm-gap-check
 ```
+
+Run source-clocked 15-bit gray/counter validation:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py counter16-clocked-capture --pattern gray15clk
+```
+
+For the internal-RAM high-speed source sanity check:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py counter16-clocked-capture --pattern gray14clk --clock-hz 20000000,40000000
+```
+
+Default wiring is `GPIO17 -> GPIO16` and `GPIO17 -> LA15/GPIO11`. The default
+capture path uses raw-buffer direct PSRAM mode with external RX clock. Use
+`--rx-clock internal --decode-mode clock-edge` when validating D15 edge decoding
+with an oversampling clock.
 
 This command reboots the P4 back to the app first by default. That is intentional: direct raw-buffer setup needs a clean internal DMA heap, and earlier LA/PRLE runs can leave the heap fragmented enough to make the setup fail before sampling. The default payload is larger than the target so late callbacks after the target do not overwrite the logical readback window. Avoid using an 8MB direct payload for this quick check until the no-callback large-descriptor case is investigated.
 
