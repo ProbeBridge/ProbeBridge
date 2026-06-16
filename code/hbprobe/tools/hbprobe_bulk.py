@@ -36,6 +36,9 @@ INTERFACE_DAP = 2
 INTERFACE_BRIDGE = 3
 INTERFACE_LA = 4
 
+LA_RAW_DIRECT_DEFAULT_PAYLOAD_BYTES = 4 * 1024 * 1024
+LA_RAW_DIRECT_STOP_GUARD_BYTES = 3 * 1024 * 1024
+
 REQ_SET_MODE = 0x01
 REQ_RESET = 0x02
 REQ_GET_STATS = 0x03
@@ -3553,9 +3556,19 @@ def la_capture_auto(args):
                                    raw_bytes_per_sample)
         requested_target &= ~63
         raw_payload_bytes = int(raw_args.payload_bytes)
-        raw_stop_guard_bytes = max(64, int(raw_args.rx_bytes))
+        raw_stop_guard_bytes = max(
+            int(getattr(raw_args, "raw_stop_guard_bytes",
+                        LA_RAW_DIRECT_STOP_GUARD_BYTES)),
+            int(raw_args.rx_bytes),
+            64,
+        )
         raw_safe_target_bytes = max(0, raw_payload_bytes - raw_stop_guard_bytes) & ~63
         raw_psram_full_overflow = 0
+        if raw_safe_target_bytes <= 0:
+            raise SystemExit(
+                "high-entropy raw-buffer payload is too small for the configured stop guard: "
+                f"payload_bytes={raw_payload_bytes} guard_bytes={raw_stop_guard_bytes}"
+            )
         if requested_target > raw_safe_target_bytes:
             raw_args.target_bytes = raw_safe_target_bytes
             raw_psram_full_overflow = 1
@@ -4524,8 +4537,8 @@ def main():
                         help="GDMA priority for psram-dma-ring-bench")
     parser.add_argument("--weight", type=int, default=0,
                         help="GDMA arbitration weight for psram-dma-ring-bench")
-    parser.add_argument("--payload-bytes", type=int, default=8 * 1024 * 1024,
-                        help="direct PSRAM payload size for la-bench-gpio-trigger capture mode")
+    parser.add_argument("--payload-bytes", type=int, default=LA_RAW_DIRECT_DEFAULT_PAYLOAD_BYTES,
+                        help="direct PSRAM payload size for raw-buffer capture modes")
     parser.add_argument("--target-bytes", type=lambda value: int(value, 0), default=0,
                         help="auto-stop target bytes for la-bench-raw-mem")
     parser.add_argument("--auto-stop", action="store_true",
@@ -4596,6 +4609,9 @@ def main():
                         help="bytes captured by la-capture-auto before choosing PRLE or raw-buffer")
     parser.add_argument("--entropy-threshold-x1000", type=int, default=1500,
                         help="la-capture-auto treats PRLE ratio at or below this value as high entropy")
+    parser.add_argument("--raw-stop-guard-bytes", type=lambda value: int(value, 0),
+                        default=LA_RAW_DIRECT_STOP_GUARD_BYTES,
+                        help="guard bytes left unused in high-entropy direct raw-buffer auto mode")
     parser.add_argument("--max-error-pct", type=float, default=5.0,
                         help="maximum per-channel validation error percentage")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
