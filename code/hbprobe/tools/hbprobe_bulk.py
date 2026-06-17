@@ -214,7 +214,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 77)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 177) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 228) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -314,6 +314,35 @@ LA_PRLE_BENCH_KEYS = (
     "direct_block_worker0_pending", "direct_block_worker1_pending",
     "direct_block_worker0_queue_high_watermark",
     "direct_block_worker1_queue_high_watermark",
+    "cache_counter_enabled", "cache_counter_overflow_count",
+    "cache_entropy_count", "cache_entropy_l1_hit",
+    "cache_entropy_l1_miss", "cache_entropy_l2_hit",
+    "cache_entropy_l2_miss", "cache_entropy_l2_rd",
+    "cache_entropy_l2_wr",
+    "cache_rle_emit_count", "cache_rle_emit_l1_hit",
+    "cache_rle_emit_l1_miss", "cache_rle_emit_l2_hit",
+    "cache_rle_emit_l2_miss", "cache_rle_emit_l2_rd",
+    "cache_rle_emit_l2_wr",
+    "cache_raw_emit_count", "cache_raw_emit_l1_hit",
+    "cache_raw_emit_l1_miss", "cache_raw_emit_l2_hit",
+    "cache_raw_emit_l2_miss", "cache_raw_emit_l2_rd",
+    "cache_raw_emit_l2_wr",
+    "cache_stage_copy_count", "cache_stage_copy_l1_hit",
+    "cache_stage_copy_l1_miss", "cache_stage_copy_l2_hit",
+    "cache_stage_copy_l2_miss", "cache_stage_copy_l2_rd",
+    "cache_stage_copy_l2_wr",
+    "cache_psram_writer_count", "cache_psram_writer_l1_hit",
+    "cache_psram_writer_l1_miss", "cache_psram_writer_l2_hit",
+    "cache_psram_writer_l2_miss", "cache_psram_writer_l2_rd",
+    "cache_psram_writer_l2_wr",
+    "cache_final_msync_count", "cache_final_msync_l1_hit",
+    "cache_final_msync_l1_miss", "cache_final_msync_l2_hit",
+    "cache_final_msync_l2_miss", "cache_final_msync_l2_rd",
+    "cache_final_msync_l2_wr",
+    "cache_group_raw_append_count", "cache_group_raw_append_l1_hit",
+    "cache_group_raw_append_l1_miss", "cache_group_raw_append_l2_hit",
+    "cache_group_raw_append_l2_miss", "cache_group_raw_append_l2_rd",
+    "cache_group_raw_append_l2_wr",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
@@ -2197,6 +2226,7 @@ def la_parlio_rle_psram_bench(args):
     if mode_value in (LA_PRLE_MODES["direct-internal-pair"],
                       LA_PRLE_MODES["direct-internal-block"]):
         ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
+    ctrl_la_prle_bench_config(dev, 6, 1 if args.cache_counters else 0)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     stream_stats = None
@@ -2449,6 +2479,24 @@ def la_parlio_rle_psram_bench(args):
         f"compact_moves={status.get('profile_compact_memmove_count')}",
         f"compact_bytes={status.get('profile_compact_memmove_bytes')}",
     )
+    if int(status.get("cache_counter_enabled") or 0) or args.cache_counters:
+        print(
+            "prle-cache:",
+            f"enabled={status.get('cache_counter_enabled')}",
+            f"overflow={status.get('cache_counter_overflow_count')}",
+            "format=label:count l1=hit/miss/hit_x1000 "
+            "l2=hit/miss/hit_x1000 ext_rd/wr",
+        )
+        for prefix, label in (
+            ("entropy", "entropy"),
+            ("rle_emit", "rle"),
+            ("raw_emit", "raw"),
+            ("stage_copy", "stage_copy"),
+            ("psram_writer", "psram_writer"),
+            ("final_msync", "final_msync"),
+            ("group_raw_append", "group_raw"),
+        ):
+            print("prle-cache-scope:", prle_cache_scope_line(status, prefix, label))
     print(
         "prle-memory:",
         f"psram_ring={status.get('psram_buffer_bytes')}",
@@ -4611,6 +4659,29 @@ def hz3(value):
     return f"{value} Hz, {value / 1_000_000:.3f} MHz"
 
 
+def cache_hit_x1000(hit, miss):
+    hit = int(hit or 0)
+    miss = int(miss or 0)
+    total = hit + miss
+    return (hit * 1000) // total if total else 0
+
+
+def prle_cache_scope_line(status, prefix, label):
+    count = int(status.get(f"cache_{prefix}_count") or 0)
+    l1_hit = int(status.get(f"cache_{prefix}_l1_hit") or 0)
+    l1_miss = int(status.get(f"cache_{prefix}_l1_miss") or 0)
+    l2_hit = int(status.get(f"cache_{prefix}_l2_hit") or 0)
+    l2_miss = int(status.get(f"cache_{prefix}_l2_miss") or 0)
+    l2_rd = int(status.get(f"cache_{prefix}_l2_rd") or 0)
+    l2_wr = int(status.get(f"cache_{prefix}_l2_wr") or 0)
+    return (
+        f"{label}:count={count} "
+        f"l1={l1_hit}/{l1_miss}/{cache_hit_x1000(l1_hit, l1_miss)} "
+        f"l2={l2_hit}/{l2_miss}/{cache_hit_x1000(l2_hit, l2_miss)} "
+        f"ext_rd/wr={l2_rd}/{l2_wr}"
+    )
+
+
 def raw_mem_format_from_args(args, default_data_width=16, default_layout="16x4"):
     data_width = args.data_width if args.data_width is not None else default_data_width
     layout_name = args.raw_layout if args.raw_layout is not None else default_layout
@@ -5284,6 +5355,8 @@ def main():
                         help="per-endpoint host bulk read timeout for PRLE USB stream")
     parser.add_argument("--stream-drain-seconds", type=float, default=2.0,
                         help="time to drain PRLE USB stream after capture stop")
+    parser.add_argument("--cache-counters", action="store_true",
+                        help="enable ESP32-P4 L1/L2 DBUS cache counters for PRLE hot scopes")
     parser.add_argument("--prle-output",
                         help="write streamed fixed-size PRLE PSRAM blocks in sequence order")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
