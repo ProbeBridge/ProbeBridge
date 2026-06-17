@@ -544,16 +544,35 @@ static void HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) hbprobe_swd_dedicated
   (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK)
 #define DEDIC_OUT_STATE(base, swdio_level)                                      \
   ((base) | (((swdio_level) & 1U) ? HBPROBE_DEDIC_SWDIO_MASK : 0U))
+/*
+ * Zero-delay SWD still needs a balanced low half-cycle. Without this padding,
+ * the high half absorbs the next bit's shift/branch/decode work and SWCLK duty
+ * becomes visibly high-heavy. Keep this fixed until LA phase data says
+ * otherwise, then tune it before changing requested SWD frequency.
+ */
+#define HBPROBE_SWD_NODELAY_LOW_PAD_ASM                                         \
+  "addi x0, x0, 0\n"                                                            \
+  "addi x0, x0, 0\n"                                                            \
+  "addi x0, x0, 0\n"                                                            \
+  "addi x0, x0, 0\n"                                                            \
+  "addi x0, x0, 0\n"
+static inline void HBPROBE_SWD_HOT_ATTR __attribute__((always_inline))
+hbprobe_swd_nodelay_low_pad(void)
+{
+  asm volatile (HBPROBE_SWD_NODELAY_LOW_PAD_ASM ::: "memory");
+}
 #define DEDIC_WRITE_BIT_NODELAY(bit, level, base) do {                          \
   uint32_t _swdio_bit = (bit) & 1U;                                             \
   uint32_t _out_low = DEDIC_OUT_STATE((base), _swdio_bit);                      \
   hbprobe_dedicated_write_all(_out_low);                                        \
+  hbprobe_swd_nodelay_low_pad();                                                \
   hbprobe_dedicated_write_all(_out_low | HBPROBE_DEDIC_SWCLK_MASK);             \
   (level) = _swdio_bit;                                                         \
 } while (0)
 #define DEDIC_CLOCK_CYCLE_NODELAY(base, level) do {                             \
   uint32_t _out_low = DEDIC_OUT_STATE((base), (level));                         \
   hbprobe_dedicated_write_all(_out_low);                                        \
+  hbprobe_swd_nodelay_low_pad();                                                \
   hbprobe_dedicated_write_all(_out_low | HBPROBE_DEDIC_SWCLK_MASK);             \
 } while (0)
 #define DEDIC_READ_BIT_NODELAY(bit, base, level) do {                           \
@@ -561,6 +580,7 @@ static void HBPROBE_SWD_HOT_ATTR __attribute__((noinline)) hbprobe_swd_dedicated
   uint32_t _swdio_raw;                                                          \
   hbprobe_dedicated_write_all(_out_low);                                        \
   _swdio_raw = hbprobe_dedicated_read_in();                                     \
+  hbprobe_swd_nodelay_low_pad();                                                \
   hbprobe_dedicated_write_all(_out_low | HBPROBE_DEDIC_SWCLK_MASK);             \
   bit = (_swdio_raw >> HBPROBE_DEDIC_SWDIO_CH) & 1U;                            \
 } while (0)
@@ -584,28 +604,39 @@ hbprobe_swd_parity_inline(uint32_t value)
 static inline uint32_t HBPROBE_SWD_HOT_ATTR __attribute__((always_inline))
 hbprobe_swd_write_lsb_bits_nodelay(uint32_t bits, uint32_t count, uint32_t out_base)
 {
+  const uint32_t original_bits = bits;
+  const uint32_t original_count = count;
   uint32_t low;
-  uint32_t last;
+  uint32_t high;
+  uint32_t next;
+  uint32_t next_low;
 
   asm volatile (
-    "1:\n"
-    "andi %[last], %[bits], 1\n"
-    "slli %[low], %[last], 1\n"
+    "andi %[next], %[bits], 1\n"
+    "slli %[low], %[next], 1\n"
     "or %[low], %[low], %[base]\n"
-    "csrw 0x805, %[low]\n"
-    "ori %[low], %[low], 1\n"
+    "1:\n"
     "csrw 0x805, %[low]\n"
     "srli %[bits], %[bits], 1\n"
     "addi %[count], %[count], -1\n"
+    "andi %[next], %[bits], 1\n"
+    "slli %[next_low], %[next], 1\n"
+    "or %[next_low], %[next_low], %[base]\n"
+    "ori %[high], %[low], 1\n"
+    HBPROBE_SWD_NODELAY_LOW_PAD_ASM
+    "mv %[low], %[next_low]\n"
+    "csrw 0x805, %[high]\n"
     "bnez %[count], 1b\n"
     : [bits] "+r" (bits),
       [count] "+r" (count),
       [low] "=&r" (low),
-      [last] "=&r" (last)
+      [high] "=&r" (high),
+      [next] "=&r" (next),
+      [next_low] "=&r" (next_low)
     : [base] "r" (out_base)
     : "memory");
 
-  return last & 1U;
+  return (original_bits >> (original_count - 1U)) & 1U;
 }
 
 static inline uint32_t HBPROBE_SWD_HOT_ATTR __attribute__((always_inline))
@@ -620,6 +651,7 @@ hbprobe_swd_read_lsb32_nodelay(uint32_t out_low, uint32_t out_high)
     "1:\n"
     "csrw 0x805, %[low]\n"
     "csrr %[raw], 0x804\n"
+    HBPROBE_SWD_NODELAY_LOW_PAD_ASM
     "csrw 0x805, %[high]\n"
     "andi %[raw], %[raw], 2\n"
     "slli %[raw], %[raw], 30\n"
