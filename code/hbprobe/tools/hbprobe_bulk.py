@@ -210,7 +210,7 @@ LA_PACK_BENCH_FMT = "<" + ("I" * 22)
 LA_PACK_BENCH_MAGIC = 0x4C41504B
 LA_RLE_BENCH_FMT = "<" + ("I" * 63)
 LA_RLE_BENCH_MAGIC = 0x4C415242
-LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
+LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 77)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
@@ -1006,6 +1006,13 @@ def ctrl_la_word_rle_bench(dev, timeout_ms=None):
         "word_path_id", "transform_match", "transform_mismatch_index",
         "transform_expected", "transform_actual", "dma2d_descriptor_count",
         "dma2d_pbyte", "dma2d_mb_size",
+        "frame_current_avg_us", "frame_current_max_us",
+        "frame_current_total_us", "frame_exact_avg_us",
+        "frame_exact_max_us", "frame_exact_total_us",
+        "frame_exact_plan_avg_us", "frame_exact_plan_max_us",
+        "frame_exact_emit_avg_us", "frame_exact_emit_max_us",
+        "frame_current_len", "frame_exact_len",
+        "frame_exact_speedup_x1000",
     )
     return dict(zip(keys, values))
 
@@ -3467,6 +3474,7 @@ def la_word_rle_bench(args):
         "pair-word-direct": 7,
         "pair-word-direct-dual-entropy": 8,
         "cpu-channel-major-pack": 9,
+        "prle-pair-frame-ab": 10,
     }
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
@@ -3508,6 +3516,32 @@ def la_word_rle_bench(args):
         f"channel_bytes={info['channel_bytes']} word_bytes={info['word_bytes']} "
         f"words/ch={info['word_count_per_channel']} total_words={info['total_words']}"
     )
+    if args.word_path == "prle-pair-frame-ab":
+        print(
+            f"prle-frame-ab pairs rle={info['rle_channel_count']} "
+            f"mask=0x{info['rle_channel_mask']:02x} raw={info['raw_channel_count']} "
+            f"mask=0x{info['raw_channel_mask']:02x} "
+            f"payload raw={info['raw_payload_len']}B "
+            f"frame_current={info['frame_current_len']}B "
+            f"frame_exact={info['frame_exact_len']}B "
+            f"ratio={info['compression_ratio_x1000'] / 1000:.3f}x"
+        )
+        print(
+            "prle-frame-ab timing "
+            f"current_compact={info['frame_current_avg_us']}/"
+            f"{info['frame_current_max_us']}us "
+            f"exact_two_pass={info['frame_exact_avg_us']}/"
+            f"{info['frame_exact_max_us']}us "
+            f"exact_plan={info['frame_exact_plan_avg_us']}/"
+            f"{info['frame_exact_plan_max_us']}us "
+            f"exact_emit={info['frame_exact_emit_avg_us']}/"
+            f"{info['frame_exact_emit_max_us']}us "
+            f"speedup={info['frame_exact_speedup_x1000'] / 1000:.3f}x "
+            f"interval={info['block_interval_us']}us "
+            f"margin={info['realtime_margin_x1000'] / 1000:.3f}x "
+            f"match={info['transform_match']}"
+        )
+        return
     logical_lanes = info["rle_channel_count"] + info["raw_channel_count"]
     if logical_lanes == 0:
         logical_lanes = info["active_channels"]
@@ -5081,7 +5115,8 @@ def main():
                                  "group-word-direct-dual-entropy",
                                  "pair-word-direct",
                                  "pair-word-direct-dual-entropy",
-                                 "cpu-channel-major-pack"),
+                                 "cpu-channel-major-pack",
+                                 "prle-pair-frame-ab"),
                         default="channel-major-direct",
                         help="word-RLE benchmark path")
     parser.add_argument("--skip-capture", action="store_true",

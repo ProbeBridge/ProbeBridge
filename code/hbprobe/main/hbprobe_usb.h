@@ -796,6 +796,19 @@ typedef struct __attribute__((packed)) {
     uint32_t dma2d_descriptor_count;
     uint32_t dma2d_pbyte;
     uint32_t dma2d_mb_size;
+    uint32_t frame_current_avg_us;
+    uint32_t frame_current_max_us;
+    uint32_t frame_current_total_us;
+    uint32_t frame_exact_avg_us;
+    uint32_t frame_exact_max_us;
+    uint32_t frame_exact_total_us;
+    uint32_t frame_exact_plan_avg_us;
+    uint32_t frame_exact_plan_max_us;
+    uint32_t frame_exact_emit_avg_us;
+    uint32_t frame_exact_emit_max_us;
+    uint32_t frame_current_len;
+    uint32_t frame_exact_len;
+    uint32_t frame_exact_speedup_x1000;
 } hbprobe_la_word_rle_bench_info_t;
 
 #define HBPROBE_LA_WORD_RLE_BENCH_MAGIC 0x4C415752u
