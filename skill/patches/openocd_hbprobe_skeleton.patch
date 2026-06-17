@@ -1,0 +1,205 @@
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -128,6 +128,7 @@ m4_define([USB1_ADAPTERS],
+ 	[[[ftdi], [MPSSE mode of FTDI based devices], [FTDI]],
+ 	[[ftdi_cjtag], [cJTAG (OScan1, JScan3) tunneled thru MPSSE], [FTDI_CJTAG]],
+ 	[[ch347], [CH347 based devices], [CH347]],
++	[[hbprobe], [HBProbe vendor fast SWD adapter], [HBPROBE]],
+ 	[[stlink], [ST-Link Programmer], [HLADAPTER_STLINK]],
+ 	[[ti_icdi], [TI ICDI JTAG Programmer], [HLADAPTER_ICDI]],
+ 	[[ulink], [Keil ULINK JTAG Programmer], [ULINK]],
+diff --git a/doc/openocd.texi b/doc/openocd.texi
+--- a/doc/openocd.texi
++++ b/doc/openocd.texi
+@@ -3172,6 +3172,13 @@ As a configuration command, it can be used only before 'init'.
+ @end deffn
+ @end deffn
+ 
++@deffn {Interface Driver} {hbprobe}
++HBProbe vendor fast-SWD adapter.
++This driver uses the HBProbe vendor bulk protocol instead of CMSIS-DAP
++commands. It is intended for adapters that expose a native queued SWD
++bitstream engine. It currently supports SWD only.
++@end deffn
++
+ @deffn {Interface Driver} {kitprog}
+ This driver is for Cypress Semiconductor's KitProg adapters. The KitProg is an
+ SWD-only adapter that is designed to be used with Cypress's PSoC and PRoC device
+diff --git a/src/jtag/drivers/Makefile.am b/src/jtag/drivers/Makefile.am
+--- a/src/jtag/drivers/Makefile.am
++++ b/src/jtag/drivers/Makefile.am
+@@ -71,6 +71,9 @@ endif
+ if FTDI
+ DRIVERFILES += %D%/ftdi.c %D%/mpsse.c
+ endif
++if HBPROBE
++DRIVERFILES += %D%/hbprobe.c
++endif
+ if LINUXGPIOD
+ DRIVERFILES += %D%/linuxgpiod.c
+ endif
+diff --git a/src/jtag/drivers/hbprobe.c b/src/jtag/drivers/hbprobe.c
+new file mode 100644
+--- /dev/null
++++ b/src/jtag/drivers/hbprobe.c
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Copyright (C) 2026 ProbeBridge
++ */
++
++#ifdef HAVE_CONFIG_H
++#include "config.h"
++#endif
++
++#include <assert.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++#include <jtag/interface.h>
++#include <jtag/swd.h>
++#include <jtag/adapter.h>
++
++static int hbprobe_speed_khz;
++static int hbprobe_queued_retval;
++static bool hbprobe_reported_unimplemented;
++
++static void hbprobe_report_unimplemented_once(void)
++{
++	if (!hbprobe_reported_unimplemented) {
++		LOG_ERROR("HBProbe fast SWD transport is not implemented yet");
++		hbprobe_reported_unimplemented = true;
++	}
++}
++
++static int hbprobe_swd_init(void)
++{
++	hbprobe_queued_retval = ERROR_OK;
++	hbprobe_reported_unimplemented = false;
++	return ERROR_OK;
++}
++
++static int hbprobe_swd_switch_seq(enum swd_special_seq seq)
++{
++	(void)seq;
++
++	hbprobe_report_unimplemented_once();
++	hbprobe_queued_retval = ERROR_FAIL;
++	return ERROR_FAIL;
++}
++
++static void hbprobe_swd_queue_cmd(uint8_t cmd, uint32_t *dst,
++	uint32_t data, uint32_t ap_delay_clk)
++{
++	(void)cmd;
++	(void)dst;
++	(void)data;
++	(void)ap_delay_clk;
++
++	hbprobe_report_unimplemented_once();
++	hbprobe_queued_retval = ERROR_FAIL;
++}
++
++static void hbprobe_swd_write_reg(uint8_t cmd, uint32_t value,
++	uint32_t ap_delay_clk)
++{
++	assert(!(cmd & SWD_CMD_RNW));
++	hbprobe_swd_queue_cmd(cmd, NULL, value, ap_delay_clk);
++}
++
++static void hbprobe_swd_read_reg(uint8_t cmd, uint32_t *value,
++	uint32_t ap_delay_clk)
++{
++	assert(cmd & SWD_CMD_RNW);
++	hbprobe_swd_queue_cmd(cmd, value, 0, ap_delay_clk);
++}
++
++static int hbprobe_swd_run_queue(void)
++{
++	int retval = hbprobe_queued_retval;
++
++	hbprobe_queued_retval = ERROR_OK;
++	return retval;
++}
++
++static const struct swd_driver hbprobe_swd = {
++	.init = &hbprobe_swd_init,
++	.switch_seq = &hbprobe_swd_switch_seq,
++	.read_reg = &hbprobe_swd_read_reg,
++	.write_reg = &hbprobe_swd_write_reg,
++	.run = &hbprobe_swd_run_queue,
++};
++
++static int hbprobe_init(void)
++{
++	LOG_INFO("HBProbe fast SWD adapter selected");
++	return ERROR_OK;
++}
++
++static int hbprobe_quit(void)
++{
++	return ERROR_OK;
++}
++
++static int hbprobe_speed(int speed)
++{
++	hbprobe_speed_khz = speed;
++	return ERROR_OK;
++}
++
++static int hbprobe_khz(int khz, int *speed)
++{
++	*speed = khz;
++	return ERROR_OK;
++}
++
++static int hbprobe_speed_div(int speed, int *khz)
++{
++	*khz = speed;
++	return ERROR_OK;
++}
++
++struct adapter_driver hbprobe_adapter_driver = {
++	.name = "hbprobe",
++	.transport_ids = TRANSPORT_SWD,
++	.transport_preferred_id = TRANSPORT_SWD,
++
++	.init = &hbprobe_init,
++	.quit = &hbprobe_quit,
++	.speed = &hbprobe_speed,
++	.khz = &hbprobe_khz,
++	.speed_div = &hbprobe_speed_div,
++
++	.swd_ops = &hbprobe_swd,
++};
+diff --git a/src/jtag/interface.h b/src/jtag/interface.h
+--- a/src/jtag/interface.h
++++ b/src/jtag/interface.h
+@@ -390,3 +390,4 @@ extern struct adapter_driver ftdi_adapter_driver;
+ extern struct adapter_driver gw16012_adapter_driver;
++extern struct adapter_driver hbprobe_adapter_driver;
+ extern struct adapter_driver hl_adapter_driver;
+ extern struct adapter_driver imx_gpio_adapter_driver;
+diff --git a/src/jtag/interfaces.c b/src/jtag/interfaces.c
+--- a/src/jtag/interfaces.c
++++ b/src/jtag/interfaces.c
+@@ -86,6 +86,9 @@ struct adapter_driver *adapter_drivers[] = {
+ #if BUILD_GW16012 == 1
+ 		&gw16012_adapter_driver,
+ #endif
++#if BUILD_HBPROBE == 1
++		&hbprobe_adapter_driver,
++#endif
+ #if BUILD_HLADAPTER == 1
+ 		&hl_adapter_driver,
+ #endif
+diff --git a/tcl/interface/hbprobe.cfg b/tcl/interface/hbprobe.cfg
+new file mode 100644
+--- /dev/null
++++ b/tcl/interface/hbprobe.cfg
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0-or-later
++
++adapter driver hbprobe
++transport select swd

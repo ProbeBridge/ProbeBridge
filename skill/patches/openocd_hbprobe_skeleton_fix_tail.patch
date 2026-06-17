@@ -1,0 +1,10 @@
+diff --git a/src/jtag/drivers/hbprobe.c b/src/jtag/drivers/hbprobe.c
+--- a/src/jtag/drivers/hbprobe.c
++++ b/src/jtag/drivers/hbprobe.c
+@@ -124,3 +124,6 @@ struct adapter_driver hbprobe_adapter_driver = {
+ 	.speed = &hbprobe_speed,
+ 	.khz = &hbprobe_khz,
+ 	.speed_div = &hbprobe_speed_div,
++
++	.swd_ops = &hbprobe_swd,
++};
