@@ -28,6 +28,7 @@ REQ_SET_DAP_PROFILE = 0x08
 REQ_GET_SWD_SPI_STATUS = 0x09
 REQ_SET_SWD_IO_MODE = 0x0A
 REQ_GET_DAP_QUEUE_STATUS = 0x0D
+REQ_GET_DAP_PROFILE_STATUS = 0x1A
 
 DEFAULT_OPENOCD = Path(r"G:\daplink_hs\openocd-hb\install\bin\openocd.exe")
 DEFAULT_SCRIPTS = Path(r"G:\daplink_hs\openocd-hb\install\share\openocd\scripts")
@@ -38,6 +39,7 @@ IO_MODES = {
     "spi-req": 2,
     "spi-rx32": 3,
     "spi-byte": 4,
+    "dedicated": 5,
     "spi-data32": 6,
     "dedic-spi-data32": 7,
     "dedic-spi-data33": 8,
@@ -98,6 +100,37 @@ QUEUE_STATUS_FIELDS = [
     "min_free_count",
 ]
 
+PROFILE_STATUS_FIELDS = [
+    "magic",
+    "version",
+    "enabled",
+    "sample_div",
+    "packet_count",
+    "sampled_packet_count",
+    "packet_inter_count",
+    "packet_inter_min_cycles",
+    "packet_inter_avg_cycles",
+    "packet_inter_max_cycles",
+    "packet_exec_count",
+    "packet_exec_min_cycles",
+    "packet_exec_avg_cycles",
+    "packet_exec_max_cycles",
+    "dap_cmd_count",
+    "dap_cmd_min_cycles",
+    "dap_cmd_avg_cycles",
+    "dap_cmd_max_cycles",
+    "swd_xfer_count",
+    "swd_xfer_min_cycles",
+    "swd_xfer_avg_cycles",
+    "swd_xfer_max_cycles",
+    "swd_gap_count",
+    "swd_gap_min_cycles",
+    "swd_gap_avg_cycles",
+    "swd_gap_max_cycles",
+    "drop_count",
+    "text_enabled",
+]
+
 CUMULATIVE_SPI_FIELDS = [
     "sequence_calls",
     "sequence_ok",
@@ -121,6 +154,17 @@ CUMULATIVE_QUEUE_FIELDS = [
     "execute_fail_count",
     "pop_count",
     "release_count",
+]
+
+CUMULATIVE_PROFILE_FIELDS = [
+    "packet_count",
+    "sampled_packet_count",
+    "packet_inter_count",
+    "packet_exec_count",
+    "dap_cmd_count",
+    "swd_xfer_count",
+    "swd_gap_count",
+    "drop_count",
 ]
 
 
@@ -193,6 +237,10 @@ def get_swd_spi_status(timeout_ms: int = 2000) -> dict[str, int]:
 
 def get_dap_queue_status(timeout_ms: int = 2000) -> dict[str, int]:
     return vendor_in_u32(REQ_GET_DAP_QUEUE_STATUS, QUEUE_STATUS_FIELDS, timeout_ms)
+
+
+def get_dap_profile_status(timeout_ms: int = 2000) -> dict[str, int]:
+    return vendor_in_u32(REQ_GET_DAP_PROFILE_STATUS, PROFILE_STATUS_FIELDS, timeout_ms)
 
 
 def delta_status(after: dict[str, int] | None, before: dict[str, int] | None,
@@ -380,7 +428,7 @@ def main() -> int:
                         help="Backward-compatible shorthand: on=spi-split, off=gpio when --io-mode(s) is absent.")
     parser.add_argument("--io-mode", choices=tuple(IO_MODES), default=None)
     parser.add_argument("--io-modes", default=None,
-                        help="Comma-separated modes: gpio,spi-split,spi-req,spi-rx32,spi-byte.")
+                        help="Comma-separated modes: gpio,dedicated,spi-split,spi-req,spi-rx32,spi-byte.")
     parser.add_argument("--address", type=lambda x: int(x, 0), default=0x24000000)
     parser.add_argument("--size", type=lambda x: int(x, 0), default=256 * 1024)
     parser.add_argument("--out", default=r"skill\swd_spi_rw_benchmark_results.json")
@@ -413,7 +461,7 @@ def main() -> int:
 
         results: list[dict[str, object]] = []
         for mode_name in modes:
-            clocks = [0] if mode_name == "gpio" else spi_khz_values
+            clocks = [0] if mode_name in ("gpio", "dedicated") else spi_khz_values
             for spi_khz in clocks:
                 set_swd_io_mode(mode_name, spi_khz, 2000)
                 for adapter_khz in adapter_khz_values:
@@ -426,6 +474,7 @@ def main() -> int:
 
                     spi_before = get_swd_spi_status()
                     queue_before = get_dap_queue_status()
+                    profile_before = get_dap_profile_status() if profile_enabled else None
                     item = measure_one(
                         openocd,
                         scripts,
@@ -439,6 +488,7 @@ def main() -> int:
                     )
                     spi_after = get_swd_spi_status()
                     queue_after = get_dap_queue_status()
+                    profile_after = get_dap_profile_status() if profile_enabled else None
 
                     item.update({
                         "io_mode": mode_name,
@@ -449,6 +499,9 @@ def main() -> int:
                         "queue_status_before": queue_before,
                         "queue_status_after": queue_after,
                         "queue_status_delta": delta_status(queue_after, queue_before, CUMULATIVE_QUEUE_FIELDS),
+                        "profile_status_before": profile_before,
+                        "profile_status_after": profile_after,
+                        "profile_status_delta": delta_status(profile_after, profile_before, CUMULATIVE_PROFILE_FIELDS),
                     })
                     results.append(item)
                     print(json.dumps({
@@ -464,6 +517,7 @@ def main() -> int:
                         "rc": item["write_returncode"],
                         "queue_delta": item["queue_status_delta"],
                         "queue_max_used": queue_after.get("max_used_count"),
+                        "profile": profile_after,
                     }, ensure_ascii=False))
 
         payload = {

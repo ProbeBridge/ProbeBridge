@@ -4032,6 +4032,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_xfer(rhport, request, &status, sizeof(status));
     }
 
+    case HBPROBE_REQ_GET_DAP_PROFILE_STATUS: {
+        static hbprobe_profile_status_t status;
+        hbprobe_profile_get_status(&status);
+        return tud_control_xfer(rhport, request, &status, sizeof(status));
+    }
+
     case HBPROBE_REQ_LA_START:
     case HBPROBE_REQ_LA_STOP:
     case HBPROBE_REQ_LA_STATUS:
@@ -4109,7 +4115,9 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return hbprobe_boot_rom_request() ? tud_control_status(rhport, request) : false;
 
     case HBPROBE_REQ_SET_DAP_PROFILE:
-        hbprobe_profile_set(request->wValue != 0, request->wIndex);
+        hbprobe_profile_set((request->wValue & 1U) != 0U,
+                            (uint32_t)request->wIndex |
+                            ((request->wValue & 2U) != 0U ? 0x80000000U : 0U));
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_MS_OS_20:
