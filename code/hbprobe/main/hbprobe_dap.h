@@ -136,6 +136,54 @@ typedef struct __attribute__((packed)) {
     uint64_t overhead_total_cycles;
 } hbprobe_swd_bench_result_t;
 
+#define HBPROBE_SWD_MEM_BENCH_MAGIC 0x53444D42U
+#define HBPROBE_SWD_MEM_BENCH_VERSION 1U
+
+enum {
+    HBPROBE_SWD_MEM_BENCH_MODE_WRITE = 0,
+    HBPROBE_SWD_MEM_BENCH_MODE_READ_VERIFY = 1,
+    HBPROBE_SWD_MEM_BENCH_MODE_WRITE_READ_VERIFY = 2,
+};
+
+enum {
+    HBPROBE_SWD_MEM_BENCH_STATUS_OK = 0,
+    HBPROBE_SWD_MEM_BENCH_STATUS_BAD_MODE = 1U << 0,
+    HBPROBE_SWD_MEM_BENCH_STATUS_BAD_COUNT = 1U << 1,
+    HBPROBE_SWD_MEM_BENCH_STATUS_POWERUP_FAIL = 1U << 2,
+    HBPROBE_SWD_MEM_BENCH_STATUS_SETUP_FAIL = 1U << 3,
+    HBPROBE_SWD_MEM_BENCH_STATUS_WRITE_FAIL = 1U << 4,
+    HBPROBE_SWD_MEM_BENCH_STATUS_READ_FAIL = 1U << 5,
+    HBPROBE_SWD_MEM_BENCH_STATUS_VERIFY_FAIL = 1U << 6,
+};
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t status;
+    uint32_t mode;
+    uint32_t address;
+    uint32_t words;
+    uint32_t pattern_seed;
+    uint32_t timer_freq_hz;
+    uint32_t io_mode;
+    uint32_t dedicated_enabled;
+    uint32_t fast_clock;
+    uint32_t write_us;
+    uint32_t read_us;
+    uint32_t verify_errors;
+    uint32_t first_mismatch_index;
+    uint32_t expected;
+    uint32_t actual;
+    uint32_t ok_count;
+    uint32_t wait_count;
+    uint32_t fault_count;
+    uint32_t error_count;
+    uint32_t protocol_count;
+    uint32_t last_ack;
+    uint32_t last_data;
+    uint32_t ctrl_stat;
+} hbprobe_swd_mem_bench_result_t;
+
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
 void hbprobe_swd_io_clock_update(uint32_t clock_hz);

@@ -5,7 +5,9 @@
 
 #include "DAP.h"
 #include "hbprobe_dap.h"
+#include "hbprobe_dedicated_io.h"
 #include "esp_cpu.h"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
@@ -25,6 +27,17 @@
 #define CMD_TRACE_READ ID_DAP_Vendor10
 #define CMD_SWD_BENCH_SINGLE_TRANSFER ID_DAP_Vendor11
 #define CMD_SWD_BENCH_GENERIC_TRANSFER ID_DAP_Vendor12
+#define CMD_SWD_MEM_BENCH ID_DAP_Vendor13
+
+#define HBPROBE_MEM_BENCH_MAX_WORDS 4096U
+#define HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS 256U
+#define HBPROBE_DP_ABORT_CLEAR 0x0000001FU
+#define HBPROBE_DP_CTRL_STAT_POWER_REQ 0x50000000U
+#define HBPROBE_DP_CTRL_STAT_CDBGPWRUPACK 0x20000000U
+#define HBPROBE_AP_CSW_VALUE 0x23000052U
+#define HBPROBE_AP_CSW (DAP_TRANSFER_APnDP)
+#define HBPROBE_AP_TAR (DAP_TRANSFER_APnDP | DAP_TRANSFER_A2)
+#define HBPROBE_AP_DRW (DAP_TRANSFER_APnDP | DAP_TRANSFER_A2 | DAP_TRANSFER_A3)
 
 static const char *TAG = "hbprobe_vendor";
 static volatile bool s_boot_rom_pending;
@@ -47,6 +60,230 @@ static void hbprobe_put_u32_le(uint8_t *data, uint32_t value)
     data[1] = (uint8_t)(value >> 8);
     data[2] = (uint8_t)(value >> 16);
     data[3] = (uint8_t)(value >> 24);
+}
+
+static uint32_t hbprobe_swd_mem_pattern(uint32_t index, uint32_t seed)
+{
+    return seed ^ 0xA5A50000U ^ (index * 0x9E3779B9U) ^ (index << 16);
+}
+
+static void hbprobe_swd_mem_count_ack(hbprobe_swd_mem_bench_result_t *result, uint8_t ack)
+{
+    result->last_ack = ack;
+    switch (ack) {
+    case DAP_TRANSFER_OK:
+        result->ok_count++;
+        break;
+    case DAP_TRANSFER_WAIT:
+        result->wait_count++;
+        break;
+    case DAP_TRANSFER_FAULT:
+        result->fault_count++;
+        break;
+    case DAP_TRANSFER_ERROR:
+        result->error_count++;
+        break;
+    default:
+        result->protocol_count++;
+        break;
+    }
+}
+
+static bool hbprobe_swd_mem_transfer(hbprobe_swd_mem_bench_result_t *result,
+                                     uint32_t request, uint32_t *data)
+{
+    uint8_t ack = 0;
+    for (uint32_t retry = 0; retry < 64U; retry++) {
+        ack = SWD_Transfer(request, data);
+        if (data != NULL) {
+            result->last_data = *data;
+        }
+        hbprobe_swd_mem_count_ack(result, ack);
+        if (ack != DAP_TRANSFER_WAIT) {
+            return ack == DAP_TRANSFER_OK;
+        }
+    }
+    return false;
+}
+
+static bool hbprobe_swd_mem_power_up(hbprobe_swd_mem_bench_result_t *result)
+{
+    uint32_t data = 0;
+    if (!hbprobe_swd_mem_transfer(result, DAP_TRANSFER_RnW, &data)) {
+        return false;
+    }
+
+    data = HBPROBE_DP_ABORT_CLEAR;
+    (void)hbprobe_swd_mem_transfer(result, DP_ABORT, &data);
+
+    data = HBPROBE_DP_CTRL_STAT_POWER_REQ;
+    if (!hbprobe_swd_mem_transfer(result, DP_CTRL_STAT, &data)) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < 2000U; i++) {
+        data = 0;
+        if (!hbprobe_swd_mem_transfer(result, DP_CTRL_STAT | DAP_TRANSFER_RnW, &data)) {
+            return false;
+        }
+        result->ctrl_stat = data;
+        if ((data & HBPROBE_DP_CTRL_STAT_CDBGPWRUPACK) == HBPROBE_DP_CTRL_STAT_CDBGPWRUPACK) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool hbprobe_swd_mem_setup(hbprobe_swd_mem_bench_result_t *result, uint32_t address)
+{
+    uint32_t data = 0;
+    if (!hbprobe_swd_mem_transfer(result, DP_SELECT, &data)) {
+        return false;
+    }
+
+    data = HBPROBE_AP_CSW_VALUE;
+    if (!hbprobe_swd_mem_transfer(result, HBPROBE_AP_CSW, &data)) {
+        return false;
+    }
+
+    data = address;
+    return hbprobe_swd_mem_transfer(result, HBPROBE_AP_TAR, &data);
+}
+
+static bool hbprobe_swd_mem_write_block(hbprobe_swd_mem_bench_result_t *result,
+                                        uint32_t address, uint32_t words,
+                                        uint32_t seed)
+{
+    int64_t start = esp_timer_get_time();
+    for (uint32_t offset = 0; offset < words; ) {
+        uint32_t chunk = words - offset;
+        if (chunk > HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS) {
+            chunk = HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS;
+        }
+        if (!hbprobe_swd_mem_setup(result, address + (offset * 4U))) {
+            return false;
+        }
+        for (uint32_t i = 0; i < chunk; i++) {
+            uint32_t data = hbprobe_swd_mem_pattern(offset + i, seed);
+            if (!hbprobe_swd_mem_transfer(result, HBPROBE_AP_DRW, &data)) {
+                return false;
+            }
+        }
+
+        uint32_t flush = 0;
+        if (!hbprobe_swd_mem_transfer(result, DP_RDBUFF | DAP_TRANSFER_RnW, &flush)) {
+            return false;
+        }
+        offset += chunk;
+    }
+    result->write_us = (uint32_t)(esp_timer_get_time() - start);
+    return true;
+}
+
+static bool hbprobe_swd_mem_read_verify_block(hbprobe_swd_mem_bench_result_t *result,
+                                              uint32_t address, uint32_t words,
+                                              uint32_t seed)
+{
+    int64_t start = esp_timer_get_time();
+    for (uint32_t offset = 0; offset < words; ) {
+        uint32_t chunk = words - offset;
+        if (chunk > HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS) {
+            chunk = HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS;
+        }
+        if (!hbprobe_swd_mem_setup(result, address + (offset * 4U))) {
+            return false;
+        }
+
+        uint32_t data = 0;
+        if (!hbprobe_swd_mem_transfer(result, HBPROBE_AP_DRW | DAP_TRANSFER_RnW, &data)) {
+            return false;
+        }
+
+        for (uint32_t i = 0; i + 1U < chunk; i++) {
+            data = 0;
+            if (!hbprobe_swd_mem_transfer(result, HBPROBE_AP_DRW | DAP_TRANSFER_RnW, &data)) {
+                return false;
+            }
+            uint32_t expected = hbprobe_swd_mem_pattern(offset + i, seed);
+            if (data != expected) {
+                if (result->verify_errors == 0U) {
+                    result->first_mismatch_index = offset + i;
+                    result->expected = expected;
+                    result->actual = data;
+                }
+                result->verify_errors++;
+            }
+        }
+
+        data = 0;
+        if (!hbprobe_swd_mem_transfer(result, DP_RDBUFF | DAP_TRANSFER_RnW, &data)) {
+            return false;
+        }
+        uint32_t expected = hbprobe_swd_mem_pattern(offset + chunk - 1U, seed);
+        if (data != expected) {
+            if (result->verify_errors == 0U) {
+                result->first_mismatch_index = offset + chunk - 1U;
+                result->expected = expected;
+                result->actual = data;
+            }
+            result->verify_errors++;
+        }
+        offset += chunk;
+    }
+    result->read_us = (uint32_t)(esp_timer_get_time() - start);
+
+    return true;
+}
+
+static void hbprobe_swd_mem_bench(uint32_t mode, uint32_t address, uint32_t words,
+                                  uint32_t seed,
+                                  hbprobe_swd_mem_bench_result_t *result)
+{
+    *result = (hbprobe_swd_mem_bench_result_t) {
+        .magic = HBPROBE_SWD_MEM_BENCH_MAGIC,
+        .version = HBPROBE_SWD_MEM_BENCH_VERSION,
+        .mode = mode,
+        .address = address,
+        .words = words,
+        .pattern_seed = seed,
+        .timer_freq_hz = 1000000U,
+        .io_mode = (uint32_t)hbprobe_swd_io_mode_get(),
+        .dedicated_enabled = hbprobe_dedicated_io_enabled() ? 1U : 0U,
+        .fast_clock = DAP_Data.fast_clock,
+        .first_mismatch_index = UINT32_MAX,
+    };
+
+    if (mode > HBPROBE_SWD_MEM_BENCH_MODE_WRITE_READ_VERIFY) {
+        result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_BAD_MODE;
+        return;
+    }
+    if (words == 0U || words > HBPROBE_MEM_BENCH_MAX_WORDS) {
+        result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_BAD_COUNT;
+        return;
+    }
+    if (!hbprobe_swd_mem_power_up(result)) {
+        result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_POWERUP_FAIL;
+        return;
+    }
+
+    if (mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE ||
+        mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE_READ_VERIFY) {
+        if (!hbprobe_swd_mem_write_block(result, address, words, seed)) {
+            result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_WRITE_FAIL;
+            return;
+        }
+    }
+
+    if (mode == HBPROBE_SWD_MEM_BENCH_MODE_READ_VERIFY ||
+        mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE_READ_VERIFY) {
+        if (!hbprobe_swd_mem_read_verify_block(result, address, words, seed)) {
+            result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_READ_FAIL;
+            return;
+        }
+        if (result->verify_errors != 0U) {
+            result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_VERIFY_FAIL;
+        }
+    }
 }
 
 static void hbprobe_boot_rom_task(void *arg)
@@ -190,6 +427,17 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
         hbprobe_swd_bench_generic_transfer(swd_request, write_data, iterations, &result);
         memcpy(&response[1], &result, sizeof(result));
         return (13U << 16) | (uint32_t)(1U + sizeof(result));
+    }
+
+    case CMD_SWD_MEM_BENCH: {
+        hbprobe_swd_mem_bench_result_t result;
+        uint32_t mode = hbprobe_u32_le(&request[1]);
+        uint32_t address = hbprobe_u32_le(&request[5]);
+        uint32_t words = hbprobe_u32_le(&request[9]);
+        uint32_t seed = hbprobe_u32_le(&request[13]);
+        hbprobe_swd_mem_bench(mode, address, words, seed, &result);
+        memcpy(&response[1], &result, sizeof(result));
+        return (17U << 16) | (uint32_t)(1U + sizeof(result));
     }
 
     default:
