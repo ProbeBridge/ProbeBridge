@@ -214,7 +214,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 131) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 139) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -283,6 +283,11 @@ LA_PRLE_BENCH_KEYS = (
     "hot_encode_over_interval_x1000", "hot_append_over_interval_x1000",
     "hot_pair_worker_enabled", "hot_pair_worker_timeout_count",
     "hot_stage_acquire_fail_count",
+    "entropy_precheck_sample_words", "entropy_precheck_ratio_num",
+    "entropy_precheck_ratio_den", "entropy_precheck_count",
+    "entropy_precheck_raw_forced_count",
+    "entropy_precheck_rle_allowed_count",
+    "entropy_precheck_avg_us", "entropy_precheck_max_us",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
@@ -2325,6 +2330,17 @@ def la_parlio_rle_psram_bench(args):
         f"worker={status.get('hot_pair_worker_enabled')}",
         f"worker_timeouts={status.get('hot_pair_worker_timeout_count')}",
         f"stage_acq_fail={status.get('hot_stage_acquire_fail_count')}",
+    )
+    print(
+        "prle-entropy:",
+        f"sample_words={status.get('entropy_precheck_sample_words')}",
+        f"threshold={status.get('entropy_precheck_ratio_num')}/"
+        f"{status.get('entropy_precheck_ratio_den')}",
+        f"checks={status.get('entropy_precheck_count')}",
+        f"raw_forced={status.get('entropy_precheck_raw_forced_count')}",
+        f"rle_allowed={status.get('entropy_precheck_rle_allowed_count')}",
+        f"avg/max={status.get('entropy_precheck_avg_us')}/"
+        f"{status.get('entropy_precheck_max_us')}us",
     )
     print(
         "prle-memory:",

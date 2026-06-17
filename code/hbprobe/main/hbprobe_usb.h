@@ -982,6 +982,14 @@ typedef struct __attribute__((packed)) {
     uint32_t hot_pair_worker_enabled;
     uint32_t hot_pair_worker_timeout_count;
     uint32_t hot_stage_acquire_fail_count;
+    uint32_t entropy_precheck_sample_words;
+    uint32_t entropy_precheck_ratio_num;
+    uint32_t entropy_precheck_ratio_den;
+    uint32_t entropy_precheck_count;
+    uint32_t entropy_precheck_raw_forced_count;
+    uint32_t entropy_precheck_rle_allowed_count;
+    uint32_t entropy_precheck_avg_us;
+    uint32_t entropy_precheck_max_us;
     uint64_t target_bytes;
     uint64_t bytes_observed;
     uint64_t bytes_copied;
