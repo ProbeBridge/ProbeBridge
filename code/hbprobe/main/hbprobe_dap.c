@@ -156,7 +156,7 @@ void hbprobe_dap_port_setup(void)
     gpio_set_level(PIN_nRESET_GPIO, 1);
     const gpio_config_t nreset_config = {
         .pin_bit_mask = BIT64(PIN_nRESET_GPIO),
-        .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+        .mode = GPIO_MODE_INPUT_OUTPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
@@ -189,14 +189,11 @@ void hbprobe_dap_port_setup(void)
     if (dedicated_mode && hbprobe_dedicated_io_init() == ESP_OK) {
         hbprobe_dedicated_io_set_enabled(true);
         hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK |
-                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                     HBPROBE_DEDIC_NRESET_MASK,
+                                     HBPROBE_DEDIC_SWDIO_MASK,
                                      HBPROBE_DEDIC_SWCLK_MASK |
-                                     HBPROBE_DEDIC_SWDIO_MASK |
-                                     HBPROBE_DEDIC_NRESET_MASK);
+                                     HBPROBE_DEDIC_SWDIO_MASK);
         hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
-                                        HBPROBE_DEDIC_SWDIO_MASK |
-                                        HBPROBE_DEDIC_NRESET_MASK);
+                                        HBPROBE_DEDIC_SWDIO_MASK);
     }
 }
 
@@ -698,11 +695,9 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
             s_swd_io_mode = mode;
             hbprobe_dedicated_io_set_enabled(true);
             hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK |
-                                         HBPROBE_DEDIC_SWDIO_MASK |
-                                         HBPROBE_DEDIC_NRESET_MASK,
+                                         HBPROBE_DEDIC_SWDIO_MASK,
                                          HBPROBE_DEDIC_SWCLK_MASK |
-                                         HBPROBE_DEDIC_SWDIO_MASK |
-                                         HBPROBE_DEDIC_NRESET_MASK);
+                                         HBPROBE_DEDIC_SWDIO_MASK);
             hbprobe_dap_connect_swd_dedicated();
         } else {
             hbprobe_swd_spi_state_clear();

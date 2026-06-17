@@ -60,12 +60,11 @@ esp_err_t hbprobe_dedicated_io_init(void)
     const int gpio_array[] = {
         PIN_SWCLK_GPIO,
         PIN_SWDIO_GPIO,
-        PIN_nRESET_GPIO,
         -1,
     };
     const dedic_gpio_bundle_config_t config = {
         .gpio_array = gpio_array,
-        .array_size = 3,
+        .array_size = 2,
         .flags = {
             .in_en = 1,
             .out_en = 1,
@@ -80,17 +79,17 @@ esp_err_t hbprobe_dedicated_io_init(void)
 
     ESP_ERROR_CHECK(dedic_gpio_get_out_mask(s_dedicated_bundle, &s_dedicated_out_mask));
     ESP_ERROR_CHECK(dedic_gpio_get_in_mask(s_dedicated_bundle, &s_dedicated_in_mask));
-    if ((s_dedicated_out_mask & (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK)) !=
-        (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK)) {
+    if ((s_dedicated_out_mask & (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK)) !=
+        (HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK)) {
         s_dedicated_init_err = ESP_ERR_INVALID_STATE;
         ESP_LOGW(TAG, "unexpected dedicated GPIO channel mask out=0x%08" PRIx32 " in=0x%08" PRIx32,
                  s_dedicated_out_mask, s_dedicated_in_mask);
         return s_dedicated_init_err;
     }
 
-    hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK,
-                                 HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK);
-    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK | HBPROBE_DEDIC_NRESET_MASK);
+    hbprobe_dedicated_write_mask(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK,
+                                 HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK);
+    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK | HBPROBE_DEDIC_SWDIO_MASK);
 
     s_dedicated_ready = true;
     s_dedicated_enabled = true;

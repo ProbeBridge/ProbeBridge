@@ -177,19 +177,17 @@ __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_STAGE_CLR(void)
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_nRESET_IN(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_NRESET_MASK) ? 1U : 0U;
-    }
+    /*
+     * nRESET is not a SWD data hot-path signal.  Read the pad through the
+     * GPIO input register even when SWCLK/SWDIO are routed through dedicated
+     * GPIO; on ESP32-P4 the dedicated input CSR did not reliably mirror the
+     * GPIO6 reset pad while the normal GPIO read did.
+     */
     return (GPIO.in.val & PIN_nRESET_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_write_mask(HBPROBE_DEDIC_NRESET_MASK,
-                                     bit ? HBPROBE_DEDIC_NRESET_MASK : 0U);
-        return;
-    }
     if (bit & 1U) {
         GPIO.out_w1ts.val = PIN_nRESET_MASK;
     } else {

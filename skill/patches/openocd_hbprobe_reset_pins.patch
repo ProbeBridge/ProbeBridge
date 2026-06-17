@@ -1,0 +1,127 @@
+diff --git a/src/jtag/drivers/hbprobe.c b/src/jtag/drivers/hbprobe.c
+index c44e6307f..0254626dc 100644
+--- a/src/jtag/drivers/hbprobe.c
++++ b/src/jtag/drivers/hbprobe.c
+@@ -33,6 +33,7 @@
+ #define HBPROBE_DAP_TFER_CONFIGURE 0x04
+ #define HBPROBE_DAP_TFER 0x05
+ #define HBPROBE_DAP_TFER_BLOCK 0x06
++#define HBPROBE_DAP_SWJ_PINS 0x10
+ #define HBPROBE_DAP_SWJ_CLOCK 0x11
+ #define HBPROBE_DAP_SWJ_SEQ 0x12
+ #define HBPROBE_DAP_SWD_CONFIGURE 0x13
+@@ -42,6 +43,13 @@
+ #define HBPROBE_DAP_TFER_BLOCK_MIN_OPS 4
+ #define HBPROBE_PENDING_MAX 255
+ 
++#define HBPROBE_SWJ_PIN_TCK (1U << 0)
++#define HBPROBE_SWJ_PIN_TMS (1U << 1)
++#define HBPROBE_SWJ_PIN_TDI (1U << 2)
++#define HBPROBE_SWJ_PIN_TDO (1U << 3)
++#define HBPROBE_SWJ_PIN_TRST (1U << 5)
++#define HBPROBE_SWJ_PIN_SRST (1U << 7)
++
+ struct hbprobe_stats {
+ 	uint32_t magic;
+ 	uint16_t version;
+@@ -84,6 +92,7 @@ static uint32_t hbprobe_last_read;
+ static uint64_t hbprobe_swd_packet_count;
+ static uint64_t hbprobe_swd_transfer_count;
+ static uint64_t hbprobe_swd_block_count;
++static uint8_t hbprobe_output_pins = HBPROBE_SWJ_PIN_SRST | HBPROBE_SWJ_PIN_TRST;
+ 
+ static void hbprobe_u16_to_le(uint8_t *p, uint16_t value)
+ {
+@@ -604,6 +613,44 @@ static int hbprobe_dap_swj_clock(uint32_t khz)
+ 	return ERROR_OK;
+ }
+ 
++static int hbprobe_dap_swj_pins(uint8_t pins, uint8_t mask, uint32_t delay,
++	uint8_t *input)
++{
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_SWJ_PINS;
++	hbprobe_dap_cmd[1] = pins;
++	hbprobe_dap_cmd[2] = mask;
++	hbprobe_u32_to_le(&hbprobe_dap_cmd[3], delay);
++
++	int retval = hbprobe_dap_xfer(7);
++	if (retval != ERROR_OK) {
++		LOG_ERROR("HBProbe DAP_SWJ_Pins failed");
++		return retval;
++	}
++
++	if (input)
++		*input = hbprobe_dap_resp[1];
++
++	return ERROR_OK;
++}
++
++static int hbprobe_get_status(void)
++{
++	uint8_t d = 0;
++	int retval = hbprobe_dap_swj_pins(0, 0, 0, &d);
++	if (retval != ERROR_OK)
++		return retval;
++
++	LOG_INFO("HBProbe pins: SWCLK/TCK=%d SWDIO/TMS=%d TDI=%d TDO=%d nTRST=%d nRESET=%d",
++		(d & HBPROBE_SWJ_PIN_TCK) ? 1 : 0,
++		(d & HBPROBE_SWJ_PIN_TMS) ? 1 : 0,
++		(d & HBPROBE_SWJ_PIN_TDI) ? 1 : 0,
++		(d & HBPROBE_SWJ_PIN_TDO) ? 1 : 0,
++		(d & HBPROBE_SWJ_PIN_TRST) ? 1 : 0,
++		(d & HBPROBE_SWJ_PIN_SRST) ? 1 : 0);
++	return ERROR_OK;
++}
++
+ static int hbprobe_dap_tfer_configure(uint8_t idle, uint16_t retry_count,
+ 	uint16_t match_retry)
+ {
+@@ -674,6 +721,8 @@ static int hbprobe_swd_link_init(void)
+ 	if (retval != ERROR_OK)
+ 		return retval;
+ 
++	(void)hbprobe_get_status();
++
+ 	retval = hbprobe_dap_swj_clock(hbprobe_speed_khz);
+ 	if (retval != ERROR_OK)
+ 		return retval;
+@@ -869,6 +918,30 @@ static int hbprobe_quit(void)
+ 	return ERROR_OK;
+ }
+ 
++static int hbprobe_reset(int srst, int trst)
++{
++	hbprobe_output_pins = 0;
++	if (!srst)
++		hbprobe_output_pins |= HBPROBE_SWJ_PIN_SRST;
++	if (!trst)
++		hbprobe_output_pins |= HBPROBE_SWJ_PIN_TRST;
++
++	int retval = hbprobe_dap_swj_pins(hbprobe_output_pins,
++		HBPROBE_SWJ_PIN_TRST | HBPROBE_SWJ_PIN_SRST, 0, NULL);
++	if (retval != ERROR_OK)
++		LOG_ERROR("HBProbe reset failed: srst=%d trst=%d", srst, trst);
++	else {
++		uint8_t d = 0;
++		if (hbprobe_dap_swj_pins(0, 0, 0, &d) == ERROR_OK)
++			LOG_INFO("HBProbe reset pins after srst=%d trst=%d: nTRST=%d nRESET=%d",
++				srst, trst,
++				(d & HBPROBE_SWJ_PIN_TRST) ? 1 : 0,
++				(d & HBPROBE_SWJ_PIN_SRST) ? 1 : 0);
++	}
++
++	return retval;
++}
++
+ static int hbprobe_speed(int speed)
+ {
+ 	hbprobe_speed_khz = speed;
+@@ -900,6 +973,7 @@ struct adapter_driver hbprobe_adapter_driver = {
+ 	.speed = &hbprobe_speed,
+ 	.khz = &hbprobe_khz,
+ 	.speed_div = &hbprobe_speed_div,
++	.reset = &hbprobe_reset,
+ 
+ 	.swd_ops = &hbprobe_swd,
+ };
