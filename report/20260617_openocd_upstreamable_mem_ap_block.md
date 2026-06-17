@@ -506,3 +506,14 @@ Conclusion:
   - specialize `SWD_TransferFastDelay()` for common MEM-AP read/write requests so request bits and parity are compile-time constants,
   - reduce per-transfer final restore / next-transfer setup when idle cycles are zero,
   - add finer marker pulses only in temporary debug builds to separate ACK decode, read/write data loop, parity, and output restore.
+
+## Pause Note
+
+As of 2026-06-17, SWD speed optimization is paused. The current state is committed with:
+
+- OpenOCD hbprobe raw 4KB MEM-AP block path working.
+- ProbeBridge firmware Vendor15 raw MEM-AP block path working.
+- Dedicated-IO SWD 10MHz L452 SRAM benchmark verified through direct USB command and OpenOCD.
+- Latest measured OpenOCD 128KB SRAM result: write `0.686 MB/s`, read `0.619 MB/s`, verify OK.
+
+Next development should resume from the committed baseline instead of further tuning SWD bit timing immediately.
