@@ -1,0 +1,24 @@
+
+Open On-Chip Debugger 0.12.0+dev-02493-g9cdb6b03b-dirty (2026-06-17-04:13)
+Licensed under GNU GPL v2
+For bug reports, read
+	http://openocd.org/doc/doxygen/bugs.html
+srst_only separate srst_nogate srst_open_drain connect_deassert_srst
+adapter speed: 10000 kHz
+Info : HBProbe fast SWD adapter selected
+Info : HBProbe opened VID:PID=0x0d28:0x0205 product='HB Probe Basic' interface=2 ep_out=0x01 ep_in=0x81 packet=512
+Info : HBProbe ping ok: stats_version=1 mode=0 usb_speed=2 rx=0 tx=31
+Info : HBProbe pins: SWCLK/TCK=1 SWDIO/TMS=1 TDI=1 TDO=1 nTRST=1 nRESET=1
+Info : HBProbe CMSIS-DAP SWD bridge initialized
+Info : clock speed 10000 kHz
+Info : SWD DPIDR 0x2ba01477
+Info : [stm32l4x.cpu] Cortex-M4 r0p1 processor detected
+Info : [stm32l4x.cpu] target has 6 breakpoints, 4 watchpoints
+Info : [stm32l4x.cpu] Examination succeed
+Info : [stm32l4x.cpu] starting gdb server on 3333
+Info : Listening on port 3333 for gdb connections
+Warn : [stm32l4x.cpu] target was in unknown state when halt was requested
+HB_RAM_WRITE_TIME 207280 microseconds per iteration
+HB_RAM_READ_TIME 246335 microseconds per iteration
+shutdown command invoked
+Info : HBProbe SWD summary: packets=12 transfers=47 block_packets=0 mem_write=27/131176 mem_read=42/131112

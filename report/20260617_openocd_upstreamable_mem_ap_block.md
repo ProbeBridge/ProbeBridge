@@ -127,3 +127,84 @@ Artifacts:
 
 - `skill/l452_hbprobe_fast_mem_20260617/review_split_mem_ap_block_smoke/result.json`
 - `skill/l452_hbprobe_fast_mem_20260617/review_split_mem_ap_block_smoke/openocd_ram_rw.log`
+
+## 2048-Byte DAP Packet Expansion
+
+Before implementing a separate multi-packet streaming protocol, the existing packet path was checked. The firmware already advertises `DAP_PACKET_SIZE = 2048`, but the HBProbe OpenOCD adapter and Vendor14 memory block limits were still sized for 512-byte packets:
+
+- OpenOCD private `HBPROBE_DAP_PACKET_SIZE`: `512 -> 2048`
+- Firmware/Python/OpenOCD Vendor14 block words: `96 -> 480`
+
+This keeps the existing CMSIS-DAP single-command model and reduces USB round trips by about 5x for OpenOCD MEM-AP block transfers. The 480-word limit is conservative:
+
+- write request: `1 + 12 + 480 * 4 = 1933 bytes`
+- read response: `1 + 100-byte result + 480 * 4 = 2021 bytes`
+
+Python tool fix:
+
+- Normal DAP commands still read 512 bytes.
+- `swd-mem-block` read commands now request `1 + result + payload` bytes.
+- A short DAP IN drain was added before scripted `dap_swd_init()` because one failed 2048-byte small-command experiment left stale DAP responses queued on the bulk IN endpoint.
+
+Firmware build/flash:
+
+```text
+idf.py -C code\hbprobe build
+idf.py -C code\hbprobe -p COM23 flash
+```
+
+Result: build and flash passed.
+
+Direct Vendor14 480-word test:
+
+```text
+python -B code\hbprobe\tools\hbprobe_bulk.py swd-mem-block --mode dedicated --clock-khz 10000 --mem-mode rw --address 0x20000000 --words 480 --timeout-ms 10000
+```
+
+Result:
+
+```text
+write_us=2607 write_MBps=0.736
+read_us=3172 read_MBps=0.605
+data_len=1920
+verify=OK words=480
+```
+
+OpenOCD 32KB SRAM test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x8000 --work-dir skill\l452_hbprobe_fast_mem_20260617\packet2048_32k_retry --timeout 60 --no-reset
+```
+
+Result:
+
+```text
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.055345 write_MBps=0.592
+read_s=0.060221 read_MBps=0.544
+verify_ok=True
+```
+
+OpenOCD 128KB SRAM test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x20000 --work-dir skill\l452_hbprobe_fast_mem_20260617\packet2048_128k --timeout 120 --no-reset
+```
+
+Result:
+
+```text
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.207280 write_MBps=0.632
+read_s=0.246335 read_MBps=0.532
+verify_ok=True
+```
+
+Notes:
+
+- A parallel 32KB/128KB run produced one `LIBUSB_ERROR_ACCESS` because two OpenOCD processes tried to claim the same HBProbe interface. The serial 32KB retry passed.
+- This is not yet true multi-packet streaming. It removes the avoidable 512-byte host-side cap first. The remaining bottleneck is still one synchronous host request per 480 target words.
+
+Next step:
+
+Implement a real HBProbe adapter-specific streaming command only after this 2048-byte single-packet path is committed. The streaming design should keep the generic OpenOCD MEM-AP hook unchanged and only replace the HBProbe adapter transport behind it.

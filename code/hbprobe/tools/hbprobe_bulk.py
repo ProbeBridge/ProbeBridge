@@ -330,7 +330,7 @@ SWD_BENCH_FMT = "<" + ("I" * 21) + "Q" + ("I" * 2) + "Q" + ("I" * 2) + "Q" + ("I
 SWD_BENCH_MAGIC = 0x5344424D
 SWD_MEM_BENCH_FMT = "<" + ("I" * 25)
 SWD_MEM_BENCH_MAGIC = 0x53444D42
-SWD_MEM_BLOCK_MAX_WORDS = 96
+SWD_MEM_BLOCK_MAX_WORDS = 480
 SWD_MEM_BENCH_MODES = {
     "write": 0,
     "read": 1,
@@ -3894,9 +3894,23 @@ def dap_vendor_boot_rom(dev, timeout_ms):
     print("boot-rom command accepted; device should re-enumerate as ESP32-P4 ROM loader")
 
 
+DAP_PACKET_SIZE = 2048
+
+
 def dap_command(dev, packet, timeout_ms, read_size=512):
     dev.write(EP_OUT, bytes(packet), timeout=timeout_ms)
     return bytes(dev.read(EP_IN, read_size, timeout=timeout_ms))
+
+
+def dap_drain_in(dev, max_packets=16):
+    drained = 0
+    for _ in range(max_packets):
+        try:
+            dev.read(EP_IN, 2048, timeout=5)
+            drained += 1
+        except usb.core.USBError:
+            break
+    return drained
 
 
 def dap_expect_status(dev, cmd, packet, timeout_ms):
@@ -3961,6 +3975,7 @@ def dap_trace_read(dev, offset, length, timeout_ms):
 
 
 def dap_swd_init(dev, clock_hz, timeout_ms):
+    dap_drain_in(dev)
     response = dap_command(dev, [DAP_CONNECT, DAP_PORT_SWD], timeout_ms)
     if len(response) < 2 or response[0] != DAP_CONNECT or response[1] != DAP_PORT_SWD:
         raise RuntimeError(f"DAP_Connect SWD failed: {response.hex()}")
@@ -4067,7 +4082,7 @@ def print_swd_bench(result):
 def dap_swd_mem_bench(dev, mode, address, words, seed, timeout_ms):
     packet = bytearray([DAP_VENDOR_SWD_MEM_BENCH])
     packet += struct.pack("<IIII", mode, address, words, seed)
-    response = dap_command(dev, packet, timeout_ms, read_size=512)
+    response = dap_command(dev, packet, timeout_ms, read_size=DAP_PACKET_SIZE)
     size = struct.calcsize(SWD_MEM_BENCH_FMT)
     if len(response) < 1 + size or response[0] != DAP_VENDOR_SWD_MEM_BENCH:
         raise RuntimeError(f"SWD memory bench command failed: {response.hex()}")
@@ -4100,8 +4115,11 @@ def dap_swd_mem_block(dev, mode, address, words, payload, timeout_ms):
         if len(payload) != words * 4:
             raise RuntimeError(f"write payload length {len(payload)} does not match words={words}")
         packet += payload
-    response = dap_command(dev, packet, timeout_ms, read_size=512)
     size = struct.calcsize(SWD_MEM_BENCH_FMT)
+    read_size = 1 + size
+    if mode == SWD_MEM_BENCH_MODES["read"]:
+        read_size += words * 4
+    response = dap_command(dev, packet, timeout_ms, read_size=read_size)
     if len(response) < 1 + size or response[0] != DAP_VENDOR_SWD_MEM_BLOCK:
         raise RuntimeError(f"SWD memory block command failed: {response.hex()}")
     values = struct.unpack_from(SWD_MEM_BENCH_FMT, response, 1)
