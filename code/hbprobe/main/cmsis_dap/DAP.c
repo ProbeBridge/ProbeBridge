@@ -65,6 +65,22 @@ volatile uint8_t    DAP_TransferAbort;  // Transfer Abort Flag
 
 static const char DAP_FW_Ver [] = DAP_FW_VER;
 
+#ifndef HBPROBE_DAP_LA_MARKERS
+#define HBPROBE_DAP_LA_MARKERS 1
+#endif
+
+#if HBPROBE_DAP_LA_MARKERS
+#define HBPROBE_DAP_SWD_CMD_MARKER_SET()  HBPROBE_SWD_STAGE_SET()
+#define HBPROBE_DAP_SWD_CMD_MARKER_CLR()  HBPROBE_SWD_STAGE_CLR()
+#define HBPROBE_DAP_SWD_XFER_MARKER_SET() HBPROBE_SWD_MARKER_SET()
+#define HBPROBE_DAP_SWD_XFER_MARKER_CLR() HBPROBE_SWD_MARKER_CLR()
+#else
+#define HBPROBE_DAP_SWD_CMD_MARKER_SET()  do { } while (0)
+#define HBPROBE_DAP_SWD_CMD_MARKER_CLR()  do { } while (0)
+#define HBPROBE_DAP_SWD_XFER_MARKER_SET() do { } while (0)
+#define HBPROBE_DAP_SWD_XFER_MARKER_CLR() do { } while (0)
+#endif
+
 #if (DAP_SWD != 0)
 static uint8_t DAP_Profiled_SWD_Transfer(uint32_t request, uint32_t *data)
 {
@@ -73,7 +89,9 @@ static uint8_t DAP_Profiled_SWD_Transfer(uint32_t request, uint32_t *data)
   }
 
   uint32_t start = hbprobe_profile_stamp();
+  HBPROBE_DAP_SWD_XFER_MARKER_SET();
   uint8_t ack = SWD_Transfer(request, data);
+  HBPROBE_DAP_SWD_XFER_MARKER_CLR();
   uint32_t end = hbprobe_profile_stamp();
   hbprobe_profile_swd_transfer(start, end);
   return ack;
@@ -749,6 +767,9 @@ static uint32_t DAP_SWD_Transfer(const uint8_t *request, uint8_t *response) {
   uint32_t profile_count = request_count;
   uint32_t profile_start = hbprobe_profile_stamp();
   hbprobe_profile_swd_stats_reset();
+  if (hbprobe_profile_current_sampled()) {
+    HBPROBE_DAP_SWD_CMD_MARKER_SET();
+  }
 
   for (; request_count != 0U; request_count--) {
     request_value = *request++;
@@ -971,6 +992,7 @@ static uint32_t DAP_SWD_Transfer(const uint8_t *request, uint8_t *response) {
   }
 
 end:
+  HBPROBE_DAP_SWD_CMD_MARKER_CLR();
   hbprobe_profile_dap_cmd(ID_DAP_Transfer, profile_count, response_value,
                           profile_start, hbprobe_profile_stamp());
   *(response_head+0) = (uint8_t)response_count;
@@ -1352,6 +1374,9 @@ static uint32_t DAP_SWD_TransferBlock(const uint8_t *request, uint8_t *response)
   uint32_t profile_count = request_count;
   uint32_t profile_start = hbprobe_profile_stamp();
   hbprobe_profile_swd_stats_reset();
+  if (hbprobe_profile_current_sampled()) {
+    HBPROBE_DAP_SWD_CMD_MARKER_SET();
+  }
   if (request_count == 0U) {
     goto end;
   }
@@ -1416,6 +1441,7 @@ static uint32_t DAP_SWD_TransferBlock(const uint8_t *request, uint8_t *response)
   }
 
 end:
+  HBPROBE_DAP_SWD_CMD_MARKER_CLR();
   hbprobe_profile_dap_cmd(ID_DAP_TransferBlock, profile_count, response_value,
                           profile_start, hbprobe_profile_stamp());
   *(response_head+0) = (uint8_t)(response_count >> 0);
