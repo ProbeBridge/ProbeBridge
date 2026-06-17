@@ -298,3 +298,88 @@ Conclusion:
 - The raw 4KB path is stable and slightly faster.
 - The small gain confirms that USB packet/queue overhead is no longer the dominant bottleneck at 10MHz dedicated-IO SWD.
 - The next performance work should target target-side SWD/AP transfer cost: reduce per-word AP DRW overhead, batch AP operations inside firmware, and profile the AP auto-increment loop rather than only increasing USB chunk size.
+
+## Vendor15 MEM-AP Fast Loop Experiment
+
+The first MEM-AP inner-loop optimization was implemented only for Vendor15 raw 4KB blocks. Vendor14 and normal CMSIS-DAP paths remain on the original helper.
+
+Code change:
+
+- Add `hbprobe_swd_mem_transfer_fast_once()` for the Vendor15 payload path.
+- The OK fast path calls `SWD_Transfer()` once and updates ACK counters inline.
+- WAIT/FAULT/error still use the existing retry behavior and statistics.
+- Raw write payload uses aligned `uint32_t` loads from the 12-byte Vendor15 header layout.
+- Raw read payload still uses byte-wise little-endian stores because the response payload starts at byte offset `1 + sizeof(result) = 101`, which is not 4-byte aligned.
+
+A more aggressive no-idle experiment was also tried, where the dedicated-IO fast transfer skipped the final forced SWDIO-high restore between back-to-back transfers. It did not improve throughput and was reverted to avoid changing normal SWD idle-line behavior.
+
+Build/flash:
+
+```text
+idf.py -C code\hbprobe build
+idf.py -C code\hbprobe -p COM23 flash
+```
+
+Result: build and flash passed.
+
+Direct Vendor15 998-word final test:
+
+```text
+python -B code\hbprobe\tools\hbprobe_bulk.py swd-mem-raw-block --mode dedicated --clock-khz 10000 --mem-mode rw --address 0x20000000 --words 998 --timeout-ms 10000
+```
+
+Result:
+
+```text
+write_us=5333 write_MBps=0.749
+read_us=6215 read_MBps=0.642
+verify=OK words=998
+write ack ok/wait=1018/12
+read ack ok/wait=1018/706
+```
+
+Direct-frequency sweep on the final/experimental path:
+
+| Requested SWD | Write MB/s | Read MB/s | Write WAIT | Read WAIT | Note |
+|---:|---:|---:|---:|---:|---|
+| 5MHz | 0.599 | 0.407 | 8 | 8 | Very few WAITs, slower due to bit time |
+| 8MHz | 0.705 | 0.581 | 12 | 782 | Read starts WAIT-heavy |
+| 10MHz | 0.749 | 0.642 | 12 | 706 | Best final direct sample |
+| 12MHz | 0.749 | 0.608 | 12 | 870 | Throughput plateau |
+| 16MHz | 0.751 | 0.609 | 12 | 882 | Throughput plateau |
+| 20MHz | 0.753 | 0.605 | 12 | 890 | Throughput plateau |
+
+The plateau above 10MHz means the current dedicated-IO no-delay path is already at its configured timing floor; increasing `--clock-khz` no longer materially shortens the measured transfer. Read also becomes dominated by target/AP WAIT retries.
+
+OpenOCD 128KB final test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x20000 --work-dir skill\l452_hbprobe_fast_mem_20260617\raw4096_fastloop_final_128k --timeout 120 --no-reset
+```
+
+Result:
+
+```text
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.194201 write_MBps=0.675
+read_s=0.247371 read_MBps=0.530
+verify_ok=True
+```
+
+Comparison:
+
+| Path | Direct write | Direct read | OpenOCD 128KB write | OpenOCD 128KB read |
+|---|---:|---:|---:|---:|
+| Raw 4KB baseline | 0.737 MB/s | 0.611 MB/s | 0.678 MB/s | 0.553 MB/s |
+| Vendor15 fast loop final | 0.749 MB/s | 0.642 MB/s | 0.675 MB/s | 0.530 MB/s |
+
+Conclusion:
+
+- The fast-loop change is stable and slightly improves direct Vendor15 command timing.
+- It does not improve OpenOCD end-to-end throughput, so the previous 710-1600ns gap is not primarily caused by the small C wrapper around `SWD_Transfer()`.
+- Read performance is strongly affected by AP WAITs at and above 8-10MHz.
+- Further work should move to waveform-backed SWD bit-kernel changes and MEM-AP read pipeline strategy, not more USB packet or wrapper changes.
+
+Next step:
+
+Measure one Vendor15 raw read block with LA markers around request, ACK, data, parity, and WAIT retries. The specific question is whether the 710-1600ns inter-transfer gap is inside `SWD_TransferFastNoDelay()` final/initial GPIO writes, AP WAIT retry handling, or the caller loop.
