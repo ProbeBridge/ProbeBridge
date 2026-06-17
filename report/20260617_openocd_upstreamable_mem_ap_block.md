@@ -208,3 +208,93 @@ Notes:
 Next step:
 
 Implement a real HBProbe adapter-specific streaming command only after this 2048-byte single-packet path is committed. The streaming design should keep the generic OpenOCD MEM-AP hook unchanged and only replace the HBProbe adapter transport behind it.
+
+## Vendor15 Raw 4KB MEM-AP Block
+
+The next controlled step was a raw 4KB command on the same CMSIS-DAP bulk endpoint:
+
+- Firmware command: `ID_DAP_Vendor15` / `0x8f`
+- Request layout: `[0x8f, mode u8, rsv u8, rsv u8, address u32, words u32, payload...]`
+- Response layout: `[0x8f, hbprobe_swd_mem_bench_result_t, optional read payload]`
+- Raw block limit: `998` 32-bit words, so the largest read response is `1 + 100 + 998 * 4 = 4093` bytes.
+- Vendor14 remains unchanged at `480` words for compatibility.
+- OpenOCD generic `swd_driver.mem_ap_block` remains unchanged; only the HBProbe adapter chooses Vendor15 when a chunk is larger than 480 words.
+
+This is still not a multi-packet asynchronous streaming protocol. It is a larger raw single-command transport that bypasses the DAP queue path in firmware and lets OpenOCD use close to one 4KB USB packet per MEM-AP chunk.
+
+Firmware/Python build checks:
+
+```text
+python ast.parse(code\hbprobe\tools\hbprobe_bulk.py): passed
+idf.py -C code\hbprobe build: passed
+idf.py -C code\hbprobe -p COM23 flash: passed
+```
+
+OpenOCD build:
+
+```text
+cd /g/daplink_hs/openocd-hb
+env PATH=/mingw64/bin:/usr/bin:/bin make -j4
+```
+
+Result: build passed.
+
+Direct Vendor15 998-word test:
+
+```text
+python -B code\hbprobe\tools\hbprobe_bulk.py swd-mem-raw-block --mode dedicated --clock-khz 10000 --mem-mode rw --address 0x20000000 --words 998 --timeout-ms 10000
+```
+
+Result:
+
+```text
+write_us=5417 write_MBps=0.737
+read_us=6537 read_MBps=0.611
+data_len=3992
+verify=OK words=998
+```
+
+OpenOCD 32KB SRAM test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x8000 --work-dir skill\l452_hbprobe_fast_mem_20260617\raw4096_32k --timeout 60 --no-reset
+```
+
+Result:
+
+```text
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.054014 write_MBps=0.607
+read_s=0.059268 read_MBps=0.553
+verify_ok=True
+```
+
+OpenOCD 128KB SRAM test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x20000 --work-dir skill\l452_hbprobe_fast_mem_20260617\raw4096_128k --timeout 120 --no-reset
+```
+
+Result:
+
+```text
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.193199 write_MBps=0.678
+read_s=0.236880 read_MBps=0.553
+verify_ok=True
+```
+
+Comparison against the previous 2048-byte Vendor14 path:
+
+| Test | Vendor14 2048B | Vendor15 raw 4KB | Change |
+|---|---:|---:|---:|
+| 32KB write | 0.592 MB/s | 0.607 MB/s | +2.5% |
+| 32KB read | 0.544 MB/s | 0.553 MB/s | +1.7% |
+| 128KB write | 0.632 MB/s | 0.678 MB/s | +7.3% |
+| 128KB read | 0.532 MB/s | 0.553 MB/s | +3.9% |
+
+Conclusion:
+
+- The raw 4KB path is stable and slightly faster.
+- The small gain confirms that USB packet/queue overhead is no longer the dominant bottleneck at 10MHz dedicated-IO SWD.
+- The next performance work should target target-side SWD/AP transfer cost: reduce per-word AP DRW overhead, batch AP operations inside firmware, and profile the AP auto-increment loop rather than only increasing USB chunk size.

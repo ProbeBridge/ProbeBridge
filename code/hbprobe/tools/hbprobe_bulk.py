@@ -131,6 +131,7 @@ DAP_VENDOR_SWD_BENCH_SINGLE_TRANSFER = 0x8B
 DAP_VENDOR_SWD_BENCH_GENERIC_TRANSFER = 0x8C
 DAP_VENDOR_SWD_MEM_BENCH = 0x8D
 DAP_VENDOR_SWD_MEM_BLOCK = 0x8E
+DAP_VENDOR_SWD_MEM_RAW_BLOCK = 0x8F
 
 DAP_CONNECT = 0x02
 DAP_TRANSFER_CONFIGURE = 0x04
@@ -331,6 +332,7 @@ SWD_BENCH_MAGIC = 0x5344424D
 SWD_MEM_BENCH_FMT = "<" + ("I" * 25)
 SWD_MEM_BENCH_MAGIC = 0x53444D42
 SWD_MEM_BLOCK_MAX_WORDS = 480
+SWD_MEM_RAW_BLOCK_MAX_WORDS = 998
 SWD_MEM_BENCH_MODES = {
     "write": 0,
     "read": 1,
@@ -4138,6 +4140,37 @@ def dap_swd_mem_block(dev, mode, address, words, payload, timeout_ms):
     return result, data
 
 
+def dap_swd_mem_raw_block(dev, mode, address, words, payload, timeout_ms):
+    packet = bytearray([DAP_VENDOR_SWD_MEM_RAW_BLOCK, mode & 0xFF, 0, 0])
+    packet += struct.pack("<II", address, words)
+    if mode == SWD_MEM_BENCH_MODES["write"]:
+        if len(payload) != words * 4:
+            raise RuntimeError(f"write payload length {len(payload)} does not match words={words}")
+        packet += payload
+    size = struct.calcsize(SWD_MEM_BENCH_FMT)
+    read_size = 1 + size
+    if mode == SWD_MEM_BENCH_MODES["read"]:
+        read_size += words * 4
+    dev.write(EP_OUT, bytes(packet), timeout=timeout_ms)
+    response = bytes(dev.read(EP_IN, read_size, timeout=timeout_ms))
+    if len(response) < 1 + size or response[0] != DAP_VENDOR_SWD_MEM_RAW_BLOCK:
+        raise RuntimeError(f"SWD memory raw block command failed: {response.hex()}")
+    values = struct.unpack_from(SWD_MEM_BENCH_FMT, response, 1)
+    keys = (
+        "magic", "version", "status", "mode", "address", "words",
+        "pattern_seed", "timer_freq_hz", "io_mode", "dedicated_enabled",
+        "fast_clock", "write_us", "read_us", "verify_errors",
+        "first_mismatch_index", "expected", "actual", "ok_count",
+        "wait_count", "fault_count", "error_count", "protocol_count",
+        "last_ack", "last_data", "ctrl_stat",
+    )
+    result = dict(zip(keys, values))
+    if result["magic"] != SWD_MEM_BENCH_MAGIC:
+        raise RuntimeError(f"bad SWD memory raw block magic: 0x{result['magic']:08x}")
+    data = response[1 + size:]
+    return result, data
+
+
 def print_swd_mem_bench(result):
     bytes_total = result["words"] * 4
     write_mbps = bytes_total / result["write_us"] if result["write_us"] else 0.0
@@ -4243,9 +4276,12 @@ def swd_mem_bench(dev, args):
     print_swd_mem_bench(result)
 
 
-def swd_mem_block(dev, args):
-    if args.words > SWD_MEM_BLOCK_MAX_WORDS:
-        raise RuntimeError(f"swd-mem-block supports at most {SWD_MEM_BLOCK_MAX_WORDS} words per command")
+def swd_mem_block(dev, args, raw=False):
+    max_words = SWD_MEM_RAW_BLOCK_MAX_WORDS if raw else SWD_MEM_BLOCK_MAX_WORDS
+    command_name = "swd-mem-raw-block" if raw else "swd-mem-block"
+    block_func = dap_swd_mem_raw_block if raw else dap_swd_mem_block
+    if args.words > max_words:
+        raise RuntimeError(f"{command_name} supports at most {max_words} words per command")
     if not args.skip_mode:
         ctrl_set_swd_io_mode(dev, SWD_IO_MODES[args.mode], args.clock_khz)
     if not args.skip_dap_init:
@@ -4255,7 +4291,7 @@ def swd_mem_block(dev, args):
     payload = struct.pack("<" + ("I" * args.words), *words) if words else b""
 
     if args.mem_mode in ("write", "rw"):
-        result, data = dap_swd_mem_block(
+        result, data = block_func(
             dev, SWD_MEM_BENCH_MODES["write"], args.address, args.words, payload, args.timeout_ms
         )
         print_swd_mem_block(result, len(data))
@@ -4263,7 +4299,7 @@ def swd_mem_block(dev, args):
             return
 
     if args.mem_mode in ("read", "rw"):
-        result, data = dap_swd_mem_block(
+        result, data = block_func(
             dev, SWD_MEM_BENCH_MODES["read"], args.address, args.words, b"", args.timeout_ms
         )
         print_swd_mem_block(result, len(data))
@@ -4818,7 +4854,7 @@ def main():
         "swd-status", "swd-mode", "swd-spi", "swd-delay", "boot-rom",
         "trace-clear", "trace-enable-idcode-once", "trace-disable", "trace-info", "trace-read",
         "swd-trace-idcode", "swd-bench-transfer", "swd-bench-transfer-generic",
-        "swd-mem-bench", "swd-mem-block",
+        "swd-mem-bench", "swd-mem-block", "swd-mem-raw-block",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
         "la-capture-auto",
@@ -5302,6 +5338,8 @@ def main():
         swd_mem_bench(dev, args)
     elif args.direction == "swd-mem-block":
         swd_mem_block(dev, args)
+    elif args.direction == "swd-mem-raw-block":
+        swd_mem_block(dev, args, raw=True)
     elif args.direction == "in":
         test_in(dev, args.seconds, args.chunk_size, args.timeout_ms)
     elif args.direction == "echo":

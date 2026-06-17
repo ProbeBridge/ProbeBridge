@@ -27,6 +27,7 @@
 #include "hal/gpio_ll.h"
 #include "hal/dma2d_types.h"
 #include "DAP_queue.h"
+#include "DAP.h"
 #include "hbprobe_dap.h"
 #include "hbprobe_la.h"
 #include "hbprobe_profile.h"
@@ -136,6 +137,7 @@ static volatile uint32_t s_source_tx_inflight_ep_mask = 0;
 static hbprobe_stats_t s_stats;
 static uint8_t *s_tx_buf;
 static uint8_t s_rx_dap_buf[DAP_RX_CHUNK] __attribute__((aligned(64)));
+static uint8_t s_raw_dap_resp_buf[DAP_RX_CHUNK] __attribute__((aligned(64)));
 static uint8_t s_rx_bridge_buf[BRIDGE_RX_CHUNK] __attribute__((aligned(64)));
 static uint8_t s_rx_bridge1_buf[BRIDGE_RX_CHUNK] __attribute__((aligned(64)));
 static uint8_t s_rx_la_buf[LA_RX_CHUNK] __attribute__((aligned(64)));
@@ -143,6 +145,7 @@ static uint8_t s_cdc_rx_buf[CDC_CHUNK] __attribute__((aligned(64)));
 static uint8_t s_cdc_tx_buf[CDC_CHUNK] __attribute__((aligned(64)));
 static DAP_queue s_dap_cmd_queue __attribute__((aligned(64)));
 static uint8_t s_dap_req_shadow[DAP_PACKET_SIZE] __attribute__((aligned(4)));
+static volatile bool s_raw_dap_response_inflight;
 static uint32_t s_psram_bench_chunk_bytes = HBPROBE_PSRAM_BENCH_DEFAULT_CHUNK_BYTES;
 static uint32_t s_psram_bench_dma_transfer_bytes = HBPROBE_PSRAM_BENCH_DEFAULT_DMA_TRANSFER_BYTES;
 static uint32_t s_psram_bench_alignment_bytes = HBPROBE_PSRAM_BENCH_DEFAULT_ALIGNMENT_BYTES;
@@ -3463,6 +3466,79 @@ static inline size_t IRAM_ATTR cache_sync_len(size_t len)
     return (len + CACHE_SYNC_LINE_SIZE - 1U) & ~(CACHE_SYNC_LINE_SIZE - 1U);
 }
 
+static inline uint32_t hbprobe_raw_u32_le(const uint8_t *data)
+{
+    return (uint32_t)data[0] |
+           ((uint32_t)data[1] << 8) |
+           ((uint32_t)data[2] << 16) |
+           ((uint32_t)data[3] << 24);
+}
+
+static void hbprobe_raw_mem_error(uint32_t mode, uint32_t address, uint32_t words,
+                                  uint32_t status, hbprobe_swd_mem_bench_result_t *result)
+{
+    *result = (hbprobe_swd_mem_bench_result_t) {
+        .magic = HBPROBE_SWD_MEM_BENCH_MAGIC,
+        .version = HBPROBE_SWD_MEM_BENCH_VERSION,
+        .status = status,
+        .mode = mode,
+        .address = address,
+        .words = words,
+        .timer_freq_hz = 1000000U,
+        .io_mode = (uint32_t)hbprobe_swd_io_mode_get(),
+        .dedicated_enabled = hbprobe_dedicated_io_enabled() ? 1U : 0U,
+        .fast_clock = DAP_Data.fast_clock,
+        .first_mismatch_index = UINT32_MAX,
+    };
+}
+
+static bool hbprobe_raw_mem_send_response(uint32_t send_len)
+{
+    (void)esp_cache_msync(s_raw_dap_resp_buf, cache_sync_len(send_len),
+                          ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    if (!usbd_edpt_claim(0, HBPROBE_BULK_EP_IN)) {
+        return false;
+    }
+    if (!usbd_edpt_xfer(0, HBPROBE_BULK_EP_IN, s_raw_dap_resp_buf, send_len)) {
+        usbd_edpt_release(0, HBPROBE_BULK_EP_IN);
+        return false;
+    }
+    s_raw_dap_response_inflight = true;
+    return true;
+}
+
+static bool hbprobe_raw_mem_block_execute(const uint8_t *request, uint32_t request_len)
+{
+    hbprobe_swd_mem_bench_result_t result;
+    uint32_t mode = request_len >= 2U ? request[1] : UINT32_MAX;
+    uint32_t address = request_len >= 8U ? hbprobe_raw_u32_le(&request[4]) : 0U;
+    uint32_t words = request_len >= 12U ? hbprobe_raw_u32_le(&request[8]) : 0U;
+    uint32_t data_bytes = 0;
+
+    s_raw_dap_resp_buf[0] = ID_DAP_Vendor15;
+    if (request_len < 12U) {
+        hbprobe_raw_mem_error(mode, address, words,
+                              HBPROBE_SWD_MEM_BENCH_STATUS_BAD_COUNT, &result);
+    } else if (words == 0U || words > HBPROBE_SWD_MEM_RAW_MAX_WORDS) {
+        hbprobe_raw_mem_error(mode, address, words,
+                              HBPROBE_SWD_MEM_BENCH_STATUS_BAD_COUNT, &result);
+    } else if (mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE &&
+               request_len < (12U + (words * 4U))) {
+        hbprobe_raw_mem_error(mode, address, words,
+                              HBPROBE_SWD_MEM_BENCH_STATUS_BAD_COUNT, &result);
+    } else {
+        const uint8_t *write_payload = mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE ? &request[12] : NULL;
+        uint8_t *read_payload = &s_raw_dap_resp_buf[1U + sizeof(result)];
+        data_bytes = hbprobe_swd_mem_block_execute(mode, address, words,
+                                                   write_payload, read_payload, &result,
+                                                   HBPROBE_SWD_MEM_RAW_MAX_WORDS);
+    }
+
+    memcpy(&s_raw_dap_resp_buf[1], &result, sizeof(result));
+    return hbprobe_raw_mem_send_response(1U + sizeof(result) + data_bytes);
+}
+
 #if HBPROBE_PIN_TOGGLE_TEST
 static void IRAM_ATTR pin_toggle_test_loop(void)
 {
@@ -4306,11 +4382,16 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
             s_mode != HBPROBE_MODE_SOURCE && hbprobe_la_usb_in_complete(ep_addr, xferred_bytes)) {
             return true;
         } else if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
-            DAP_queue_release_sent_buf(&s_dap_cmd_queue);
-            if (!dap_send_next_response()) {
+            if (s_raw_dap_response_inflight) {
+                s_raw_dap_response_inflight = false;
                 sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
-            } else if (DAP_queue_can_receive(&s_dap_cmd_queue)) {
-                sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+            } else {
+                DAP_queue_release_sent_buf(&s_dap_cmd_queue);
+                if (!dap_send_next_response()) {
+                    sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+                } else if (DAP_queue_can_receive(&s_dap_cmd_queue)) {
+                    sink_submit_out_ep(HBPROBE_BULK_EP_OUT);
+                }
             }
         } else {
             source_submit_ep(ep_addr);
@@ -4338,6 +4419,14 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
             uint32_t t_msync = hbprobe_profile_stamp();
             if (rx_sync != ESP_OK) {
                 trace_pulse(TRACE_GPIO_ERROR);
+            }
+
+            if (xferred_bytes > 0U && s_rx_dap_buf[0] == ID_DAP_Vendor15) {
+                if (!hbprobe_raw_mem_block_execute(s_rx_dap_buf, xferred_bytes)) {
+                    trace_pulse(TRACE_GPIO_ERROR);
+                    sink_submit_out_ep(ep_addr);
+                }
+                return true;
             }
 
             size_t dap_req_len = xferred_bytes;

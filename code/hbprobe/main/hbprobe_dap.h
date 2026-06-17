@@ -139,6 +139,7 @@ typedef struct __attribute__((packed)) {
 #define HBPROBE_SWD_MEM_BENCH_MAGIC 0x53444D42U
 #define HBPROBE_SWD_MEM_BENCH_VERSION 1U
 #define HBPROBE_SWD_MEM_BLOCK_MAX_WORDS 480U
+#define HBPROBE_SWD_MEM_RAW_MAX_WORDS 998U
 
 enum {
     HBPROBE_SWD_MEM_BENCH_MODE_WRITE = 0,
@@ -185,6 +186,10 @@ typedef struct __attribute__((packed)) {
     uint32_t ctrl_stat;
 } hbprobe_swd_mem_bench_result_t;
 
+uint32_t hbprobe_swd_mem_block_execute(uint32_t mode, uint32_t address, uint32_t words,
+                                       const uint8_t *write_payload, uint8_t *read_payload,
+                                       hbprobe_swd_mem_bench_result_t *result,
+                                       uint32_t max_words);
 void hbprobe_swd_spi_accel_set(bool enabled, uint32_t clock_khz);
 void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz);
 void hbprobe_swd_io_clock_update(uint32_t clock_hz);

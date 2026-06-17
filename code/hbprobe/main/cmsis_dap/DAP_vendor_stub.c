@@ -363,9 +363,10 @@ static void hbprobe_swd_mem_bench(uint32_t mode, uint32_t address, uint32_t word
     }
 }
 
-static uint32_t hbprobe_swd_mem_block(uint32_t mode, uint32_t address, uint32_t words,
-                                      const uint8_t *write_payload, uint8_t *read_payload,
-                                      hbprobe_swd_mem_bench_result_t *result)
+uint32_t hbprobe_swd_mem_block_execute(uint32_t mode, uint32_t address, uint32_t words,
+                                       const uint8_t *write_payload, uint8_t *read_payload,
+                                       hbprobe_swd_mem_bench_result_t *result,
+                                       uint32_t max_words)
 {
     *result = (hbprobe_swd_mem_bench_result_t) {
         .magic = HBPROBE_SWD_MEM_BENCH_MAGIC,
@@ -385,7 +386,7 @@ static uint32_t hbprobe_swd_mem_block(uint32_t mode, uint32_t address, uint32_t 
         result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_BAD_MODE;
         return 0;
     }
-    if (words == 0U || words > HBPROBE_SWD_MEM_BLOCK_MAX_WORDS) {
+    if (words == 0U || words > max_words) {
         result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_BAD_COUNT;
         return 0;
     }
@@ -571,10 +572,11 @@ uint32_t DAP_ProcessVendorCommand(const uint8_t *request, uint8_t *response)
         if (mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE && words <= HBPROBE_SWD_MEM_BLOCK_MAX_WORDS) {
             request_bytes += words * 4U;
         }
-        uint32_t data_bytes = hbprobe_swd_mem_block(mode, address, words,
-                                                    &request[13],
-                                                    &response[1 + sizeof(result)],
-                                                    &result);
+        uint32_t data_bytes = hbprobe_swd_mem_block_execute(mode, address, words,
+                                                            &request[13],
+                                                            &response[1 + sizeof(result)],
+                                                            &result,
+                                                            HBPROBE_SWD_MEM_BLOCK_MAX_WORDS);
         memcpy(&response[1], &result, sizeof(result));
         return (request_bytes << 16) |
                (uint32_t)(1U + sizeof(result) + data_bytes);
