@@ -67,6 +67,7 @@ MODE_WRITE_MASK_ALT = 26
 OPT_GPIO48 = 1 << 8
 OPT_MASK_SEL_SHIFT = 9
 OPT_UNROLL_SHIFT = 11
+OPT_SPM = 1 << 15
 
 MODE_NAMES = {
     MODE_NOP: "nop64",
@@ -90,10 +91,12 @@ class BenchCase:
     unroll: int = 64
     edge_mask: int = 1
     gpio48: bool = False
+    spm: bool = False
     notes: str = ""
 
 
-def encode_mode(raw_mode: int, unroll: int = 64, edge_mask: int = 1, gpio48: bool = False) -> int:
+def encode_mode(raw_mode: int, unroll: int = 64, edge_mask: int = 1,
+                gpio48: bool = False, spm: bool = False) -> int:
     if edge_mask not in MASK_TO_SEL:
         raise ValueError(f"unsupported edge mask: {edge_mask}")
     if unroll not in UNROLL_TO_CODE:
@@ -101,6 +104,8 @@ def encode_mode(raw_mode: int, unroll: int = 64, edge_mask: int = 1, gpio48: boo
     encoded = raw_mode & 0xFF
     if gpio48:
         encoded |= OPT_GPIO48
+    if spm:
+        encoded |= OPT_SPM
     encoded |= MASK_TO_SEL[edge_mask] << OPT_MASK_SEL_SHIFT
     encoded |= UNROLL_TO_CODE[unroll] << OPT_UNROLL_SHIFT
     return encoded
@@ -125,23 +130,24 @@ def total_ops_periods(case: BenchCase, iterations: int) -> tuple[int, int]:
 
 def loop_symbol(case: BenchCase) -> str:
     unroll = effective_unroll(case)
+    prefix = "hbprobe_dedic_verify_loop_spm_" if case.spm else "hbprobe_dedic_verify_loop_"
     if case.raw_mode == MODE_NOP:
-        return "hbprobe_dedic_verify_loop_nop64"
+        return f"{prefix}nop64"
     if case.raw_mode == MODE_CSR_SET:
-        return "hbprobe_dedic_verify_loop_csr_set64_1"
+        return f"{prefix}csr_set64_1"
     if case.raw_mode == MODE_CSR_CLEAR:
-        return "hbprobe_dedic_verify_loop_csr_clear64_1"
+        return f"{prefix}csr_clear64_1"
     if case.raw_mode == MODE_CSR_REG_ALT:
-        return "hbprobe_dedic_verify_loop_csr_reg_alt64"
+        return f"{prefix}csr_reg_alt64"
     if case.raw_mode == MODE_CSRW_ALT:
-        return "hbprobe_dedic_verify_loop_csrw_alt64"
+        return f"{prefix}csrw_alt64"
     if case.raw_mode == MODE_WRITE_MASK_ALT:
-        return "hbprobe_dedic_verify_loop_write_mask_alt64"
+        return f"{prefix}write_mask_alt64"
     if case.edge_mask == 3:
-        return "hbprobe_dedic_verify_loop_csr_alt64_3"
+        return f"{prefix}csr_alt64_3"
     if case.edge_mask == 15:
-        return "hbprobe_dedic_verify_loop_csr_alt64_15"
-    return f"hbprobe_dedic_verify_loop_csr_alt{unroll}_1"
+        return f"{prefix}csr_alt64_15"
+    return f"{prefix}csr_alt{unroll}_1"
 
 
 def all_cases() -> list[BenchCase]:
@@ -170,6 +176,24 @@ def all_cases() -> list[BenchCase]:
     return cases
 
 
+def add_spm_cases(cases: list[BenchCase]) -> list[BenchCase]:
+    spm_cases = [
+        BenchCase("S", f"{case.name}-spm", case.raw_mode, case.unroll,
+                  case.edge_mask, case.gpio48, True, case.notes)
+        for case in cases
+        if case.raw_mode in (
+            MODE_NOP,
+            MODE_CSR_SET,
+            MODE_CSR_CLEAR,
+            MODE_CSR_ALT,
+            MODE_CSR_REG_ALT,
+            MODE_CSRW_ALT,
+            MODE_WRITE_MASK_ALT,
+        )
+    ]
+    return cases + spm_cases
+
+
 def find_device() -> usb.core.Device:
     import usb.core
 
@@ -192,7 +216,7 @@ def find_device() -> usb.core.Device:
 def run_control(case: BenchCase, iterations: int, timeout_ms: int) -> dict[str, Any]:
     import usb.util
 
-    encoded = encode_mode(case.raw_mode, case.unroll, case.edge_mask, case.gpio48)
+    encoded = encode_mode(case.raw_mode, case.unroll, case.edge_mask, case.gpio48, case.spm)
     dev = find_device()
     try:
         data = dev.ctrl_transfer(
@@ -227,6 +251,7 @@ def run_control(case: BenchCase, iterations: int, timeout_ms: int) -> dict[str, 
         "effective_unroll": effective_unroll(case),
         "edge_mask": case.edge_mask,
         "gpio48": case.gpio48,
+        "spm": case.spm,
         "target_gpio": 48 if case.gpio48 else 7,
         "total_ops": total_ops,
         "total_periods": total_periods,
@@ -527,7 +552,7 @@ def capture_gpio48(out_dir: Path, iterations: int, timeout_ms: int, args: argpar
 def write_csv(out: Path, rows: list[dict[str, Any]]) -> None:
     keys = [
         "group", "case", "run", "status", "iterations", "target_gpio", "edge_mask",
-        "requested_unroll", "effective_unroll", "cycles", "cpu_hz", "total_ops",
+        "requested_unroll", "effective_unroll", "spm", "cycles", "cpu_hz", "total_ops",
         "total_periods", "cycles_per_op", "cycles_per_period", "estimated_mhz",
         "dedicated_out_mask", "dedicated_in_mask", "current_core", "dedicated_core",
         "swclk_out_sel", "swclk_output_enabled", "swdio_out_sel", "swdio_output_enabled",
@@ -689,7 +714,7 @@ def make_report(out_dir: Path,
         "",
         "- The GPIO48 physical-frequency check depends on LA threshold, channel wiring, and sample-rate aliasing; the report keeps the raw `.sr` and DSView `.dsl` files for manual review.",
         "- GPIO mask `0xf` toggles four dedicated bits, but the default DAP/SWD bundle maps only three pads in this firmware path; the fourth bit is not externally observed unless a four-pin bundle is added.",
-        "- TCM/zero-wait RAM is not separately configured by this ESP-IDF project; current audit verifies IRAM placement through the linker symbol table.",
+        "- SPM/TCM static loop variants are included only when `--include-spm` is used; section placement is verified through the linker symbol table.",
         "",
         "## Raw USB Log",
         "",
@@ -722,6 +747,8 @@ def main() -> int:
     parser.add_argument("--arm-delay", type=float, default=1.0)
     parser.add_argument("--capture-timeout", type=float, default=20.0)
     parser.add_argument("--skip-usb", action="store_true")
+    parser.add_argument("--include-spm", action="store_true",
+                        help="Also run static loop variants placed in ESP32-P4 SPM/TCM text.")
     args = parser.parse_args()
 
     if args.iterations <= 0 or args.iterations > 0xFFFF:
@@ -736,8 +763,12 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cases = all_cases()
+    if args.include_spm:
+        cases = add_spm_cases(cases)
     symbols = {loop_symbol(case) for case in cases}
     symbols.add("hbprobe_dedic_verify_hot_iram")
+    if args.include_spm:
+        symbols.add("hbprobe_dedic_verify_hot_spm")
     build_info = collect_build_info(out_dir)
     disasm = collect_disassembly(out_dir, symbols)
 

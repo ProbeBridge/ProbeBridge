@@ -106,7 +106,7 @@ static const char *TAG = "hbprobe";
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_INTERNAL_TO_PSRAM 1U
 #define HBPROBE_PSRAM_DMA_RING_DIRECTION_PSRAM_TO_INTERNAL 2U
 #define HBPROBE_ENABLE_PSRAM_BENCHMARKS 0U
-#define HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS 0U
+#define HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS 1U
 
 const tusb_desc_device_t *hbprobe_usb_device_descriptor(void);
 const tusb_desc_device_qualifier_t *hbprobe_usb_qualifier_descriptor(void);
@@ -1865,6 +1865,7 @@ static void IRAM_ATTR hbprobe_gpio_toggle_bench(uint32_t loops)
 #define HBPROBE_DEDIC_VERIFY_OPT_UNROLL_SHIFT 11U
 #define HBPROBE_DEDIC_VERIFY_OPT_UNROLL_MASK (7U << HBPROBE_DEDIC_VERIFY_OPT_UNROLL_SHIFT)
 #define HBPROBE_DEDIC_VERIFY_OPT_FLASH BIT(14)
+#define HBPROBE_DEDIC_VERIFY_OPT_SPM BIT(15)
 #define HBPROBE_DEDIC_ALIGN_ITERATIONS 32768U
 #define HBPROBE_DEDIC_ALIGN_PAD_MAX 31U
 #define HBPROBE_DEDIC_BENCH_STATUS_INIT_FAIL BIT(0)
@@ -2268,6 +2269,21 @@ static uint32_t IRAM_ATTR NOINLINE_ATTR name(uint32_t iterations) \
     return esp_cpu_get_cycle_count() - start; \
 }
 
+#define HBPROBE_DEDIC_VERIFY_DEFINE_SIMPLE_LOOP_SPM(name, body) \
+static uint32_t SPM_IRAM_ATTR NOINLINE_ATTR name(uint32_t iterations) \
+{ \
+    uint32_t start = esp_cpu_get_cycle_count(); \
+    asm volatile ( \
+        "1:\n" \
+        body \
+        "addi %0, %0, -1\n" \
+        "bnez %0, 1b\n" \
+        : "+r"(iterations) \
+        : \
+        : "memory"); \
+    return esp_cpu_get_cycle_count() - start; \
+}
+
 #define HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP(name, mask_imm, pairs) \
 static uint32_t NOINLINE_ATTR name(uint32_t iterations) \
 { \
@@ -2288,6 +2304,24 @@ static uint32_t NOINLINE_ATTR name(uint32_t iterations) \
 
 #define HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_IRAM(name, mask_imm, pairs) \
 static uint32_t IRAM_ATTR NOINLINE_ATTR name(uint32_t iterations) \
+{ \
+    uint32_t start = esp_cpu_get_cycle_count(); \
+    asm volatile ( \
+        "1:\n" \
+        ".rept " HBPROBE_DEDIC_VERIFY_STR(pairs) "\n" \
+        "csrrci x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", " HBPROBE_DEDIC_VERIFY_STR(mask_imm) "\n" \
+        "csrrsi x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", " HBPROBE_DEDIC_VERIFY_STR(mask_imm) "\n" \
+        ".endr\n" \
+        "addi %0, %0, -1\n" \
+        "bnez %0, 1b\n" \
+        : "+r"(iterations) \
+        : \
+        : "memory"); \
+    return esp_cpu_get_cycle_count() - start; \
+}
+
+#define HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(name, mask_imm, pairs) \
+static uint32_t SPM_IRAM_ATTR NOINLINE_ATTR name(uint32_t iterations) \
 { \
     uint32_t start = esp_cpu_get_cycle_count(); \
     asm volatile ( \
@@ -2336,8 +2370,58 @@ HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_IRAM(hbprobe_dedic_verify_loop_csr_alt1
 HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_IRAM(hbprobe_dedic_verify_loop_csr_alt64_3, 3, 32)
 HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_IRAM(hbprobe_dedic_verify_loop_csr_alt64_15, 15, 32)
 
+HBPROBE_DEDIC_VERIFY_DEFINE_SIMPLE_LOOP_SPM(
+    hbprobe_dedic_verify_loop_spm_nop64,
+    ".rept 64\n"
+    "addi x0, x0, 0\n"
+    ".endr\n")
+
+HBPROBE_DEDIC_VERIFY_DEFINE_SIMPLE_LOOP_SPM(
+    hbprobe_dedic_verify_loop_spm_csr_set64_1,
+    ".rept 64\n"
+    "csrrsi x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", 1\n"
+    ".endr\n")
+
+HBPROBE_DEDIC_VERIFY_DEFINE_SIMPLE_LOOP_SPM(
+    hbprobe_dedic_verify_loop_spm_csr_clear64_1,
+    ".rept 64\n"
+    "csrrci x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", 1\n"
+    ".endr\n")
+
+HBPROBE_DEDIC_VERIFY_DEFINE_SIMPLE_LOOP_SPM(
+    hbprobe_dedic_verify_loop_spm_csr_alt1_1,
+    "csrrci x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", 1\n")
+
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt2_1, 1, 1)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt4_1, 1, 2)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt8_1, 1, 4)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt16_1, 1, 8)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt32_1, 1, 16)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt64_1, 1, 32)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt128_1, 1, 64)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt64_3, 3, 32)
+HBPROBE_DEDIC_VERIFY_DEFINE_ALT_IMM_LOOP_SPM(hbprobe_dedic_verify_loop_spm_csr_alt64_15, 15, 32)
+
 static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_csr_reg_alt64(uint32_t iterations,
                                                                                 uint32_t edge_mask)
+{
+    uint32_t start = esp_cpu_get_cycle_count();
+    asm volatile (
+        "1:\n"
+        ".rept 32\n"
+        "csrrc x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", %1\n"
+        "csrrs x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", %1\n"
+        ".endr\n"
+        "addi %0, %0, -1\n"
+        "bnez %0, 1b\n"
+        : "+r"(iterations)
+        : "r"(edge_mask)
+        : "memory");
+    return esp_cpu_get_cycle_count() - start;
+}
+
+static uint32_t SPM_IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_spm_csr_reg_alt64(uint32_t iterations,
+                                                                                        uint32_t edge_mask)
 {
     uint32_t start = esp_cpu_get_cycle_count();
     asm volatile (
@@ -2375,8 +2459,49 @@ static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_csrw_alt64(uin
     return esp_cpu_get_cycle_count() - start;
 }
 
+static uint32_t SPM_IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_spm_csrw_alt64(uint32_t iterations,
+                                                                                     uint32_t edge_mask,
+                                                                                     uint32_t base_high)
+{
+    const uint32_t low = base_high & ~edge_mask;
+    const uint32_t high = base_high | edge_mask;
+    uint32_t start = esp_cpu_get_cycle_count();
+    asm volatile (
+        "1:\n"
+        ".rept 32\n"
+        "csrw " HBPROBE_DEDIC_BENCH_CSR_OUT ", %1\n"
+        "csrw " HBPROBE_DEDIC_BENCH_CSR_OUT ", %2\n"
+        ".endr\n"
+        "addi %0, %0, -1\n"
+        "bnez %0, 1b\n"
+        : "+r"(iterations)
+        : "r"(low), "r"(high)
+        : "memory");
+    return esp_cpu_get_cycle_count() - start;
+}
+
 static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_write_mask_alt64(uint32_t iterations,
                                                                                    uint32_t edge_mask)
+{
+    uint32_t start = esp_cpu_get_cycle_count();
+    asm volatile (
+        "1:\n"
+        ".rept 32\n"
+        "csrrs x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", x0\n"
+        "csrrc x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", %1\n"
+        "csrrs x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", %1\n"
+        "csrrc x0, " HBPROBE_DEDIC_BENCH_CSR_OUT ", x0\n"
+        ".endr\n"
+        "addi %0, %0, -1\n"
+        "bnez %0, 1b\n"
+        : "+r"(iterations)
+        : "r"(edge_mask)
+        : "memory");
+    return esp_cpu_get_cycle_count() - start;
+}
+
+static uint32_t SPM_IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_loop_spm_write_mask_alt64(uint32_t iterations,
+                                                                                           uint32_t edge_mask)
 {
     uint32_t start = esp_cpu_get_cycle_count();
     asm volatile (
@@ -2644,6 +2769,80 @@ static uint32_t IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_hot_iram(uint32_t r
     return cycles;
 }
 
+static uint32_t SPM_IRAM_ATTR NOINLINE_ATTR hbprobe_dedic_verify_hot_spm(uint32_t raw_mode,
+                                                                         uint32_t iterations,
+                                                                         uint32_t unroll,
+                                                                         uint32_t edge_mask,
+                                                                         uint32_t base_high,
+                                                                         uint32_t *checksum)
+{
+    *checksum = 0U;
+    uint32_t old_mstatus = RV_CLEAR_CSR(mstatus, MSTATUS_MIE);
+    HBPROBE_SWD_STAGE_SET();
+    uint32_t cycles = 0U;
+    switch (raw_mode) {
+    case HBPROBE_DEDIC_VERIFY_MODE_NOP:
+        cycles = hbprobe_dedic_verify_loop_spm_nop64(iterations);
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_SET:
+        cycles = hbprobe_dedic_verify_loop_spm_csr_set64_1(iterations);
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_CLEAR:
+        cycles = hbprobe_dedic_verify_loop_spm_csr_clear64_1(iterations);
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_ALT:
+        if (edge_mask == 0x3U) {
+            cycles = hbprobe_dedic_verify_loop_spm_csr_alt64_3(iterations);
+        } else if (edge_mask == 0xFU) {
+            cycles = hbprobe_dedic_verify_loop_spm_csr_alt64_15(iterations);
+        } else {
+            switch (unroll) {
+            case 1:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt1_1(iterations);
+                break;
+            case 2:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt2_1(iterations);
+                break;
+            case 4:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt4_1(iterations);
+                break;
+            case 8:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt8_1(iterations);
+                break;
+            case 16:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt16_1(iterations);
+                break;
+            case 32:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt32_1(iterations);
+                break;
+            case 128:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt128_1(iterations);
+                break;
+            case 64:
+            default:
+                cycles = hbprobe_dedic_verify_loop_spm_csr_alt64_1(iterations);
+                break;
+            }
+        }
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSR_REG_ALT:
+        cycles = hbprobe_dedic_verify_loop_spm_csr_reg_alt64(iterations, edge_mask);
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_CSRW_ALT:
+        cycles = hbprobe_dedic_verify_loop_spm_csrw_alt64(iterations, edge_mask, base_high);
+        break;
+    case HBPROBE_DEDIC_VERIFY_MODE_WRITE_MASK_ALT:
+        cycles = hbprobe_dedic_verify_loop_spm_write_mask_alt64(iterations, edge_mask);
+        break;
+    default:
+        *checksum = 0xBAD00000U | raw_mode;
+        break;
+    }
+    HBPROBE_SWD_STAGE_CLR();
+    RV_SET_CSR(mstatus, old_mstatus & MSTATUS_MIE);
+    return cycles;
+}
+
 static void hbprobe_dedic_verify_finalize(hbprobe_dedic_io_bench_info_t *info,
                                           uint32_t total_ops,
                                           uint32_t total_periods)
@@ -2669,6 +2868,7 @@ static void hbprobe_dedic_io_bench_run_verify(uint32_t encoded_mode, uint32_t it
 {
     const uint32_t raw_mode = encoded_mode & 0xFFU;
     const bool use_gpio48 = (encoded_mode & HBPROBE_DEDIC_VERIFY_OPT_GPIO48) != 0U;
+    const bool use_spm = (encoded_mode & HBPROBE_DEDIC_VERIFY_OPT_SPM) != 0U;
     uint32_t unroll = hbprobe_dedic_verify_unroll_from_mode(encoded_mode);
     const uint32_t edge_mask = hbprobe_dedic_verify_mask_from_mode(encoded_mode);
 
@@ -2743,11 +2943,14 @@ static void hbprobe_dedic_io_bench_run_verify(uint32_t encoded_mode, uint32_t it
         hbprobe_dedicated_output_enable(edge_mask);
         hbprobe_dedic_verify_fill_gpio_info(info, 48U);
 
-        info->cycles = hbprobe_dedic_verify_hot_iram(raw_mode, iterations, unroll,
+        info->cycles = use_spm ?
+                       hbprobe_dedic_verify_hot_spm(raw_mode, iterations, unroll,
+                                                    edge_mask, base_high, &checksum) :
+                       hbprobe_dedic_verify_hot_iram(raw_mode, iterations, unroll,
                                                      edge_mask, base_high, &checksum);
         hbprobe_dedic_bench_write_all(base_high);
         hbprobe_dedic_verify_fill_gpio_info(info, 48U);
-        info->checksum = checksum ^ 0x48480000U ^ raw_mode;
+        info->checksum = checksum ^ 0x48480000U ^ raw_mode ^ (use_spm ? 0x00500000U : 0U);
         hbprobe_dedic_verify_finalize(info, total_ops, total_periods);
 
         esp_err_t del_ret = dedic_gpio_del_bundle(bundle);
@@ -2793,14 +2996,17 @@ static void hbprobe_dedic_io_bench_run_verify(uint32_t encoded_mode, uint32_t it
         return;
     }
 
-    info->cycles = hbprobe_dedic_verify_hot_iram(raw_mode, iterations, unroll,
+    info->cycles = use_spm ?
+                   hbprobe_dedic_verify_hot_spm(raw_mode, iterations, unroll,
+                                                edge_mask, base_high, &checksum) :
+                   hbprobe_dedic_verify_hot_iram(raw_mode, iterations, unroll,
                                                  edge_mask, base_high, &checksum);
     hbprobe_dedic_bench_write_all(base_high);
     hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWCLK_MASK |
                                     HBPROBE_DEDIC_SWDIO_MASK |
                                     HBPROBE_DEDIC_NRESET_MASK);
     hbprobe_dedic_verify_fill_gpio_info(info, PIN_SWCLK_GPIO);
-    info->checksum = checksum ^ 0x07070000U ^ raw_mode;
+    info->checksum = checksum ^ 0x07070000U ^ raw_mode ^ (use_spm ? 0x00500000U : 0U);
     hbprobe_dedic_verify_finalize(info, total_ops, total_periods);
 }
 
