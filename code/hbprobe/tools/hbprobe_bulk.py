@@ -214,7 +214,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 77)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 150) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 177) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -296,6 +296,24 @@ LA_PRLE_BENCH_KEYS = (
     "profile_pair_raw_emit_avg_us", "profile_pair_raw_emit_max_us",
     "profile_pair_raw_entropy_count", "profile_group_raw_fast_count",
     "profile_compact_memmove_count", "profile_compact_memmove_bytes",
+    "direct_block_worker_count",
+    "direct_block_worker0_blocks", "direct_block_worker1_blocks",
+    "direct_block_worker0_avg_us", "direct_block_worker0_max_us",
+    "direct_block_worker1_avg_us", "direct_block_worker1_max_us",
+    "direct_block_worker0_encode_avg_us",
+    "direct_block_worker0_encode_max_us",
+    "direct_block_worker1_encode_avg_us",
+    "direct_block_worker1_encode_max_us",
+    "direct_block_psram_count", "direct_block_psram_avg_us",
+    "direct_block_psram_max_us", "direct_block_msync_avg_us",
+    "direct_block_msync_max_us", "direct_block_alloc_fail_count",
+    "direct_block_frame_count",
+    "direct_block_worker_active_count",
+    "direct_block_worker0_routed", "direct_block_worker1_routed",
+    "direct_block_worker0_consumed", "direct_block_worker1_consumed",
+    "direct_block_worker0_pending", "direct_block_worker1_pending",
+    "direct_block_worker0_queue_high_watermark",
+    "direct_block_worker1_queue_high_watermark",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
@@ -312,6 +330,7 @@ LA_PRLE_MODES = {
     "copy": 0,
     "copy-partial": 0,
     "direct-internal-pair": 1,
+    "direct-internal-block": 2,
 }
 LA_PRLE_ZC_BLOCK_BYTES = 32320
 LA_PRLE_ZC_BLOCK_COUNT = 6
@@ -2136,17 +2155,21 @@ def la_parlio_rle_psram_bench(args):
     if mode_name == "dedicated":
         mode_name = "copy"
     if mode_name not in LA_PRLE_MODES:
-        raise SystemExit("--mode for la-parlio-rle-psram-bench must be copy or direct-internal-pair")
+        raise SystemExit(
+            "--mode for la-parlio-rle-psram-bench must be copy, "
+            "direct-internal-pair, or direct-internal-block"
+        )
     mode_value = LA_PRLE_MODES[mode_name]
     direct_payload_bytes = int(args.payload_bytes)
-    if mode_value == LA_PRLE_MODES["direct-internal-pair"]:
+    if mode_value in (LA_PRLE_MODES["direct-internal-pair"],
+                      LA_PRLE_MODES["direct-internal-block"]):
         if direct_payload_bytes in (8 * 1024 * 1024, LA_PRLE_ZC_OLD_PAYLOAD_BYTES):
             direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
         if (direct_payload_bytes < LA_PRLE_ZC_BLOCK_BYTES or
                 direct_payload_bytes > LA_PRLE_ZC_PAYLOAD_BYTES or
                 direct_payload_bytes % LA_PRLE_ZC_BLOCK_BYTES):
             raise SystemExit(
-                "--payload-bytes for direct-internal-pair must be a "
+                "--payload-bytes for direct-internal PRLE modes must be a "
                 f"{LA_PRLE_ZC_BLOCK_BYTES}-byte multiple up to "
                 f"{LA_PRLE_ZC_PAYLOAD_BYTES}"
             )
@@ -2171,7 +2194,8 @@ def la_parlio_rle_psram_bench(args):
     ctrl_la_prle_bench_config(dev, 2, psram_bytes)
     ctrl_la_prle_bench_config(dev, 3, target_bytes)
     ctrl_la_prle_bench_config(dev, 4, mode_value)
-    if mode_value == LA_PRLE_MODES["direct-internal-pair"]:
+    if mode_value in (LA_PRLE_MODES["direct-internal-pair"],
+                      LA_PRLE_MODES["direct-internal-block"]):
         ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
@@ -2289,6 +2313,42 @@ def la_parlio_rle_psram_bench(args):
         f"dma2d_avg/max={status.get('dma2d_write_avg_us')}/"
         f"{status.get('dma2d_write_max_us')}us",
         f"dma2d_err=0x{int(status.get('dma2d_last_error') or 0):08x}",
+    )
+    worker_route_text = (
+        f"shared_routed={status.get('direct_block_worker0_routed')} "
+        f"pending={status.get('direct_block_worker0_pending')} "
+        f"qhwm={status.get('direct_block_worker0_queue_high_watermark')}"
+        if status.get("direct_mode") == 2 else
+        f"routed={status.get('direct_block_worker0_routed')}/"
+        f"{status.get('direct_block_worker1_routed')} "
+        f"pending={status.get('direct_block_worker0_pending')}/"
+        f"{status.get('direct_block_worker1_pending')} "
+        f"qhwm={status.get('direct_block_worker0_queue_high_watermark')}/"
+        f"{status.get('direct_block_worker1_queue_high_watermark')}"
+    )
+    print(
+        "prle-block-workers:",
+        f"workers={status.get('direct_block_worker_count')}",
+        f"active={status.get('direct_block_worker_active_count')}",
+        f"blocks={status.get('direct_block_worker0_blocks')}/"
+        f"{status.get('direct_block_worker1_blocks')}",
+        worker_route_text,
+        f"consumed={status.get('direct_block_worker0_consumed')}/"
+        f"{status.get('direct_block_worker1_consumed')}",
+        f"total0={status.get('direct_block_worker0_avg_us')}/"
+        f"{status.get('direct_block_worker0_max_us')}us",
+        f"total1={status.get('direct_block_worker1_avg_us')}/"
+        f"{status.get('direct_block_worker1_max_us')}us",
+        f"enc0={status.get('direct_block_worker0_encode_avg_us')}/"
+        f"{status.get('direct_block_worker0_encode_max_us')}us",
+        f"enc1={status.get('direct_block_worker1_encode_avg_us')}/"
+        f"{status.get('direct_block_worker1_encode_max_us')}us",
+        f"psram={status.get('direct_block_psram_avg_us')}/"
+        f"{status.get('direct_block_psram_max_us')}us",
+        f"msync={status.get('direct_block_msync_avg_us')}/"
+        f"{status.get('direct_block_msync_max_us')}us",
+        f"alloc_fail={status.get('direct_block_alloc_fail_count')}",
+        f"frames={status.get('direct_block_frame_count')}",
     )
     print(
         "prle-overflow:",
