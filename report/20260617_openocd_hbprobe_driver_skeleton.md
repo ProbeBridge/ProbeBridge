@@ -53,27 +53,46 @@ Completed:
 - Source inspection confirmed the adapter is registered in the same table as `jlink`, `cmsis_dap`, etc.
 - `hbprobe.c` tail was manually checked after applying the fix patch.
 
-Attempted but not completed:
+Completed after locating the original build environment:
 
 ```text
-C:\msys64\usr\bin\bash.exe -lc "cd /g/daplink_hs/openocd-hb && ./bootstrap"
+C:\msys64\usr\bin\bash.exe -lc "export MSYSTEM=MINGW64; export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && gcc -DHAVE_CONFIG_H -DBUILD_HBPROBE=1 -I. -Isrc -Ijimtcl -Isrc/jtag -Isrc/helper -Isrc/target -fsyntax-only src/jtag/drivers/hbprobe.c"
+```
+
+Result:
+
+```text
+OK
+```
+
+So the new `hbprobe.c` skeleton is syntactically valid with the same MinGW64 GCC toolchain previously used to build this OpenOCD tree.
+
+Full `make` attempted but not completed:
+
+```text
+C:\msys64\usr\bin\bash.exe -lc "export MSYSTEM=MINGW64; export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && make -j4"
 ```
 
 Failed with:
 
 ```text
-configure.ac:775: error: '\r' is already registered with AC_CONFIG_FILES.
+CDPATH="${ZSH_VERSION+.}:" && cd . && /bin/sh '/g/daplink_hs/openocd-lf/build-aux/missing' aclocal-1.18
+/bin/sh: /g/daplink_hs/openocd-lf/build-aux/missing: No such file or directory
 ```
 
-This appears to be an autotools/CRLF issue in the current checkout. I did not convert line endings globally because that would create large unrelated churn.
+Root cause:
 
-Also attempted:
+- The existing generated `Makefile` was produced before the directory was renamed from `openocd-lf` to `openocd-hb`.
+- It still contains absolute references to `/g/daplink_hs/openocd-lf/...`.
+- Because `configure.ac`/`Makefile.am` changed, `make` tries to regenerate autotools files through that stale path.
+
+Also attempted earlier:
 
 ```text
-gcc -fsyntax-only src/jtag/drivers/hbprobe.c
+./bootstrap
 ```
 
-but the MSYS2 environment currently has `make`, `autoreconf`, and `dos2unix`, but no `gcc`, `clang`, or `cc`.
+using the wrong shell environment. That failed with a CRLF/autotools diagnostic. The correct original toolchain is MSYS2 MinGW64 (`/mingw64/bin/gcc`), as shown by `config.log`.
 
 ## Current Limitation
 
@@ -95,8 +114,11 @@ Next functional work needs to add:
 
 To continue cleanly:
 
-- Install or enable MSYS2 GCC toolchain.
-- Fix bootstrap CRLF handling without mass-changing unrelated files, or use a clean LF checkout.
+- Use MSYS2 MinGW64:
+  - `MSYSTEM=MINGW64`
+  - `PATH=/mingw64/bin:/usr/bin:$PATH`
+- Regenerate the autotools files in the `openocd-hb` path so generated files no longer reference `openocd-lf`.
+- Avoid committing large generated-file churn unless we intentionally want the fork to carry regenerated `configure`/`Makefile.in`.
 - Run:
 
 ```text
