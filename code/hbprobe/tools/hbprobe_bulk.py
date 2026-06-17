@@ -219,6 +219,7 @@ LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
 LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
+LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S = 0x00000004
 LA_CHANNEL_HEADER_FMT = "<BBBBII"
 LA_CHANNEL_HEADER_SIZE = struct.calcsize(LA_CHANNEL_HEADER_FMT)
 LA_ENCODING_RAW = 0
@@ -1375,6 +1376,24 @@ def decode_prle_pair_frame_to_sigrok_logic(frame):
             f"PRLE frame length mismatch: header {frame_end}, "
             f"buffer {len(frame)}")
     sample_count = int(header["sample_count"])
+    if int(header["flags"]) & LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S:
+        payload = frame[header["header_len"]:frame_end]
+        if len(payload) != int(header["raw_len"]):
+            raise RuntimeError(
+                f"PRLE group raw length {len(payload)}, "
+                f"expected raw_len {header['raw_len']}")
+        samples = decode_la_reordered_block(payload)
+        if len(samples) != sample_count:
+            raise RuntimeError(
+                f"PRLE group raw samples {len(samples)}, "
+                f"expected {sample_count}")
+        logic = bytearray(sample_count * 2)
+        for index, word in enumerate(samples):
+            out = index * 2
+            logic[out] = word & 0xFF
+            logic[out + 1] = (word >> 8) & 0xFF
+        return bytes(logic), header
+
     logic = bytearray(sample_count * 2)
     offset = header["header_len"]
     payload_end = frame_end
