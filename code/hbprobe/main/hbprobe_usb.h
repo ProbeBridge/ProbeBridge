@@ -990,6 +990,17 @@ typedef struct __attribute__((packed)) {
     uint32_t entropy_precheck_rle_allowed_count;
     uint32_t entropy_precheck_avg_us;
     uint32_t entropy_precheck_max_us;
+    uint32_t profile_pair_rle_emit_count;
+    uint32_t profile_pair_rle_emit_avg_us;
+    uint32_t profile_pair_rle_emit_max_us;
+    uint32_t profile_pair_rle_abort_count;
+    uint32_t profile_pair_raw_emit_count;
+    uint32_t profile_pair_raw_emit_avg_us;
+    uint32_t profile_pair_raw_emit_max_us;
+    uint32_t profile_pair_raw_entropy_count;
+    uint32_t profile_group_raw_fast_count;
+    uint32_t profile_compact_memmove_count;
+    uint32_t profile_compact_memmove_bytes;
     uint64_t target_bytes;
     uint64_t bytes_observed;
     uint64_t bytes_copied;

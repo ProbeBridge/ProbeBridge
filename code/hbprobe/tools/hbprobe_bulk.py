@@ -214,7 +214,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 139) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 150) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -289,6 +289,13 @@ LA_PRLE_BENCH_KEYS = (
     "entropy_precheck_raw_forced_count",
     "entropy_precheck_rle_allowed_count",
     "entropy_precheck_avg_us", "entropy_precheck_max_us",
+    "profile_pair_rle_emit_count",
+    "profile_pair_rle_emit_avg_us", "profile_pair_rle_emit_max_us",
+    "profile_pair_rle_abort_count",
+    "profile_pair_raw_emit_count",
+    "profile_pair_raw_emit_avg_us", "profile_pair_raw_emit_max_us",
+    "profile_pair_raw_entropy_count", "profile_group_raw_fast_count",
+    "profile_compact_memmove_count", "profile_compact_memmove_bytes",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
@@ -2360,6 +2367,20 @@ def la_parlio_rle_psram_bench(args):
         f"rle_allowed={status.get('entropy_precheck_rle_allowed_count')}",
         f"avg/max={status.get('entropy_precheck_avg_us')}/"
         f"{status.get('entropy_precheck_max_us')}us",
+    )
+    print(
+        "prle-rle-profile:",
+        f"rle_emit={status.get('profile_pair_rle_emit_count')} "
+        f"{status.get('profile_pair_rle_emit_avg_us')}/"
+        f"{status.get('profile_pair_rle_emit_max_us')}us",
+        f"rle_abort={status.get('profile_pair_rle_abort_count')}",
+        f"raw_emit={status.get('profile_pair_raw_emit_count')} "
+        f"{status.get('profile_pair_raw_emit_avg_us')}/"
+        f"{status.get('profile_pair_raw_emit_max_us')}us",
+        f"raw_entropy={status.get('profile_pair_raw_entropy_count')}",
+        f"group_raw={status.get('profile_group_raw_fast_count')}",
+        f"compact_moves={status.get('profile_compact_memmove_count')}",
+        f"compact_bytes={status.get('profile_compact_memmove_bytes')}",
     )
     print(
         "prle-memory:",

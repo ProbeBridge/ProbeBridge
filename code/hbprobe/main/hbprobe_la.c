@@ -729,6 +729,8 @@ typedef enum {
     HBPROBE_LA_PRLE_HOT_PSRAM_WRITER,
     HBPROBE_LA_PRLE_HOT_USB_SUBMIT,
     HBPROBE_LA_PRLE_HOT_PAIR_ENTROPY_PRECHECK,
+    HBPROBE_LA_PRLE_HOT_PAIR_RLE_EMIT,
+    HBPROBE_LA_PRLE_HOT_PAIR_RAW_EMIT,
     HBPROBE_LA_PRLE_HOT_COUNT,
 } hbprobe_la_prle_hot_accum_id_t;
 
@@ -825,6 +827,13 @@ typedef struct {
     volatile uint32_t entropy_precheck_count;
     volatile uint32_t entropy_precheck_raw_forced_count;
     volatile uint32_t entropy_precheck_rle_allowed_count;
+    volatile uint32_t profile_pair_rle_emit_count;
+    volatile uint32_t profile_pair_rle_abort_count;
+    volatile uint32_t profile_pair_raw_emit_count;
+    volatile uint32_t profile_pair_raw_entropy_count;
+    volatile uint32_t profile_group_raw_fast_count;
+    volatile uint32_t profile_compact_memmove_count;
+    volatile uint32_t profile_compact_memmove_bytes;
 } hbprobe_la_prle_state_t;
 
 static hbprobe_la_prle_state_t s_prle_state;
@@ -902,6 +911,13 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_entropy_precheck_count (s_prle_state.entropy_precheck_count)
 #define s_prle_entropy_precheck_raw_forced_count (s_prle_state.entropy_precheck_raw_forced_count)
 #define s_prle_entropy_precheck_rle_allowed_count (s_prle_state.entropy_precheck_rle_allowed_count)
+#define s_prle_profile_pair_rle_emit_count (s_prle_state.profile_pair_rle_emit_count)
+#define s_prle_profile_pair_rle_abort_count (s_prle_state.profile_pair_rle_abort_count)
+#define s_prle_profile_pair_raw_emit_count (s_prle_state.profile_pair_raw_emit_count)
+#define s_prle_profile_pair_raw_entropy_count (s_prle_state.profile_pair_raw_entropy_count)
+#define s_prle_profile_group_raw_fast_count (s_prle_state.profile_group_raw_fast_count)
+#define s_prle_profile_compact_memmove_count (s_prle_state.profile_compact_memmove_count)
+#define s_prle_profile_compact_memmove_bytes (s_prle_state.profile_compact_memmove_bytes)
 static volatile bool s_gpio_trigger_enabled;
 static volatile bool s_gpio_trigger_isr_installed;
 static volatile uint32_t s_gpio_trigger_mode;
@@ -1043,6 +1059,12 @@ static inline void IRAM_ATTR hbprobe_la_prle_hot_note_cycles(
     }
 }
 
+static inline void IRAM_ATTR hbprobe_la_prle_profile_add(volatile uint32_t *counter,
+                                                         uint32_t value)
+{
+    (void)__atomic_fetch_add(counter, value, __ATOMIC_RELAXED);
+}
+
 static uint32_t hbprobe_la_prle_hot_cycles_to_us(uint64_t cycles,
                                                  uint32_t cpu_hz)
 {
@@ -1083,6 +1105,13 @@ static void hbprobe_la_prle_hot_reset(void)
     s_prle_entropy_precheck_count = 0U;
     s_prle_entropy_precheck_raw_forced_count = 0U;
     s_prle_entropy_precheck_rle_allowed_count = 0U;
+    s_prle_profile_pair_rle_emit_count = 0U;
+    s_prle_profile_pair_rle_abort_count = 0U;
+    s_prle_profile_pair_raw_emit_count = 0U;
+    s_prle_profile_pair_raw_entropy_count = 0U;
+    s_prle_profile_group_raw_fast_count = 0U;
+    s_prle_profile_compact_memmove_count = 0U;
+    s_prle_profile_compact_memmove_bytes = 0U;
 }
 
 static void hbprobe_la_prle_hot_store_tick(const hbprobe_la_prle_hot_tick_record_t *record)
@@ -4887,19 +4916,28 @@ static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
                                                           ctx->group_count,
                                                           raw_pair);
         }
-        if (entropy_force_raw ||
-            !hbprobe_la_word_rle_emit_16x4_pair_u64(ctx->raw, ctx->group_count,
-                                                    raw_pair,
-                                                    ctx->dst + rec->payload_off,
-                                                    ctx->slot_capacity,
-                                                    &encoded_len,
-                                                    &initial_level,
-                                                    &run_count,
-                                                    &aborted) ||
-            aborted || encoded_len >= ctx->group_count) {
+        bool use_raw = entropy_force_raw;
+        bool rle_ok = false;
+        if (!use_raw) {
+            const uint32_t rle_start = esp_cpu_get_cycle_count();
+            rle_ok = hbprobe_la_word_rle_emit_16x4_pair_u64(
+                ctx->raw, ctx->group_count, raw_pair,
+                ctx->dst + rec->payload_off, ctx->slot_capacity,
+                &encoded_len, &initial_level, &run_count, &aborted);
+            hbprobe_la_prle_hot_note_cycles(
+                HBPROBE_LA_PRLE_HOT_PAIR_RLE_EMIT,
+                esp_cpu_get_cycle_count() - rle_start);
+            hbprobe_la_prle_profile_add(&s_prle_profile_pair_rle_emit_count, 1U);
+            if (!rle_ok || aborted || encoded_len >= ctx->group_count) {
+                hbprobe_la_prle_profile_add(&s_prle_profile_pair_rle_abort_count, 1U);
+                use_raw = true;
+            }
+        }
+        if (use_raw) {
             encoded_len = 0;
             run_count = 0;
             aborted = false;
+            const uint32_t raw_start = esp_cpu_get_cycle_count();
             if (!hbprobe_la_prle_emit_16x4_pair_raw(ctx->raw, ctx->group_count,
                                                     raw_pair,
                                                     ctx->dst + rec->payload_off,
@@ -4908,6 +4946,13 @@ static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
                                                     &initial_level)) {
                 rec->ok = false;
                 return ESP_ERR_INVALID_SIZE;
+            }
+            hbprobe_la_prle_hot_note_cycles(
+                HBPROBE_LA_PRLE_HOT_PAIR_RAW_EMIT,
+                esp_cpu_get_cycle_count() - raw_start);
+            hbprobe_la_prle_profile_add(&s_prle_profile_pair_raw_emit_count, 1U);
+            if (entropy_force_raw) {
+                hbprobe_la_prle_profile_add(&s_prle_profile_pair_raw_entropy_count, 1U);
             }
             rec->encoded_len = (uint32_t)encoded_len;
             rec->initial_level = initial_level;
@@ -5167,6 +5212,9 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
         bool ok = hbprobe_la_prle_encode_group_raw_frame(raw, raw_len, block,
                                                          sample_count,
                                                          all_pairs_mask);
+        if (ok) {
+            hbprobe_la_prle_profile_add(&s_prle_profile_group_raw_fast_count, 1U);
+        }
         hbprobe_la_prle_hot_note_cycles(HBPROBE_LA_PRLE_HOT_PAIR_ENCODE,
                                         pair_encode_extra_cycles +
                                         esp_cpu_get_cycle_count() -
@@ -5282,6 +5330,9 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
                                            rec->aux,
                                            rec->encoded_len, rec->run_count);
         off += HBPROBE_LA_CHANNEL_HEADER_SIZE;
+        hbprobe_la_prle_profile_add(&s_prle_profile_compact_memmove_count, 1U);
+        hbprobe_la_prle_profile_add(&s_prle_profile_compact_memmove_bytes,
+                                    rec->encoded_len);
         memmove(dst + off, dst + rec->payload_off, rec->encoded_len);
         off += rec->encoded_len;
         if (rec->encoding == HBPROBE_LA_ENCODING_WORD_RLE) {
@@ -9304,6 +9355,7 @@ static void hbprobe_la_prle_encode_task(void *arg)
                 block.len = HBPROBE_LA_FRAME_HEADER_SIZE + raw_len;
                 s_prle_info.last_rle_mask = 0U;
                 s_prle_info.last_raw_mask = group_raw_pair_mask;
+                hbprobe_la_prle_profile_add(&s_prle_profile_group_raw_fast_count, 1U);
                 hbprobe_la_prle_hot_note_cycles(
                     HBPROBE_LA_PRLE_HOT_PAIR_ENCODE,
                     pair_encode_extra_cycles);
@@ -13311,6 +13363,25 @@ static void hbprobe_la_prle_bench_get_info(hbprobe_la_prle_bench_info_t *info)
     snapshot.entropy_precheck_max_us =
         hbprobe_la_prle_hot_max_us(HBPROBE_LA_PRLE_HOT_PAIR_ENTROPY_PRECHECK,
                                    hot_cpu_hz);
+    snapshot.profile_pair_rle_emit_count = s_prle_profile_pair_rle_emit_count;
+    snapshot.profile_pair_rle_emit_avg_us =
+        hbprobe_la_prle_hot_avg_us(HBPROBE_LA_PRLE_HOT_PAIR_RLE_EMIT,
+                                   hot_cpu_hz);
+    snapshot.profile_pair_rle_emit_max_us =
+        hbprobe_la_prle_hot_max_us(HBPROBE_LA_PRLE_HOT_PAIR_RLE_EMIT,
+                                   hot_cpu_hz);
+    snapshot.profile_pair_rle_abort_count = s_prle_profile_pair_rle_abort_count;
+    snapshot.profile_pair_raw_emit_count = s_prle_profile_pair_raw_emit_count;
+    snapshot.profile_pair_raw_emit_avg_us =
+        hbprobe_la_prle_hot_avg_us(HBPROBE_LA_PRLE_HOT_PAIR_RAW_EMIT,
+                                   hot_cpu_hz);
+    snapshot.profile_pair_raw_emit_max_us =
+        hbprobe_la_prle_hot_max_us(HBPROBE_LA_PRLE_HOT_PAIR_RAW_EMIT,
+                                   hot_cpu_hz);
+    snapshot.profile_pair_raw_entropy_count = s_prle_profile_pair_raw_entropy_count;
+    snapshot.profile_group_raw_fast_count = s_prle_profile_group_raw_fast_count;
+    snapshot.profile_compact_memmove_count = s_prle_profile_compact_memmove_count;
+    snapshot.profile_compact_memmove_bytes = s_prle_profile_compact_memmove_bytes;
     snapshot.usb_stream_bytes_submitted = s_prle_usb_stream_bytes_submitted;
     snapshot.usb_stream_bytes_completed = s_prle_usb_stream_bytes_completed;
     uint64_t stream_elapsed_us = 0ULL;
