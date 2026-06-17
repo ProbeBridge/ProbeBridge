@@ -36,6 +36,18 @@ typedef struct {
     uint32_t swd_gap_max_cycles;
     uint32_t drop_count;
     uint32_t text_enabled;
+    uint32_t execute_commands_count;
+    uint32_t execute_commands_min_subcmd;
+    uint32_t execute_commands_avg_subcmd;
+    uint32_t execute_commands_max_subcmd;
+    uint32_t dap_transfer_count;
+    uint32_t dap_transfer_min_req;
+    uint32_t dap_transfer_avg_req;
+    uint32_t dap_transfer_max_req;
+    uint32_t dap_transfer_block_count;
+    uint32_t dap_transfer_block_min_req;
+    uint32_t dap_transfer_block_avg_req;
+    uint32_t dap_transfer_block_max_req;
 } hbprobe_profile_status_t;
 
 void hbprobe_profile_uart_init(void);
@@ -45,6 +57,7 @@ bool hbprobe_profile_current_sampled(void);
 uint32_t hbprobe_profile_stamp(void);
 void hbprobe_profile_swd_stats_reset(void);
 void hbprobe_profile_swd_transfer(uint32_t start_cycle, uint32_t end_cycle);
+void hbprobe_profile_execute_commands(uint32_t count);
 void hbprobe_profile_dap_cmd(uint8_t cmd, uint32_t count, uint32_t status,
                              uint32_t start_cycle, uint32_t end_cycle);
 void hbprobe_profile_packet_end(uint8_t cmd, uint16_t req_len, uint16_t resp_len,

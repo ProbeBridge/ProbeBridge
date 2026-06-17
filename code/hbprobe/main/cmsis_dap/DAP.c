@@ -1858,6 +1858,7 @@ uint32_t DAP_ExecuteCommand(const uint8_t *request, uint8_t *response) {
   if (*request == ID_DAP_ExecuteCommands) {
     *response++ = *request++;
     cnt = *request++;
+    hbprobe_profile_execute_commands(cnt);
     *response++ = (uint8_t)cnt;
     num = (2U << 16) | 2U;
     while (cnt--) {

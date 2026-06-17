@@ -129,6 +129,18 @@ PROFILE_STATUS_FIELDS = [
     "swd_gap_max_cycles",
     "drop_count",
     "text_enabled",
+    "execute_commands_count",
+    "execute_commands_min_subcmd",
+    "execute_commands_avg_subcmd",
+    "execute_commands_max_subcmd",
+    "dap_transfer_count",
+    "dap_transfer_min_req",
+    "dap_transfer_avg_req",
+    "dap_transfer_max_req",
+    "dap_transfer_block_count",
+    "dap_transfer_block_min_req",
+    "dap_transfer_block_avg_req",
+    "dap_transfer_block_max_req",
 ]
 
 CUMULATIVE_SPI_FIELDS = [

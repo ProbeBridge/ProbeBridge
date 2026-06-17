@@ -51,6 +51,9 @@ typedef struct {
     profile_accum_t dap_cmd;
     profile_accum_t swd_xfer;
     profile_accum_t swd_gap;
+    profile_accum_t execute_commands_subcmd;
+    profile_accum_t dap_transfer_req;
+    profile_accum_t dap_transfer_block_req;
     uint32_t sampled_packet_count;
 } profile_summary_t;
 
@@ -263,6 +266,14 @@ void hbprobe_profile_swd_transfer(uint32_t start_cycle, uint32_t end_cycle)
     s_swd_stats.last_end_cycle = end_cycle;
 }
 
+void hbprobe_profile_execute_commands(uint32_t count)
+{
+    if (!s_enabled || !s_current_sampled) {
+        return;
+    }
+    profile_accum_add(&s_summary.execute_commands_subcmd, count);
+}
+
 void hbprobe_profile_dap_cmd(uint8_t cmd, uint32_t count, uint32_t status,
                              uint32_t start_cycle, uint32_t end_cycle)
 {
@@ -272,6 +283,11 @@ void hbprobe_profile_dap_cmd(uint8_t cmd, uint32_t count, uint32_t status,
 
     uint32_t cycles = end_cycle - start_cycle;
     profile_accum_add(&s_summary.dap_cmd, cycles);
+    if (cmd == 0x05U) {
+        profile_accum_add(&s_summary.dap_transfer_req, count);
+    } else if (cmd == 0x06U) {
+        profile_accum_add(&s_summary.dap_transfer_block_req, count);
+    }
     profile_enqueue("P%lu dap cmd=%02x cnt=%lu stat=%02lx cyc=%lu us=%lu\n",
                     (unsigned long)s_current_seq,
                     (unsigned)cmd,
@@ -365,4 +381,16 @@ void hbprobe_profile_get_status(hbprobe_profile_status_t *status)
     status->swd_gap_max_cycles = s_summary.swd_gap.max_cycles;
     status->drop_count = s_drop_count;
     status->text_enabled = s_text_enabled ? 1U : 0U;
+    status->execute_commands_count = s_summary.execute_commands_subcmd.count;
+    status->execute_commands_min_subcmd = s_summary.execute_commands_subcmd.min_cycles;
+    status->execute_commands_avg_subcmd = profile_accum_avg(&s_summary.execute_commands_subcmd);
+    status->execute_commands_max_subcmd = s_summary.execute_commands_subcmd.max_cycles;
+    status->dap_transfer_count = s_summary.dap_transfer_req.count;
+    status->dap_transfer_min_req = s_summary.dap_transfer_req.min_cycles;
+    status->dap_transfer_avg_req = profile_accum_avg(&s_summary.dap_transfer_req);
+    status->dap_transfer_max_req = s_summary.dap_transfer_req.max_cycles;
+    status->dap_transfer_block_count = s_summary.dap_transfer_block_req.count;
+    status->dap_transfer_block_min_req = s_summary.dap_transfer_block_req.min_cycles;
+    status->dap_transfer_block_avg_req = profile_accum_avg(&s_summary.dap_transfer_block_req);
+    status->dap_transfer_block_max_req = s_summary.dap_transfer_block_req.max_cycles;
 }
