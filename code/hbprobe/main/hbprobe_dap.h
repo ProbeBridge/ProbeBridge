@@ -138,6 +138,7 @@ typedef struct __attribute__((packed)) {
 
 #define HBPROBE_SWD_MEM_BENCH_MAGIC 0x53444D42U
 #define HBPROBE_SWD_MEM_BENCH_VERSION 1U
+#define HBPROBE_SWD_MEM_BLOCK_MAX_WORDS 96U
 
 enum {
     HBPROBE_SWD_MEM_BENCH_MODE_WRITE = 0,
