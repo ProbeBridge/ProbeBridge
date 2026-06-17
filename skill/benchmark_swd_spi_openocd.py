@@ -511,6 +511,7 @@ def main() -> int:
                         "queue_status_before": queue_before,
                         "queue_status_after": queue_after,
                         "queue_status_delta": delta_status(queue_after, queue_before, CUMULATIVE_QUEUE_FIELDS),
+                        "queue_max_used": queue_after.get("max_used_count"),
                         "profile_status_before": profile_before,
                         "profile_status_after": profile_after,
                         "profile_status_delta": delta_status(profile_after, profile_before, CUMULATIVE_PROFILE_FIELDS),
