@@ -648,11 +648,11 @@ static uint32_t s_word_rle_bench_word_bits = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_W
 static uint32_t s_word_rle_bench_iterations = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_ITERATIONS;
 static uint32_t s_word_rle_bench_internal_bytes = HBPROBE_LA_WORD_RLE_INTERNAL_CHUNK_BYTES;
 static uint32_t s_word_rle_bench_path = HBPROBE_LA_WORD_RLE_PATH_CHANNEL_MAJOR_DIRECT;
-static uint8_t s_prle_static_direct_payload[HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES]
+static EXT_RAM_BSS_ATTR uint8_t s_prle_static_direct_payload[HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
-static uint8_t s_prle_static_frame[HBPROBE_LA_PRLE_ZC_FRAME_BYTES]
+static EXT_RAM_BSS_ATTR uint8_t s_prle_static_frame[HBPROBE_LA_PRLE_ZC_FRAME_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
-static uint8_t s_prle_static_psram_stages[HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT]
+static EXT_RAM_BSS_ATTR uint8_t s_prle_static_psram_stages[HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT]
                                          [HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 

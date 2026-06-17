@@ -20,6 +20,7 @@ CONFIG_SPIRAM_SPEED_200M=y
 CONFIG_SPIRAM_USE_CAPS_ALLOC=y
 CONFIG_SPIRAM_BOOT_INIT=y
 CONFIG_SPIRAM_MEMTEST=y
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 
 # Keep runtime logs off the board UART pins. Flashing still uses the ROM
 # bootloader UART path, while firmware status prints move to USB Serial/JTAG.
