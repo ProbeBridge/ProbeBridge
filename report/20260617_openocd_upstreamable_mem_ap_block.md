@@ -80,3 +80,50 @@ For maximum upstream acceptance, split the work into two logical patches:
 2. HBProbe adapter patch: implementation of the hook using the HBProbe vendor command.
 
 Performance work should then move to a larger HBProbe bulk/multi-packet command. That should remain adapter-specific and should not require another generic OpenOCD API change unless it needs a transport-neutral streaming MEM-AP abstraction.
+
+## Review Branch Split
+
+The OpenOCD work was split onto branch:
+
+```text
+G:\daplink_hs\openocd-hb
+branch: hbprobe-mem-ap-block-review
+```
+
+Review commits:
+
+```text
+e9590cdb6 adi_v5: add optional MEM-AP block transfer hook
+e147ea96f hbprobe: implement MEM-AP block transfer hook
+```
+
+The earlier `master` experimental commits are still present, but this branch is the cleaner review series.
+
+Split-branch build:
+
+```text
+cd /g/daplink_hs/openocd-hb
+env PATH=/mingw64/bin:/usr/bin:/bin make -j4
+```
+
+Result: build passed.
+
+Split-branch L452 SRAM smoke test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x2000 --work-dir skill\l452_hbprobe_fast_mem_20260617\review_split_mem_ap_block_smoke --timeout 60 --no-reset
+```
+
+Result:
+
+```text
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.016462 write_MBps=0.498
+read_s=0.018428 read_MBps=0.445
+verify_ok=True
+```
+
+Artifacts:
+
+- `skill/l452_hbprobe_fast_mem_20260617/review_split_mem_ap_block_smoke/result.json`
+- `skill/l452_hbprobe_fast_mem_20260617/review_split_mem_ap_block_smoke/openocd_ram_rw.log`
