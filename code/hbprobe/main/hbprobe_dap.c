@@ -34,6 +34,7 @@ static const char *s_version = "0.2.0";
 #define HBPROBE_SWD_SPI_DUAL_PERIPH_RX32 1
 #define HBPROBE_SWD_SPI_REQ_ACK_MIXED 0
 #define HBPROBE_SWD_SPI_ACK4_ON_SPI2 0
+#define HBPROBE_SWD_SPI_ALLOW_COMBINED_REQACK 0
 typedef enum {
     HBPROBE_SWD_SPI_FAST_SHAPE_NONE = 0,
     HBPROBE_SWD_SPI_FAST_SHAPE_TX8,
@@ -1792,9 +1793,23 @@ static bool IRAM_ATTR hbprobe_swd_spi_reqack_transfer_fast(uint32_t request,
     }
 
     const hbprobe_swd_io_mode_t mode = s_swd_io_mode;
+#if HBPROBE_SWD_SPI_ALLOW_COMBINED_REQACK
     const bool use_dummy = mode == HBPROBE_SWD_IO_SPI_REQACK_DUMMY;
     const bool use_rx = mode == HBPROBE_SWD_IO_SPI_REQACK_RX;
     const bool use_split = mode == HBPROBE_SWD_IO_SPI_REQACK_SPLIT;
+#else
+    /*
+     * Upstream DAPLink writes request/data with SWDIO stable for the target's
+     * SWCLK rising-edge sample, while host ACK/read sampling happens after
+     * SWCLK falls. On ESP32-P4 GP-SPI that requires different TX and RX
+     * modes, so one command+MISO transaction cannot satisfy both phases.
+     */
+    const bool use_dummy = false;
+    const bool use_rx = false;
+    const bool use_split = (mode == HBPROBE_SWD_IO_SPI_REQACK_SPLIT) ||
+                           (mode == HBPROBE_SWD_IO_SPI_REQACK_DUMMY) ||
+                           (mode == HBPROBE_SWD_IO_SPI_REQACK_RX);
+#endif
     if (!s_swd_spi_enabled || s_swd_spi == NULL || s_swd_spi_in == NULL ||
         (!use_dummy && !use_rx && !use_split)) {
         return false;

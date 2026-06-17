@@ -35,6 +35,7 @@ IO_MODES = {
     "dedic-spi-data34": 9,
     "spi-reqack-dummy": 10,
     "spi-reqack-rx": 11,
+    "spi-reqack-split": 12,
 }
 
 DELAY_SELECTORS = {
