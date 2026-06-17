@@ -64,13 +64,13 @@ Info : HBProbe CMSIS-DAP SWD bridge initialized
 Info : clock speed 2000 kHz
 ```
 
-STM32L452 target init with HBProbe:
+Initial STM32L452 target init with HBProbe:
 
 ```text
 ... -f interface/hbprobe.cfg -f target/stm32l4x.cfg -c "adapter speed 2000" -c "init" -c "shutdown"
 ```
 
-Result: failed at DP connect:
+Initial result: failed at DP connect:
 
 ```text
 Error: Error connecting DP: cannot read IDR
@@ -85,10 +85,34 @@ Info : CMSIS-DAP: Interface Initialised (SWD)
 Error: Error connecting DP: cannot read IDR
 ```
 
-Conclusion: current L452 failure is not yet evidence of an `hbprobe` driver
-protocol bug. The same target path fails with OpenOCD's native CMSIS-DAP driver,
-so target wiring/power/reset/state should be checked before judging the new
-driver's SWD transfer path.
+The same target path failed with OpenOCD's native CMSIS-DAP driver, so the
+failure was not evidence of an `hbprobe` driver protocol bug.
+
+Follow-up: the target NRST line was low. After releasing reset, both native
+CMSIS-DAP and the new HBProbe adapter driver succeeded.
+
+Native CMSIS-DAP comparison after NRST release:
+
+```text
+Info : SWD DPIDR 0x2ba01477
+Info : [stm32l4x.cpu] Cortex-M4 r0p1 processor detected
+Info : [stm32l4x.cpu] Examination succeed
+```
+
+HBProbe adapter after NRST release:
+
+```text
+Info : HBProbe opened VID:PID=0x0d28:0x0205 product='HB Probe Basic' interface=2 ep_out=0x01 ep_in=0x81 packet=512
+Info : HBProbe ping ok: stats_version=1 mode=0 usb_speed=2 rx=0 tx=562
+Info : HBProbe CMSIS-DAP SWD bridge initialized
+Info : SWD DPIDR 0x2ba01477
+Info : [stm32l4x.cpu] Cortex-M4 r0p1 processor detected
+Info : [stm32l4x.cpu] Examination succeed
+```
+
+Conclusion: minimal OpenOCD `adapter driver hbprobe` SWD functionality is now
+validated against STM32L452 at 2 MHz through the standard CMSIS-DAP bulk command
+path.
 
 ## Known Limits
 
@@ -101,8 +125,8 @@ driver's SWD transfer path.
 
 ## Next Steps
 
-1. Confirm L452 target with OpenOCD native `cmsis-dap` first.
-2. Once native CMSIS-DAP can read DP IDR, retest `adapter driver hbprobe`.
-3. Add queued `DAP_Transfer` batching in `hbprobe.c`.
-4. Replace standard CMSIS-DAP transfer backend with HBProbe vendor bulk SWD queue
+1. Add queued `DAP_Transfer` batching in `hbprobe.c`.
+2. Replace standard CMSIS-DAP transfer backend with HBProbe vendor bulk SWD queue
    once functional parity is established.
+3. Add OpenOCD-side benchmark commands for RAM read/write throughput.
+4. Retest at higher adapter speeds after confirming NRST release behavior is stable.
