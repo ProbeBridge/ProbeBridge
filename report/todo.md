@@ -1,5 +1,30 @@
 # TODO
 
+## Normal LA start `0x101` reliability
+
+目的：修复旧 normal streaming `la-capture` 路径在5MHz启动阶段偶发/当前复现的`last_error=0x101`，保证产品基础采样路径可用。
+
+现象：
+
+- `hbprobe_bulk.py la-capture --sample-rate 5000000`在控制启动阶段失败，PC端表现为USB pipe/control错误。
+- 失败后LA status显示`last_error=0x101`。
+- 不启动pattern源时也会复现，因此不是测试波形源导致。
+- PRLE direct-internal-pair路径可以运行，说明该问题应单独定位normal LA的PARLIO/内部RAM/队列资源初始化路径。
+
+待办：
+
+- 在`hbprobe_la_start()`和`hbprobe_la_create_parlio()`附近增加精确stage/error记录，定位`0x101`来自哪个ESP-IDF调用。
+- 检查normal LA启动时内部DMA buffer、PARLIO RX unit、BitScrambler、raw ring、USB aggregate buffer的分配顺序与失败回滚。
+- 复核内部RAM静态占用和最大连续块需求，必要时把normal LA必须资源静态化。
+- 确认PRLE profiling新增RAM tick ring没有引入normal LA可用内存退化。
+- 修复后重复运行`la-capture --sample-rate 5000000 --seconds 1 --quiet`和`la-capture-pattern --sample-rate 5000000`。
+
+判定标准：
+
+- 5MHz normal streaming连续多次启动成功。
+- `rx_overflow=0`、`comp_overflow=0`、`usb_overflow=0`。
+- 失败时能输出明确stage和具体ESP-IDF错误码，而不是只看到USB pipe错误。
+
 ## LA D15 trigger validation
 
 目的：将D15/LA15作为触发输入通道，验证产品路径中的触发能力。

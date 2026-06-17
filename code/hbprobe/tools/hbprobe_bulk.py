@@ -214,7 +214,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 64)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 97) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 131) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -266,6 +266,23 @@ LA_PRLE_BENCH_KEYS = (
     "usb_stream_block_bytes", "usb_stream_cache_sync_count",
     "usb_stream_cache_sync_avg_us", "usb_stream_cache_sync_max_us",
     "usb_stream_last_error",
+    "hot_tick_cpu_hz", "hot_tick_ring_count", "hot_tick_ring_write_index",
+    "hot_block_interval_us", "hot_isr_direct_queue_avg_us",
+    "hot_isr_direct_queue_max_us", "hot_raw_msync_avg_us",
+    "hot_raw_msync_max_us", "hot_pair_encode_avg_us",
+    "hot_pair_encode_max_us", "hot_pair_local_avg_us",
+    "hot_pair_local_max_us", "hot_pair_wait_avg_us",
+    "hot_pair_wait_max_us", "hot_frame_compact_avg_us",
+    "hot_frame_compact_max_us", "hot_append_avg_us",
+    "hot_append_max_us", "hot_stage_acquire_avg_us",
+    "hot_stage_acquire_max_us", "hot_stage_copy_avg_us",
+    "hot_stage_copy_max_us", "hot_stage_finalize_avg_us",
+    "hot_stage_finalize_max_us", "hot_psram_writer_avg_us",
+    "hot_psram_writer_max_us", "hot_usb_submit_avg_us",
+    "hot_usb_submit_max_us", "hot_total_over_interval_x1000",
+    "hot_encode_over_interval_x1000", "hot_append_over_interval_x1000",
+    "hot_pair_worker_enabled", "hot_pair_worker_timeout_count",
+    "hot_stage_acquire_fail_count",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
@@ -2265,6 +2282,49 @@ def la_parlio_rle_psram_bench(args):
         f"{status.get('psram_write_max_us')}us",
         f"total_avg/max={status.get('total_avg_us')}/"
         f"{status.get('total_max_us')}us",
+    )
+    print(
+        "prle-hot:",
+        f"cpu={status.get('hot_tick_cpu_hz')}Hz",
+        f"ticks={status.get('hot_tick_ring_count')}@"
+        f"{status.get('hot_tick_ring_write_index')}",
+        f"interval={status.get('hot_block_interval_us')}us",
+        f"isr_q={status.get('hot_isr_direct_queue_avg_us')}/"
+        f"{status.get('hot_isr_direct_queue_max_us')}us",
+        f"raw_msync={status.get('hot_raw_msync_avg_us')}/"
+        f"{status.get('hot_raw_msync_max_us')}us",
+        f"pair={status.get('hot_pair_encode_avg_us')}/"
+        f"{status.get('hot_pair_encode_max_us')}us",
+        f"local={status.get('hot_pair_local_avg_us')}/"
+        f"{status.get('hot_pair_local_max_us')}us",
+        f"wait={status.get('hot_pair_wait_avg_us')}/"
+        f"{status.get('hot_pair_wait_max_us')}us",
+    )
+    print(
+        "prle-hot-backend:",
+        f"compact={status.get('hot_frame_compact_avg_us')}/"
+        f"{status.get('hot_frame_compact_max_us')}us",
+        f"append={status.get('hot_append_avg_us')}/"
+        f"{status.get('hot_append_max_us')}us",
+        f"stage_acq={status.get('hot_stage_acquire_avg_us')}/"
+        f"{status.get('hot_stage_acquire_max_us')}us",
+        f"stage_copy={status.get('hot_stage_copy_avg_us')}/"
+        f"{status.get('hot_stage_copy_max_us')}us",
+        f"finalize={status.get('hot_stage_finalize_avg_us')}/"
+        f"{status.get('hot_stage_finalize_max_us')}us",
+        f"writer={status.get('hot_psram_writer_avg_us')}/"
+        f"{status.get('hot_psram_writer_max_us')}us",
+        f"usb_submit={status.get('hot_usb_submit_avg_us')}/"
+        f"{status.get('hot_usb_submit_max_us')}us",
+    )
+    print(
+        "prle-hot-ratio:",
+        f"total/interval={status.get('hot_total_over_interval_x1000')}",
+        f"encode/interval={status.get('hot_encode_over_interval_x1000')}",
+        f"append/interval={status.get('hot_append_over_interval_x1000')}",
+        f"worker={status.get('hot_pair_worker_enabled')}",
+        f"worker_timeouts={status.get('hot_pair_worker_timeout_count')}",
+        f"stage_acq_fail={status.get('hot_stage_acquire_fail_count')}",
     )
     print(
         "prle-memory:",
