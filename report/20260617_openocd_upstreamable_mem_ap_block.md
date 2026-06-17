@@ -383,3 +383,126 @@ Conclusion:
 Next step:
 
 Measure one Vendor15 raw read block with LA markers around request, ACK, data, parity, and WAIT retries. The specific question is whether the 710-1600ns inter-transfer gap is inside `SWD_TransferFastNoDelay()` final/initial GPIO writes, AP WAIT retry handling, or the caller loop.
+
+## Vendor15 Marker Profile and Hot OK Inline Follow-up
+
+Goal:
+
+- Measure the remaining per-`SWD_Transfer` gaps with GPIO markers.
+- Avoid shipping marker overhead in the normal Vendor15 raw block path.
+- Reduce caller-side overhead in the raw MEM-AP payload loop without changing normal CMSIS-DAP transfer semantics.
+
+Marker implementation:
+
+- `GPIO32` / LA `CH3`: transfer envelope, high for one `SWD_TransferFast*()` call.
+- `GPIO33` / LA `CH4`: stage marker inside transfer.
+- Marker hooks are present in `SWD_TransferFastDelay()` and `SWD_TransferFastNoDelay()`.
+- Marker profile is compiled off by default through `HBPROBE_SWD_MEM_BLOCK_MARKER_PROFILE = 0`, because the GPIO marker writes materially reduce throughput.
+
+Saved waveform evidence from the marker-enabled debug build:
+
+```text
+skill\captures\swd_v15_marker_read_20260617\swd_v15_marker_read_10m_fastdelay_ch3_20260617_165909.sr
+skill\captures\swd_v15_marker_read_20260617\swd_v15_marker_read_10m_fastdelay_ch3_20260617_165909.dsl
+skill\captures\swd_v15_marker_read_20260617\swd_v15_marker_read_10m_fastdelay_ch3_20260617_165909.stage_ch4.txt
+skill\captures\swd_v15_marker_read_20260617\swd_v15_marker_write_10m_fastdelay_ch3_20260617_170008.sr
+skill\captures\swd_v15_marker_read_20260617\swd_v15_marker_write_10m_fastdelay_ch3_20260617_170008.dsl
+skill\captures\swd_v15_marker_read_20260617\swd_v15_marker_write_10m_fastdelay_ch3_20260617_170008.stage_ch4.txt
+```
+
+Read marker summary:
+
+```text
+transfer_width median = 5954 ns
+transfer_gap median = 922 ns
+request_or_reqack_width median = 626 ns
+ack_unpack_or_data_prep_width median = 326 ns
+ack_unpack_or_data_prep_next_swclk_gap median = 1288 ns
+phase_data_period median = 100 ns
+phase_turnaround_out_high median = 1890 ns
+```
+
+Write marker summary:
+
+```text
+transfer_width median = 6028 ns
+transfer_gap median = 898 ns
+request_or_reqack_width median = 626 ns
+ack_unpack_or_data_prep_width median = 302 ns
+ack_unpack_or_data_prep_next_swclk_gap median = 1262 ns
+phase_data_period median = 102 ns
+phase_turnaround_out_high median = 1804 ns
+```
+
+Important observation:
+
+- The 10MHz SWD data phase itself is near the requested bit period (`~100ns`).
+- The large remaining costs are around phase transitions and between `SWD_Transfer` calls.
+- GPIO marker writes are intrusive: with marker enabled, direct 998-word raw block throughput drops to roughly write `0.56 MB/s`, read `0.55 MB/s`.
+
+Failed fresh capture note:
+
+- A fresh post-inline capture was attempted and the stimulus completed, but `sigrok-cli` failed to save `.sr` with `output/srzip: Renaming temporary file failed: Permission denied`.
+- Root cause in this environment: Python/sigrok temporary-file cleanup/rename is blocked for generated temp names under the current sandbox. The command still executed and benchmark output was valid, but no new `.sr`/`.dsl` artifact was produced.
+- The current report therefore uses the previously saved marker waveforms above for timing evidence.
+
+Code follow-up:
+
+- Added `hbprobe_swd_mem_transfer_fast_hot()` for the Vendor15 raw payload loop.
+- ACK OK hot path:
+  - calls `SWD_Transfer()` once,
+  - records `last_ack` / `last_data`,
+  - accumulates `ok_count` locally,
+  - avoids writing the full result counter set for every successful word.
+- WAIT/FAULT/error path falls back to `hbprobe_swd_mem_transfer_fast_retry()` and preserves retry behavior.
+- First build showed this helper was not inlined; disassembly still had `jalr hbprobe_swd_mem_transfer_fast_hot` in the payload loop.
+- After adding `always_inline`, disassembly confirmed the helper body is inlined. The remaining hot call is the required `SWD_Transfer()` call; non-OK ACKs branch to `hbprobe_swd_mem_transfer_fast_retry()`.
+
+Final no-marker direct Vendor15 tests:
+
+```text
+python -B code\hbprobe\tools\hbprobe_bulk.py swd-mem-raw-block --mode dedicated --clock-khz 10000 --mem-mode write --address 0x20000000 --words 998 --pattern-seed 0x12345678
+write_us=5240 write_MBps=0.762
+ack ok/wait/fault/error/protocol=1018/11/0/0/0
+```
+
+```text
+python -B code\hbprobe\tools\hbprobe_bulk.py swd-mem-raw-block --mode dedicated --clock-khz 10000 --mem-mode read --address 0x20000000 --words 998 --pattern-seed 0x12345678
+read_us=6107 read_MBps=0.654
+ack ok/wait/fault/error/protocol=1018/561/0/0/0
+```
+
+Repeated read sample:
+
+```text
+read_us=6070 read_MBps=0.658
+ack ok/wait/fault/error/protocol=1018/575/0/0/0
+read_us=6111 read_MBps=0.653
+ack ok/wait/fault/error/protocol=1018/577/0/0/0
+```
+
+Final OpenOCD 128KB SRAM test:
+
+```text
+python skill\benchmark_l452_ram_openocd.py 10000 --length 0x20000 --work-dir skill\l452_hbprobe_fast_mem_20260617\raw4096_hotok_final_128k --timeout 120 --no-reset
+openocd_returncode=0 actual_khz=10000 dpidr=0x2ba01477
+write_s=0.190928 write_MBps=0.686
+read_s=0.211872 read_MBps=0.619
+verify_ok=True
+```
+
+Comparison against previous committed final:
+
+| Path | Direct write | Direct read | OpenOCD 128KB write | OpenOCD 128KB read |
+|---|---:|---:|---:|---:|
+| Previous Vendor15 fast loop | 0.749 MB/s | 0.642 MB/s | 0.675 MB/s | 0.530 MB/s |
+| Hot OK inline, marker off | 0.762 MB/s | 0.654-0.658 MB/s | 0.686 MB/s | 0.619 MB/s |
+
+Conclusion:
+
+- The `always_inline` hot OK path is a small but real improvement in the shipped no-marker path.
+- Marker evidence says the next large gains will not come from USB packet size or small wrapper changes.
+- The next high-value optimizations are:
+  - specialize `SWD_TransferFastDelay()` for common MEM-AP read/write requests so request bits and parity are compile-time constants,
+  - reduce per-transfer final restore / next-transfer setup when idle cycles are zero,
+  - add finer marker pulses only in temporary debug builds to separate ACK decode, read/write data loop, parity, and output restore.

@@ -210,6 +210,7 @@ bool hbprobe_swd_spi_data32_in_parity(uint32_t *data, uint32_t *parity_bit);
 bool hbprobe_swd_spi_data32_out(uint32_t data);
 bool hbprobe_swd_spi_bits_in_dedicated(uint32_t bit_count, uint64_t *bits);
 bool hbprobe_swd_spi_transfer_fast(uint32_t request, uint32_t *data, uint8_t *ack_out);
+void hbprobe_swd_marker_profile_set(bool enabled);
 void hbprobe_swd_trace_enable_idcode_once(void);
 void hbprobe_swd_trace_disable(void);
 void hbprobe_swd_trace_clear(void);

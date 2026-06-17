@@ -83,10 +83,60 @@ static volatile uint32_t s_swd_bench_phase_active;
 static uint32_t s_swd_bench_request_cycles;
 static uint32_t s_swd_bench_ack_cycles;
 static uint32_t s_swd_bench_data_cycles;
+static volatile uint32_t s_swd_marker_profile_enabled;
 
 static inline uint32_t HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_tick(void)
 {
   return esp_cpu_get_cycle_count();
+}
+
+void hbprobe_swd_marker_profile_set(bool enabled)
+{
+  s_swd_marker_profile_enabled = enabled ? 1U : 0U;
+  HBPROBE_SWD_MARKER_CLR();
+  HBPROBE_SWD_STAGE_CLR();
+}
+
+static inline bool HBPROBE_SWD_HOT_ATTR hbprobe_swd_marker_profile_active(void)
+{
+  return s_swd_marker_profile_enabled != 0U;
+}
+
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_marker_transfer_begin(bool active)
+{
+  if (active) {
+    HBPROBE_SWD_STAGE_CLR();
+    HBPROBE_SWD_MARKER_SET();
+  }
+}
+
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_marker_phase_ack(bool active)
+{
+  if (active) {
+    HBPROBE_SWD_STAGE_SET();
+  }
+}
+
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_marker_phase_data(bool active)
+{
+  if (active) {
+    HBPROBE_SWD_STAGE_CLR();
+  }
+}
+
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_marker_phase_post(bool active)
+{
+  if (active) {
+    HBPROBE_SWD_STAGE_SET();
+  }
+}
+
+static inline void HBPROBE_SWD_HOT_ATTR hbprobe_swd_marker_transfer_end(bool active)
+{
+  if (active) {
+    HBPROBE_SWD_STAGE_CLR();
+    HBPROBE_SWD_MARKER_CLR();
+  }
 }
 
 static inline bool HBPROBE_SWD_HOT_ATTR hbprobe_swd_trace_is_idcode_read(uint32_t request)
@@ -1093,8 +1143,11 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   uint32_t swdio_level = 1U;
   uint32_t out_base = hbprobe_dedicated_read_out() & ~DEDIC_OUT_BASE_MASK;
   const bool trace_active = false;
+  const bool marker_active = hbprobe_swd_marker_profile_active();
   bool bench_active = s_swd_bench_phase_active != 0U;
   uint32_t bench_phase_start = bench_active ? hbprobe_swd_trace_tick() : 0U;
+
+  hbprobe_swd_marker_transfer_begin(marker_active);
 
   /* Packet Request */
   parity = 0U;
@@ -1126,6 +1179,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_TURNAROUND_START, (uint16_t)DAP_Data.swd_conf.turnaround);
   }
+  hbprobe_swd_marker_phase_ack(marker_active);
   DEDIC_SWDIO_OUT_DISABLE();
   for (n = DAP_Data.swd_conf.turnaround; n; n--) {
     DEDIC_CLOCK_CYCLE_NODELAY(out_base, swdio_level);
@@ -1154,6 +1208,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     s_swd_bench_ack_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     bench_phase_start = hbprobe_swd_trace_tick();
   }
+  hbprobe_swd_marker_phase_data(marker_active);
 
   if (ack == DAP_TRANSFER_OK) {
     if (request & DAP_TRANSFER_RnW) {
@@ -1196,6 +1251,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     if (bench_active) {
       s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     }
+    hbprobe_swd_marker_phase_post(marker_active);
 
     if (request & DAP_TRANSFER_TIMESTAMP) {
       DAP_Data.timestamp = TIMESTAMP_GET();
@@ -1213,6 +1269,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     if (trace_active) {
       hbprobe_swd_trace_finish((uint8_t)ack);
     }
+    hbprobe_swd_marker_transfer_end(marker_active);
     return (uint8_t)ack;
   }
 
@@ -1237,9 +1294,11 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     if (bench_active) {
       s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     }
+    hbprobe_swd_marker_phase_post(marker_active);
     if (trace_active) {
       hbprobe_swd_trace_finish((uint8_t)ack);
     }
+    hbprobe_swd_marker_transfer_end(marker_active);
     return (uint8_t)ack;
   }
 
@@ -1247,6 +1306,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
     DEDIC_CLOCK_CYCLE_NODELAY(out_base, swdio_level);
   }
   DEDIC_SWDIO_OUT_ENABLE();
+  hbprobe_swd_marker_phase_post(marker_active);
   swdio_level = 1U;
   hbprobe_dedicated_write_all(DEDIC_OUT_STATE(out_base, swdio_level) | HBPROBE_DEDIC_SWCLK_MASK);
   if (bench_active) {
@@ -1255,6 +1315,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastNoDelay(uint32_t request, ui
   if (trace_active) {
     hbprobe_swd_trace_finish((uint8_t)ack);
   }
+  hbprobe_swd_marker_transfer_end(marker_active);
   return (uint8_t)ack;
 }
 
@@ -1427,8 +1488,11 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
   uint32_t n;
   uint32_t swdio_level = 1U;
   bool trace_active = hbprobe_swd_trace_begin_if_armed(request);
+  const bool marker_active = hbprobe_swd_marker_profile_active();
   bool bench_active = s_swd_bench_phase_active != 0U;
   uint32_t bench_phase_start = bench_active ? hbprobe_swd_trace_tick() : 0U;
+
+  hbprobe_swd_marker_transfer_begin(marker_active);
 
   /* Packet Request */
   DEDIC_SWDIO_FAST_SET();
@@ -1461,6 +1525,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
   if (trace_active) {
     hbprobe_swd_trace_put(HBPROBE_SWD_TRACE_TURNAROUND_START, (uint16_t)DAP_Data.swd_conf.turnaround);
   }
+  hbprobe_swd_marker_phase_ack(marker_active);
   DEDIC_SWDIO_OUT_DISABLE();
   for (n = DAP_Data.swd_conf.turnaround; n; n--) {
     DEDIC_CLOCK_CYCLE_FAST();
@@ -1489,6 +1554,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
     s_swd_bench_ack_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     bench_phase_start = hbprobe_swd_trace_tick();
   }
+  hbprobe_swd_marker_phase_data(marker_active);
 
   if (ack == DAP_TRANSFER_OK) {
     if (request & DAP_TRANSFER_RnW) {
@@ -1592,6 +1658,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
     if (bench_active) {
       s_swd_bench_data_cycles = hbprobe_swd_trace_tick() - bench_phase_start;
     }
+    hbprobe_swd_marker_phase_post(marker_active);
 
     if (request & DAP_TRANSFER_TIMESTAMP) {
       DAP_Data.timestamp = TIMESTAMP_GET();
@@ -1610,6 +1677,7 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
     if (trace_active) {
       hbprobe_swd_trace_finish((uint8_t)ack);
     }
+    hbprobe_swd_marker_transfer_end(marker_active);
     return (uint8_t)ack;
   }
 
@@ -1638,6 +1706,8 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
     if (trace_active) {
       hbprobe_swd_trace_finish((uint8_t)ack);
     }
+    hbprobe_swd_marker_phase_post(marker_active);
+    hbprobe_swd_marker_transfer_end(marker_active);
     return (uint8_t)ack;
   }
 
@@ -1652,6 +1722,8 @@ static uint8_t HBPROBE_SWD_HOT_ATTR SWD_TransferFastDelay(uint32_t request, uint
   if (trace_active) {
     hbprobe_swd_trace_finish((uint8_t)ack);
   }
+  hbprobe_swd_marker_phase_post(marker_active);
+  hbprobe_swd_marker_transfer_end(marker_active);
   return (uint8_t)ack;
 }
 

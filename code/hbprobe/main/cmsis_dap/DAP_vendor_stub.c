@@ -39,6 +39,7 @@
 #define HBPROBE_AP_CSW (DAP_TRANSFER_APnDP)
 #define HBPROBE_AP_TAR (DAP_TRANSFER_APnDP | DAP_TRANSFER_A2)
 #define HBPROBE_AP_DRW (DAP_TRANSFER_APnDP | DAP_TRANSFER_A2 | DAP_TRANSFER_A3)
+#define HBPROBE_SWD_MEM_BLOCK_MARKER_PROFILE 0
 
 static const char *TAG = "hbprobe_vendor";
 static volatile bool s_boot_rom_pending;
@@ -150,6 +151,61 @@ static inline bool IRAM_ATTR hbprobe_swd_mem_transfer_fast_once(hbprobe_swd_mem_
         }
     }
     return false;
+}
+
+static bool IRAM_ATTR hbprobe_swd_mem_transfer_fast_retry(hbprobe_swd_mem_bench_result_t *result,
+                                                          uint32_t request, uint32_t *data,
+                                                          uint8_t first_ack,
+                                                          uint32_t *ok_accum)
+{
+    if (*ok_accum != 0U) {
+        result->ok_count += *ok_accum;
+        *ok_accum = 0U;
+    }
+
+    hbprobe_swd_mem_count_ack_fast(result, first_ack);
+    if (first_ack != DAP_TRANSFER_WAIT) {
+        return false;
+    }
+
+    for (uint32_t retry = 1; retry < 64U; retry++) {
+        uint8_t ack = SWD_Transfer(request, data);
+        if (data != NULL) {
+            result->last_data = *data;
+        }
+        hbprobe_swd_mem_count_ack_fast(result, ack);
+        if (ack != DAP_TRANSFER_WAIT) {
+            return ack == DAP_TRANSFER_OK;
+        }
+    }
+    return false;
+}
+
+static inline bool IRAM_ATTR __attribute__((always_inline))
+hbprobe_swd_mem_transfer_fast_hot(hbprobe_swd_mem_bench_result_t *result,
+                                  uint32_t request, uint32_t *data,
+                                  uint32_t *ok_accum)
+{
+    uint8_t ack = SWD_Transfer(request, data);
+    result->last_ack = ack;
+    if (data != NULL) {
+        result->last_data = *data;
+    }
+    if (ack == DAP_TRANSFER_OK) {
+        (*ok_accum)++;
+        return true;
+    }
+    return hbprobe_swd_mem_transfer_fast_retry(result, request, data, ack, ok_accum);
+}
+
+static inline void IRAM_ATTR __attribute__((always_inline))
+hbprobe_swd_mem_flush_ok_accum(hbprobe_swd_mem_bench_result_t *result,
+                               uint32_t *ok_accum)
+{
+    if (*ok_accum != 0U) {
+        result->ok_count += *ok_accum;
+        *ok_accum = 0U;
+    }
 }
 
 static bool hbprobe_swd_mem_power_up(hbprobe_swd_mem_bench_result_t *result)
@@ -339,6 +395,7 @@ static bool hbprobe_swd_mem_write_payload_fast(hbprobe_swd_mem_bench_result_t *r
 {
     int64_t start = esp_timer_get_time();
     const uint32_t *payload_words = (const uint32_t *)payload;
+    uint32_t ok_accum = 0U;
     for (uint32_t offset = 0; offset < words; ) {
         uint32_t chunk = words - offset;
         uint32_t boundary_words = HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS -
@@ -351,17 +408,20 @@ static bool hbprobe_swd_mem_write_payload_fast(hbprobe_swd_mem_bench_result_t *r
         }
         for (uint32_t i = 0; i < chunk; i++) {
             uint32_t data = payload_words[offset + i];
-            if (!hbprobe_swd_mem_transfer_fast_once(result, HBPROBE_AP_DRW, &data)) {
+            if (!hbprobe_swd_mem_transfer_fast_hot(result, HBPROBE_AP_DRW, &data, &ok_accum)) {
+                hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
                 return false;
             }
         }
 
         uint32_t flush = 0;
-        if (!hbprobe_swd_mem_transfer_fast_once(result, DP_RDBUFF | DAP_TRANSFER_RnW, &flush)) {
+        if (!hbprobe_swd_mem_transfer_fast_hot(result, DP_RDBUFF | DAP_TRANSFER_RnW, &flush, &ok_accum)) {
+            hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
             return false;
         }
         offset += chunk;
     }
+    hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
     result->write_us = (uint32_t)(esp_timer_get_time() - start);
     return true;
 }
@@ -411,6 +471,7 @@ static bool hbprobe_swd_mem_read_payload_fast(hbprobe_swd_mem_bench_result_t *re
                                               uint8_t *payload)
 {
     int64_t start = esp_timer_get_time();
+    uint32_t ok_accum = 0U;
     for (uint32_t offset = 0; offset < words; ) {
         uint32_t chunk = words - offset;
         uint32_t boundary_words = HBPROBE_MEM_BENCH_AP_AUTOINC_WORDS -
@@ -423,25 +484,29 @@ static bool hbprobe_swd_mem_read_payload_fast(hbprobe_swd_mem_bench_result_t *re
         }
 
         uint32_t data = 0;
-        if (!hbprobe_swd_mem_transfer_fast_once(result, HBPROBE_AP_DRW | DAP_TRANSFER_RnW, &data)) {
+        if (!hbprobe_swd_mem_transfer_fast_hot(result, HBPROBE_AP_DRW | DAP_TRANSFER_RnW, &data, &ok_accum)) {
+            hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
             return false;
         }
 
         for (uint32_t i = 0; i + 1U < chunk; i++) {
             data = 0;
-            if (!hbprobe_swd_mem_transfer_fast_once(result, HBPROBE_AP_DRW | DAP_TRANSFER_RnW, &data)) {
+            if (!hbprobe_swd_mem_transfer_fast_hot(result, HBPROBE_AP_DRW | DAP_TRANSFER_RnW, &data, &ok_accum)) {
+                hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
                 return false;
             }
             hbprobe_put_u32_le(&payload[(offset + i) * 4U], data);
         }
 
         data = 0;
-        if (!hbprobe_swd_mem_transfer_fast_once(result, DP_RDBUFF | DAP_TRANSFER_RnW, &data)) {
+        if (!hbprobe_swd_mem_transfer_fast_hot(result, DP_RDBUFF | DAP_TRANSFER_RnW, &data, &ok_accum)) {
+            hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
             return false;
         }
         hbprobe_put_u32_le(&payload[(offset + chunk - 1U) * 4U], data);
         offset += chunk;
     }
+    hbprobe_swd_mem_flush_ok_accum(result, &ok_accum);
     result->read_us = (uint32_t)(esp_timer_get_time() - start);
     return true;
 }
@@ -531,18 +596,22 @@ uint32_t hbprobe_swd_mem_block_execute(uint32_t mode, uint32_t address, uint32_t
 
     const bool use_fast_payload = max_words > HBPROBE_SWD_MEM_BLOCK_MAX_WORDS;
     if (mode == HBPROBE_SWD_MEM_BENCH_MODE_WRITE) {
+        hbprobe_swd_marker_profile_set(use_fast_payload && (HBPROBE_SWD_MEM_BLOCK_MARKER_PROFILE != 0));
         bool ok = use_fast_payload ?
             hbprobe_swd_mem_write_payload_fast(result, address, words, write_payload) :
             hbprobe_swd_mem_write_payload(result, address, words, write_payload);
+        hbprobe_swd_marker_profile_set(false);
         if (!ok) {
             result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_WRITE_FAIL;
         }
         return 0;
     }
 
+    hbprobe_swd_marker_profile_set(use_fast_payload && (HBPROBE_SWD_MEM_BLOCK_MARKER_PROFILE != 0));
     bool ok = use_fast_payload ?
         hbprobe_swd_mem_read_payload_fast(result, address, words, read_payload) :
         hbprobe_swd_mem_read_payload(result, address, words, read_payload);
+    hbprobe_swd_marker_profile_set(false);
     if (!ok) {
         result->status |= HBPROBE_SWD_MEM_BENCH_STATUS_READ_FAIL;
         return 0;
