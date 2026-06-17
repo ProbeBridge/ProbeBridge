@@ -1,0 +1,696 @@
+diff --git a/src/jtag/drivers/hbprobe.c b/src/jtag/drivers/hbprobe.c
+index 5946be247..e34fb6c93 100644
+--- a/src/jtag/drivers/hbprobe.c
++++ b/src/jtag/drivers/hbprobe.c
+@@ -10,49 +10,644 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <inttypes.h>
++#include <string.h>
+ 
+ #include <jtag/interface.h>
+ #include <jtag/swd.h>
+ #include <jtag/adapter.h>
+ 
++#include "libusb_helper.h"
++
++#define HBPROBE_USB_VID 0x0d28
++#define HBPROBE_USB_PID 0x0205
++#define HBPROBE_PRODUCT_STRING "HB Probe Basic"
++#define HBPROBE_INTERFACE_HINT "CMSIS-DAP"
++
++#define HBPROBE_REQ_GET_STATS 0x03
++#define HBPROBE_STATS_MAGIC 0x48535034u
++
++#define HBPROBE_DAP_OK 0x00
++#define HBPROBE_DAP_CONNECT 0x02
++#define HBPROBE_DAP_DISCONNECT 0x03
++#define HBPROBE_DAP_TFER_CONFIGURE 0x04
++#define HBPROBE_DAP_TFER 0x05
++#define HBPROBE_DAP_SWJ_CLOCK 0x11
++#define HBPROBE_DAP_SWJ_SEQ 0x12
++#define HBPROBE_DAP_SWD_CONFIGURE 0x13
++
++#define HBPROBE_DAP_PORT_SWD 0x01
++#define HBPROBE_DAP_PACKET_SIZE 512
++
++struct hbprobe_stats {
++	uint32_t magic;
++	uint16_t version;
++	uint16_t mode;
++	uint64_t rx_bytes;
++	uint64_t tx_bytes;
++	uint64_t rx_packets;
++	uint64_t tx_packets;
++	uint64_t rx_dropped;
++	uint32_t usb_speed;
++	uint32_t reserved;
++} __attribute__((packed));
++
+ static int hbprobe_speed_khz;
+ static int hbprobe_queued_retval;
+-static bool hbprobe_reported_unimplemented;
++static bool hbprobe_swd_connected;
++static struct libusb_device_handle *hbprobe_usb_handle;
++static int hbprobe_usb_interface = -1;
++static uint8_t hbprobe_dap_cmd[HBPROBE_DAP_PACKET_SIZE];
++static uint8_t hbprobe_dap_resp[HBPROBE_DAP_PACKET_SIZE];
++static int hbprobe_ep_out = -1;
++static int hbprobe_ep_in = -1;
++static int hbprobe_packet_size;
++static uint16_t hbprobe_vid = HBPROBE_USB_VID;
++static uint16_t hbprobe_pid = HBPROBE_USB_PID;
++
++static void hbprobe_u16_to_le(uint8_t *p, uint16_t value)
++{
++	p[0] = (uint8_t)value;
++	p[1] = (uint8_t)(value >> 8);
++}
++
++static void hbprobe_u32_to_le(uint8_t *p, uint32_t value)
++{
++	p[0] = (uint8_t)value;
++	p[1] = (uint8_t)(value >> 8);
++	p[2] = (uint8_t)(value >> 16);
++	p[3] = (uint8_t)(value >> 24);
++}
++
++static uint32_t hbprobe_le_to_u32(const uint8_t *p)
++{
++	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
++		((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++static int hbprobe_get_string(struct libusb_device_handle *handle,
++	uint8_t index, char *out, size_t out_size)
++{
++	if (!index || !out_size) {
++		if (out_size)
++			out[0] = '\0';
++		return ERROR_FAIL;
++	}
++
++	int retval = libusb_get_string_descriptor_ascii(handle, index,
++		(unsigned char *)out, out_size);
++	if (retval < 0) {
++		out[0] = '\0';
++		return ERROR_FAIL;
++	}
++
++	out[out_size - 1] = '\0';
++	return ERROR_OK;
++}
+ 
+-static void hbprobe_report_unimplemented_once(void)
++static bool hbprobe_endpoint_pair_valid(
++	const struct libusb_interface_descriptor *intf_desc,
++	uint8_t *ep_out, uint8_t *ep_in, int *packet_size)
+ {
+-	if (!hbprobe_reported_unimplemented) {
+-		LOG_ERROR("HBProbe fast SWD transport is not implemented yet");
+-		hbprobe_reported_unimplemented = true;
++	uint8_t found_out = 0;
++	uint8_t found_in = 0;
++	int out_packet_size = 0;
++
++	for (int ep = 0; ep < intf_desc->bNumEndpoints; ep++) {
++		const struct libusb_endpoint_descriptor *ep_desc = &intf_desc->endpoint[ep];
++
++		if ((ep_desc->bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) != LIBUSB_TRANSFER_TYPE_BULK)
++			continue;
++
++		if (ep_desc->bEndpointAddress & LIBUSB_ENDPOINT_IN) {
++			if (!found_in)
++				found_in = ep_desc->bEndpointAddress;
++		} else {
++			if (!found_out) {
++				found_out = ep_desc->bEndpointAddress;
++				out_packet_size = ep_desc->wMaxPacketSize;
++			}
++		}
+ 	}
++
++	if (!found_out || !found_in)
++		return false;
++
++	*ep_out = found_out;
++	*ep_in = found_in;
++	*packet_size = out_packet_size;
++	return true;
++}
++
++static int hbprobe_find_interface(struct libusb_device *dev,
++	struct libusb_device_handle *handle, int *config_num, int *interface_num,
++	int *ep_out, int *ep_in, int *packet_size)
++{
++	struct libusb_device_descriptor dev_desc;
++	int retval = libusb_get_device_descriptor(dev, &dev_desc);
++	if (retval != LIBUSB_SUCCESS) {
++		LOG_ERROR("HBProbe could not read USB device descriptor: %s",
++			libusb_strerror(retval));
++		return ERROR_FAIL;
++	}
++
++	bool have_fallback = false;
++	int fallback_interface = -1;
++	int fallback_config = -1;
++	uint8_t fallback_ep_out = 0;
++	uint8_t fallback_ep_in = 0;
++	int fallback_packet_size = 0;
++
++	for (int cfg = 0; cfg < dev_desc.bNumConfigurations; cfg++) {
++		struct libusb_config_descriptor *config_desc;
++
++		retval = libusb_get_config_descriptor(dev, cfg, &config_desc);
++		if (retval != LIBUSB_SUCCESS) {
++			LOG_WARNING("HBProbe could not read USB config %d: %s",
++				cfg, libusb_strerror(retval));
++			continue;
++		}
++
++		for (int itf = 0; itf < config_desc->bNumInterfaces; itf++) {
++			const struct libusb_interface_descriptor *intf_desc =
++				&config_desc->interface[itf].altsetting[0];
++
++			if (intf_desc->bInterfaceClass != LIBUSB_CLASS_VENDOR_SPEC ||
++					intf_desc->bInterfaceSubClass != 0 ||
++					intf_desc->bInterfaceProtocol != 0)
++				continue;
++
++			uint8_t candidate_ep_out = 0;
++			uint8_t candidate_ep_in = 0;
++			int candidate_packet_size = 0;
++
++			if (!hbprobe_endpoint_pair_valid(intf_desc, &candidate_ep_out,
++					&candidate_ep_in, &candidate_packet_size))
++				continue;
++
++			char interface_str[256] = {0};
++			if (intf_desc->iInterface)
++				hbprobe_get_string(handle, intf_desc->iInterface,
++					interface_str, sizeof(interface_str));
++
++			LOG_DEBUG("HBProbe candidate interface %d string '%s' ep_out=0x%02x ep_in=0x%02x",
++				intf_desc->bInterfaceNumber, interface_str,
++				candidate_ep_out, candidate_ep_in);
++
++			if (!have_fallback) {
++				have_fallback = true;
++				fallback_interface = intf_desc->bInterfaceNumber;
++				fallback_config = config_desc->bConfigurationValue;
++				fallback_ep_out = candidate_ep_out;
++				fallback_ep_in = candidate_ep_in;
++				fallback_packet_size = candidate_packet_size;
++			}
++
++			if (strstr(interface_str, HBPROBE_INTERFACE_HINT)) {
++				*config_num = config_desc->bConfigurationValue;
++				*interface_num = intf_desc->bInterfaceNumber;
++				*ep_out = candidate_ep_out;
++				*ep_in = candidate_ep_in;
++				*packet_size = candidate_packet_size;
++				libusb_free_config_descriptor(config_desc);
++				return ERROR_OK;
++			}
++		}
++
++		libusb_free_config_descriptor(config_desc);
++	}
++
++	if (!have_fallback)
++		return ERROR_FAIL;
++
++	*config_num = fallback_config;
++	*interface_num = fallback_interface;
++	*ep_out = fallback_ep_out;
++	*ep_in = fallback_ep_in;
++	*packet_size = fallback_packet_size;
++	return ERROR_OK;
++}
++
++static int hbprobe_ping(void)
++{
++	struct hbprobe_stats stats;
++	int transferred = 0;
++
++	memset(&stats, 0, sizeof(stats));
++	int retval = jtag_libusb_control_transfer(hbprobe_usb_handle,
++		LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
++		HBPROBE_REQ_GET_STATS, 0, 0, (char *)&stats, sizeof(stats),
++		LIBUSB_TIMEOUT_MS, &transferred);
++	if (retval != ERROR_OK) {
++		LOG_ERROR("HBProbe GET_STATS ping failed");
++		return retval;
++	}
++
++	if (transferred < (int)sizeof(stats.magic) || stats.magic != HBPROBE_STATS_MAGIC) {
++		LOG_ERROR("HBProbe GET_STATS returned invalid response: transferred=%d magic=0x%08" PRIx32,
++			transferred, stats.magic);
++		return ERROR_FAIL;
++	}
++
++	LOG_INFO("HBProbe ping ok: stats_version=%" PRIu16 " mode=%" PRIu16
++		" usb_speed=%" PRIu32 " rx=%" PRIu64 " tx=%" PRIu64,
++		stats.version, stats.mode, stats.usb_speed,
++		stats.rx_bytes, stats.tx_bytes);
++	return ERROR_OK;
++}
++
++static int hbprobe_usb_open(void)
++{
++	if (hbprobe_usb_handle)
++		return ERROR_OK;
++
++	const uint16_t vids[] = { hbprobe_vid, 0 };
++	const uint16_t pids[] = { hbprobe_pid, 0 };
++	int retval = jtag_libusb_open(vids, pids, HBPROBE_PRODUCT_STRING,
++		&hbprobe_usb_handle, NULL);
++	if (retval != ERROR_OK) {
++		LOG_ERROR("HBProbe device not found: VID:PID=0x%04" PRIx16 ":0x%04" PRIx16,
++			hbprobe_vid, hbprobe_pid);
++		return retval;
++	}
++
++	struct libusb_device *dev = libusb_get_device(hbprobe_usb_handle);
++	struct libusb_device_descriptor dev_desc;
++	retval = libusb_get_device_descriptor(dev, &dev_desc);
++	if (retval != LIBUSB_SUCCESS) {
++		LOG_ERROR("HBProbe could not read opened device descriptor: %s",
++			libusb_strerror(retval));
++		goto fail;
++	}
++
++	char product[256] = {0};
++	hbprobe_get_string(hbprobe_usb_handle, dev_desc.iProduct, product, sizeof(product));
++	if (strcmp(product, HBPROBE_PRODUCT_STRING) != 0)
++		LOG_WARNING("HBProbe product string is '%s', expected '%s'",
++			product, HBPROBE_PRODUCT_STRING);
++
++	int config_num = 0;
++	retval = hbprobe_find_interface(dev, hbprobe_usb_handle, &config_num,
++		&hbprobe_usb_interface, &hbprobe_ep_out, &hbprobe_ep_in,
++		&hbprobe_packet_size);
++	if (retval != ERROR_OK) {
++		LOG_ERROR("HBProbe could not find a vendor bulk SWD interface");
++		goto fail;
++	}
++
++	int current_config = 0;
++	retval = libusb_get_configuration(hbprobe_usb_handle, &current_config);
++	if (retval != LIBUSB_SUCCESS) {
++		LOG_ERROR("HBProbe could not read active USB configuration: %s",
++			libusb_strerror(retval));
++		goto fail;
++	}
++
++	if (current_config != config_num) {
++		retval = libusb_set_configuration(hbprobe_usb_handle, config_num);
++		if (retval != LIBUSB_SUCCESS) {
++			LOG_ERROR("HBProbe could not set USB configuration %d: %s",
++				config_num, libusb_strerror(retval));
++			goto fail;
++		}
++	}
++
++	retval = libusb_claim_interface(hbprobe_usb_handle, hbprobe_usb_interface);
++	if (retval != LIBUSB_SUCCESS) {
++		LOG_ERROR("HBProbe could not claim interface %d: %s",
++			hbprobe_usb_interface, libusb_strerror(retval));
++		goto fail;
++	}
++
++	LOG_INFO("HBProbe opened VID:PID=0x%04" PRIx16 ":0x%04" PRIx16
++		" product='%s' interface=%d ep_out=0x%02x ep_in=0x%02x packet=%d",
++		hbprobe_vid, hbprobe_pid, product, hbprobe_usb_interface,
++		hbprobe_ep_out, hbprobe_ep_in, hbprobe_packet_size);
++
++	retval = hbprobe_ping();
++	if (retval != ERROR_OK)
++		goto fail_claimed;
++
++	return ERROR_OK;
++
++fail_claimed:
++	libusb_release_interface(hbprobe_usb_handle, hbprobe_usb_interface);
++fail:
++	jtag_libusb_close(hbprobe_usb_handle);
++	hbprobe_usb_handle = NULL;
++	hbprobe_usb_interface = -1;
++	hbprobe_ep_out = -1;
++	hbprobe_ep_in = -1;
++	hbprobe_packet_size = 0;
++	return ERROR_FAIL;
++}
++
++static void hbprobe_usb_close(void)
++{
++	if (!hbprobe_usb_handle)
++		return;
++
++	if (hbprobe_usb_interface >= 0)
++		libusb_release_interface(hbprobe_usb_handle, hbprobe_usb_interface);
++
++	jtag_libusb_close(hbprobe_usb_handle);
++	hbprobe_usb_handle = NULL;
++
++	hbprobe_usb_interface = -1;
++	hbprobe_ep_out = -1;
++	hbprobe_ep_in = -1;
++	hbprobe_packet_size = 0;
++}
++
++static int hbprobe_dap_xfer(size_t cmd_len)
++{
++	int transferred = 0;
++	int retval = jtag_libusb_bulk_write(hbprobe_usb_handle, hbprobe_ep_out,
++		(char *)hbprobe_dap_cmd, (int)cmd_len, LIBUSB_TIMEOUT_MS, &transferred);
++	if (retval != ERROR_OK || transferred != (int)cmd_len) {
++		LOG_ERROR("HBProbe DAP bulk write failed: retval=%d transferred=%d len=%zu",
++			retval, transferred, cmd_len);
++		return ERROR_FAIL;
++	}
++
++	transferred = 0;
++	memset(hbprobe_dap_resp, 0, sizeof(hbprobe_dap_resp));
++	retval = jtag_libusb_bulk_read(hbprobe_usb_handle, hbprobe_ep_in,
++		(char *)hbprobe_dap_resp, sizeof(hbprobe_dap_resp),
++		LIBUSB_TIMEOUT_MS, &transferred);
++	if (retval != ERROR_OK || transferred <= 0) {
++		LOG_ERROR("HBProbe DAP bulk read failed: retval=%d transferred=%d",
++			retval, transferred);
++		return ERROR_FAIL;
++	}
++
++	if (hbprobe_dap_resp[0] != hbprobe_dap_cmd[0]) {
++		LOG_ERROR("HBProbe DAP response mismatch: cmd=0x%02x resp=0x%02x",
++			hbprobe_dap_cmd[0], hbprobe_dap_resp[0]);
++		return ERROR_FAIL;
++	}
++
++	return ERROR_OK;
++}
++
++static int hbprobe_dap_connect(void)
++{
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_CONNECT;
++	hbprobe_dap_cmd[1] = HBPROBE_DAP_PORT_SWD;
++
++	int retval = hbprobe_dap_xfer(2);
++	if (retval != ERROR_OK || hbprobe_dap_resp[1] != HBPROBE_DAP_PORT_SWD) {
++		LOG_ERROR("HBProbe DAP_Connect(SWD) failed: retval=%d resp=0x%02x",
++			retval, hbprobe_dap_resp[1]);
++		return ERROR_FAIL;
++	}
++
++	return ERROR_OK;
++}
++
++static void hbprobe_dap_disconnect(void)
++{
++	if (!hbprobe_usb_handle)
++		return;
++
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_DISCONNECT;
++	(void)hbprobe_dap_xfer(1);
++}
++
++static int hbprobe_dap_swj_clock(uint32_t khz)
++{
++	if (!khz)
++		khz = 100;
++
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_SWJ_CLOCK;
++	hbprobe_u32_to_le(&hbprobe_dap_cmd[1], khz * 1000U);
++
++	int retval = hbprobe_dap_xfer(5);
++	if (retval != ERROR_OK || hbprobe_dap_resp[1] != HBPROBE_DAP_OK) {
++		LOG_ERROR("HBProbe DAP_SWJ_Clock(%u kHz) failed: retval=%d resp=0x%02x",
++			khz, retval, hbprobe_dap_resp[1]);
++		return ERROR_FAIL;
++	}
++
++	return ERROR_OK;
++}
++
++static int hbprobe_dap_tfer_configure(uint8_t idle, uint16_t retry_count,
++	uint16_t match_retry)
++{
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_TFER_CONFIGURE;
++	hbprobe_dap_cmd[1] = idle;
++	hbprobe_u16_to_le(&hbprobe_dap_cmd[2], retry_count);
++	hbprobe_u16_to_le(&hbprobe_dap_cmd[4], match_retry);
++
++	int retval = hbprobe_dap_xfer(6);
++	if (retval != ERROR_OK || hbprobe_dap_resp[1] != HBPROBE_DAP_OK) {
++		LOG_ERROR("HBProbe DAP_TransferConfigure failed: retval=%d resp=0x%02x",
++			retval, hbprobe_dap_resp[1]);
++		return ERROR_FAIL;
++	}
++
++	return ERROR_OK;
++}
++
++static int hbprobe_dap_swd_configure(uint8_t config)
++{
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_SWD_CONFIGURE;
++	hbprobe_dap_cmd[1] = config;
++
++	int retval = hbprobe_dap_xfer(2);
++	if (retval != ERROR_OK || hbprobe_dap_resp[1] != HBPROBE_DAP_OK) {
++		LOG_ERROR("HBProbe DAP_SWD_Configure failed: retval=%d resp=0x%02x",
++			retval, hbprobe_dap_resp[1]);
++		return ERROR_FAIL;
++	}
++
++	return ERROR_OK;
++}
++
++static int hbprobe_dap_swj_sequence(unsigned int bit_len, const uint8_t *sequence)
++{
++	size_t byte_len = (bit_len + 7U) / 8U;
++	if (2U + byte_len > sizeof(hbprobe_dap_cmd) || bit_len > 255U)
++		return ERROR_FAIL;
++
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_SWJ_SEQ;
++	hbprobe_dap_cmd[1] = (uint8_t)bit_len;
++	memcpy(&hbprobe_dap_cmd[2], sequence, byte_len);
++
++	int retval = hbprobe_dap_xfer(2U + byte_len);
++	if (retval != ERROR_OK || hbprobe_dap_resp[1] != HBPROBE_DAP_OK) {
++		LOG_ERROR("HBProbe DAP_SWJ_Sequence(%u bits) failed: retval=%d resp=0x%02x",
++			bit_len, retval, hbprobe_dap_resp[1]);
++		return ERROR_FAIL;
++	}
++
++	return ERROR_OK;
++}
++
++static int hbprobe_swd_link_init(void)
++{
++	if (hbprobe_swd_connected)
++		return ERROR_OK;
++
++	if (!hbprobe_usb_handle) {
++		LOG_DEBUG("HBProbe SWD link init deferred until USB open");
++		return ERROR_OK;
++	}
++
++	int retval = hbprobe_dap_connect();
++	if (retval != ERROR_OK)
++		return retval;
++
++	retval = hbprobe_dap_swj_clock(hbprobe_speed_khz);
++	if (retval != ERROR_OK)
++		return retval;
++
++	retval = hbprobe_dap_tfer_configure(0, 255, 0);
++	if (retval != ERROR_OK)
++		return retval;
++
++	/* Turnaround=1 cycle, data phase enabled, OpenOCD handles ORUNDETECT. */
++	retval = hbprobe_dap_swd_configure(0);
++	if (retval != ERROR_OK)
++		return retval;
++
++	LOG_INFO("HBProbe CMSIS-DAP SWD bridge initialized");
++	hbprobe_swd_connected = true;
++	return ERROR_OK;
+ }
+ 
+ static int hbprobe_swd_init(void)
+ {
+ 	hbprobe_queued_retval = ERROR_OK;
+-	hbprobe_reported_unimplemented = false;
+-	return ERROR_OK;
++	return hbprobe_swd_link_init();
+ }
+ 
+ static int hbprobe_swd_switch_seq(enum swd_special_seq seq)
+ {
+-	(void)seq;
++	const uint8_t *s = NULL;
++	unsigned int s_len = 0;
+ 
+-	hbprobe_report_unimplemented_once();
+-	hbprobe_queued_retval = ERROR_FAIL;
+-	return ERROR_FAIL;
++	switch (seq) {
++	case LINE_RESET:
++		LOG_DEBUG_IO("HBProbe SWD line reset");
++		s = swd_seq_line_reset;
++		s_len = swd_seq_line_reset_len;
++		break;
++	case JTAG_TO_SWD:
++		LOG_DEBUG("HBProbe JTAG-to-SWD");
++		s = swd_seq_jtag_to_swd;
++		s_len = swd_seq_jtag_to_swd_len;
++		break;
++	case JTAG_TO_DORMANT:
++		LOG_DEBUG("HBProbe JTAG-to-DORMANT");
++		s = swd_seq_jtag_to_dormant;
++		s_len = swd_seq_jtag_to_dormant_len;
++		break;
++	case SWD_TO_JTAG:
++		LOG_DEBUG("HBProbe SWD-to-JTAG");
++		s = swd_seq_swd_to_jtag;
++		s_len = swd_seq_swd_to_jtag_len;
++		break;
++	case SWD_TO_DORMANT:
++		LOG_DEBUG("HBProbe SWD-to-DORMANT");
++		s = swd_seq_swd_to_dormant;
++		s_len = swd_seq_swd_to_dormant_len;
++		break;
++	case DORMANT_TO_SWD:
++		LOG_DEBUG("HBProbe DORMANT-to-SWD");
++		s = swd_seq_dormant_to_swd;
++		s_len = swd_seq_dormant_to_swd_len;
++		break;
++	case DORMANT_TO_JTAG:
++		LOG_DEBUG("HBProbe DORMANT-to-JTAG");
++		s = swd_seq_dormant_to_jtag;
++		s_len = swd_seq_dormant_to_jtag_len;
++		break;
++	default:
++		LOG_ERROR("HBProbe unsupported SWD sequence %d", seq);
++		return ERROR_FAIL;
++	}
++
++	int retval = hbprobe_dap_swj_sequence(s_len, s);
++	if (retval != ERROR_OK)
++		return retval;
++
++	return hbprobe_dap_swj_clock(hbprobe_speed_khz);
+ }
+ 
+ static void hbprobe_swd_queue_cmd(uint8_t cmd, uint32_t *dst,
+ 	uint32_t data, uint32_t ap_delay_clk)
+ {
+-	(void)cmd;
+-	(void)dst;
+-	(void)data;
+ 	(void)ap_delay_clk;
+ 
+-	hbprobe_report_unimplemented_once();
+-	hbprobe_queued_retval = ERROR_FAIL;
++	if (hbprobe_queued_retval != ERROR_OK)
++		return;
++
++	if (!(cmd & SWD_CMD_RNW) && !(cmd & SWD_CMD_APNDP) &&
++			((cmd & SWD_CMD_A32) >> 1) == DP_CTRL_STAT &&
++			(data & CORUNDETECT))
++		data &= ~CORUNDETECT;
++
++	memset(hbprobe_dap_cmd, 0, sizeof(hbprobe_dap_cmd));
++	hbprobe_dap_cmd[0] = HBPROBE_DAP_TFER;
++	hbprobe_dap_cmd[1] = 0x00;
++	hbprobe_dap_cmd[2] = 1;
++	hbprobe_dap_cmd[3] = (cmd >> 1) & 0x0f;
++	size_t cmd_len = 4;
++
++	if (!(cmd & SWD_CMD_RNW)) {
++		hbprobe_u32_to_le(&hbprobe_dap_cmd[4], data);
++		cmd_len += 4;
++	}
++
++	int retval = hbprobe_dap_xfer(cmd_len);
++	if (retval != ERROR_OK) {
++		hbprobe_queued_retval = retval;
++		return;
++	}
++
++	if (hbprobe_dap_resp[2] & 0x08) {
++		LOG_ERROR("HBProbe DAP_Transfer parity/protocol error: 0x%02x",
++			hbprobe_dap_resp[2]);
++		hbprobe_queued_retval = ERROR_FAIL;
++		return;
++	}
++
++	uint8_t ack = hbprobe_dap_resp[2] & 0x07;
++	if (ack != SWD_ACK_OK && swd_cmd_returns_ack(cmd)) {
++		LOG_DEBUG("HBProbe SWD ack not OK: ack=0x%02x cmd=0x%02x", ack, cmd);
++		hbprobe_queued_retval = swd_ack_to_error_code(ack);
++		return;
++	}
++
++	if (hbprobe_dap_resp[1] != 1) {
++		LOG_ERROR("HBProbe DAP_Transfer count mismatch: count=%u ack=0x%02x cmd=0x%02x",
++			hbprobe_dap_resp[1], ack, cmd);
++		hbprobe_queued_retval = ERROR_FAIL;
++		return;
++	}
++
++	if (cmd & SWD_CMD_RNW) {
++		static uint32_t last_read;
++		uint32_t value = hbprobe_le_to_u32(&hbprobe_dap_resp[3]);
++		uint32_t returned = value;
++
++		if ((cmd & SWD_CMD_APNDP) ||
++				((cmd & SWD_CMD_A32) >> 1) == DP_RDBUFF) {
++			returned = last_read;
++			last_read = value;
++		}
++
++		if (dst)
++			*dst = returned;
++	}
+ }
+ 
+ static void hbprobe_swd_write_reg(uint8_t cmd, uint32_t value,
+@@ -88,17 +683,29 @@ static const struct swd_driver hbprobe_swd = {
+ static int hbprobe_init(void)
+ {
+ 	LOG_INFO("HBProbe fast SWD adapter selected");
+-	return ERROR_OK;
++	int retval = hbprobe_usb_open();
++	if (retval != ERROR_OK)
++		return retval;
++
++	return hbprobe_swd_link_init();
+ }
+ 
+ static int hbprobe_quit(void)
+ {
++	hbprobe_dap_disconnect();
++	hbprobe_usb_close();
++	hbprobe_queued_retval = ERROR_OK;
++	hbprobe_swd_connected = false;
++
+ 	return ERROR_OK;
+ }
+ 
+ static int hbprobe_speed(int speed)
+ {
+ 	hbprobe_speed_khz = speed;
++	if (hbprobe_usb_handle && hbprobe_dap_swj_clock(hbprobe_speed_khz) != ERROR_OK)
++		return ERROR_FAIL;
++
+ 	return ERROR_OK;
+ }
+ 
