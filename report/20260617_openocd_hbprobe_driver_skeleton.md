@@ -52,6 +52,8 @@ Completed:
 - `git apply --check` passed for the skeleton patch before applying.
 - Source inspection confirmed the adapter is registered in the same table as `jlink`, `cmsis_dap`, etc.
 - `hbprobe.c` tail was manually checked after applying the fix patch.
+- OpenOCD fork commit containing the skeleton:
+  - `9cdb6b03b adapter: add hbprobe driver skeleton`
 
 Completed after locating the original build environment:
 
@@ -67,32 +69,65 @@ OK
 
 So the new `hbprobe.c` skeleton is syntactically valid with the same MinGW64 GCC toolchain previously used to build this OpenOCD tree.
 
-Full `make` attempted but not completed:
+Full configure and build now pass after regenerating in the renamed `openocd-hb` directory:
 
 ```text
-C:\msys64\usr\bin\bash.exe -lc "export MSYSTEM=MINGW64; export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && make -j4"
+C:\msys64\usr\bin\bash.exe -lc 'export MSYSTEM=MINGW64; export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && CC=gcc.exe CXX=g++.exe CC_FOR_BUILD=gcc.exe ./configure --enable-hbprobe=yes --enable-stlink=yes --enable-cmsis-dap=yes --enable-cmsis-dap-v2=yes --enable-dummy=yes --enable-ftdi=no --enable-ftdi-cjtag=no --enable-ch347=no --enable-ti-icdi=no --enable-ulink=no --enable-usb-blaster-2=no --enable-ft232r=no --enable-vsllink=no --enable-xds110=no --enable-osbdm=no --enable-opendous=no --enable-rlink=no --enable-usbprog=no --enable-esp-usb-jtag=no --enable-nulink=no --enable-kitprog=no --enable-usb-blaster=no --enable-presto=no --enable-openjtag=no --enable-remote-bitbang=no --enable-buspirate=no --enable-jlink=no --enable-cmsis-dap-tcp=no --enable-xvc=no --enable-angie=no --enable-armjtagew=no --enable-vdebug=no --enable-jtag-dpi=no --enable-jtag-vpi=no --enable-internal-jimtcl --disable-werror --prefix=/g/daplink_hs/openocd-hb/install'
+C:\msys64\usr\bin\bash.exe -lc 'export MSYSTEM=MINGW64; export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && make -j4'
 ```
 
-Failed with:
+Important configure result:
 
 ```text
-CDPATH="${ZSH_VERSION+.}:" && cd . && /bin/sh '/g/daplink_hs/openocd-lf/build-aux/missing' aclocal-1.18
-/bin/sh: /g/daplink_hs/openocd-lf/build-aux/missing: No such file or directory
+HBProbe vendor fast SWD adapter                  yes
+```
+
+Important build evidence:
+
+```text
+src/jtag/drivers/libocdjtagdrivers_la-hbprobe.o
+src/openocd.exe
+```
+
+Runtime smoke checks:
+
+```text
+C:\msys64\usr\bin\bash.exe -lc 'export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && ./src/openocd.exe -v'
+```
+
+Result:
+
+```text
+Open On-Chip Debugger 0.12.0+dev-02493-g9cdb6b03b-dirty (2026-06-17-04:13)
+```
+
+Adapter config parse check:
+
+```text
+C:\msys64\usr\bin\bash.exe -lc 'export PATH=/mingw64/bin:/usr/bin:$PATH; cd /g/daplink_hs/openocd-hb && ./src/openocd.exe -s tcl -f tcl/interface/hbprobe.cfg -c "shutdown"'
+```
+
+Result:
+
+```text
+shutdown command invoked
+```
+
+`init; shutdown` is not treated as a pass criterion yet because the skeleton does not implement USB open or real SWD operations. The driver registration and config parsing path are verified.
+
+Build issue found and fixed during validation:
+
+```text
+jimtcl/configure.gnu without explicit CC failed with:
+Error: Could not find a C compiler. Tried: cc, gcc
 ```
 
 Root cause:
 
-- The existing generated `Makefile` was produced before the directory was renamed from `openocd-lf` to `openocd-hb`.
-- It still contains absolute references to `/g/daplink_hs/openocd-lf/...`.
-- Because `configure.ac`/`Makefile.am` changed, `make` tries to regenerate autotools files through that stale path.
-
-Also attempted earlier:
-
-```text
-./bootstrap
-```
-
-using the wrong shell environment. That failed with a CRLF/autotools diagnostic. The correct original toolchain is MSYS2 MinGW64 (`/mingw64/bin/gcc`), as shown by `config.log`.
+- The build runs through MSYS2 MinGW64, but jimtcl's autosetup executable lookup is sensitive to the Windows executable name/path.
+- `jimsh.exe` can execute `gcc --version`, but autosetup's compiler discovery failed when only `gcc` was provided.
+- Passing `CC=gcc.exe CXX=g++.exe CC_FOR_BUILD=gcc.exe` makes jimtcl configure deterministic.
+- `./bootstrap` was also required because the existing generated `Makefile` still referenced the old `/g/daplink_hs/openocd-lf/...` path after the directory was renamed to `openocd-hb`.
 
 ## Current Limitation
 
@@ -117,13 +152,17 @@ To continue cleanly:
 - Use MSYS2 MinGW64:
   - `MSYSTEM=MINGW64`
   - `PATH=/mingw64/bin:/usr/bin:$PATH`
-- Regenerate the autotools files in the `openocd-hb` path so generated files no longer reference `openocd-lf`.
-- Avoid committing large generated-file churn unless we intentionally want the fork to carry regenerated `configure`/`Makefile.in`.
+- Pass explicit compiler names for jimtcl/autosetup:
+  - `CC=gcc.exe`
+  - `CXX=g++.exe`
+  - `CC_FOR_BUILD=gcc.exe`
+- Regenerate the autotools files in the `openocd-hb` path if generated files still reference `openocd-lf`.
+- Avoid committing generated-file churn unless we intentionally want the fork to carry regenerated `configure`/`Makefile.in`.
 - Run:
 
 ```text
 ./bootstrap
-./configure --enable-hbprobe --enable-cmsis-dap-v2 --enable-jlink ...
+CC=gcc.exe CXX=g++.exe CC_FOR_BUILD=gcc.exe ./configure --enable-hbprobe --enable-cmsis-dap-v2 ...
 make
 ```
 
