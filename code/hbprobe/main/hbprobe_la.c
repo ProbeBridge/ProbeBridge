@@ -4946,6 +4946,35 @@ static HBPROBE_LA_PRLE_HOT_ATTR uint32_t hbprobe_la_prle_entropy_force_mask(
     return force_mask;
 }
 
+static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_pair_layout_info(
+    uint32_t raw_len, uint32_t active_channels, uint32_t *group_count,
+    uint32_t *sample_count, uint32_t *active_pairs, uint32_t *all_pairs_mask)
+{
+    if (raw_len == 0U || (raw_len & 63U) != 0U ||
+        active_channels < HBPROBE_LA_PRLE_BENCH_MIN_ACTIVE_CHANNELS ||
+        active_channels > HBPROBE_LA_PRLE_BENCH_MAX_ACTIVE_CHANNELS) {
+        return false;
+    }
+
+    const uint32_t groups = raw_len / 8U;
+    const uint32_t pairs = (active_channels + 1U) / 2U;
+    const uint32_t mask = pairs >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
+        0xFFU : ((1UL << pairs) - 1UL);
+    if (group_count != NULL) {
+        *group_count = groups;
+    }
+    if (sample_count != NULL) {
+        *sample_count = groups * 4U;
+    }
+    if (active_pairs != NULL) {
+        *active_pairs = pairs;
+    }
+    if (all_pairs_mask != NULL) {
+        *all_pairs_mask = mask;
+    }
+    return pairs != 0U;
+}
+
 static void hbprobe_la_prle_pair_worker(void *arg)
 {
     hbprobe_la_prle_pair_prod_ctx_t *ctx =
@@ -5081,20 +5110,26 @@ static bool hbprobe_la_prle_encode_group_raw_frame(const uint8_t *raw,
 static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
                                                        uint32_t raw_len,
                                                        hbprobe_la_comp_block_t *block,
-                                                       uint32_t active_channels)
+                                                       uint32_t active_channels,
+                                                       bool entropy_valid,
+                                                       uint32_t entropy_raw_force_mask,
+                                                       uint32_t pair_encode_extra_cycles)
 {
     if (raw == NULL || block == NULL || block->data == NULL ||
-        raw_len == 0U || (raw_len & 63U) != 0U ||
-        active_channels < HBPROBE_LA_PRLE_BENCH_MIN_ACTIVE_CHANNELS ||
-        active_channels > HBPROBE_LA_PRLE_BENCH_MAX_ACTIVE_CHANNELS) {
+        !hbprobe_la_prle_pair_layout_info(raw_len, active_channels, NULL, NULL,
+                                          NULL, NULL)) {
         return false;
     }
 
-    const uint32_t group_count = raw_len / 8U;
-    const uint32_t sample_count = group_count * 4U;
-    const uint32_t active_pairs = (active_channels + 1U) / 2U;
-    const uint32_t all_pairs_mask = active_pairs >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
-        0xFFU : ((1UL << active_pairs) - 1UL);
+    uint32_t group_count = 0U;
+    uint32_t sample_count = 0U;
+    uint32_t active_pairs = 0U;
+    uint32_t all_pairs_mask = 0U;
+    if (!hbprobe_la_prle_pair_layout_info(raw_len, active_channels, &group_count,
+                                          &sample_count, &active_pairs,
+                                          &all_pairs_mask)) {
+        return false;
+    }
     uint32_t rle_mask = 0U;
     uint32_t raw_mask = 0U;
     uint32_t flags = HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_PAIR_LAYOUT;
@@ -5124,13 +5159,16 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
 
     const uint32_t pair_encode_start = esp_cpu_get_cycle_count();
     const uint32_t entropy_checked_mask = all_pairs_mask;
-    const uint32_t entropy_raw_force_mask =
-        hbprobe_la_prle_entropy_force_mask(raw, group_count, active_pairs);
+    if (!entropy_valid) {
+        entropy_raw_force_mask =
+            hbprobe_la_prle_entropy_force_mask(raw, group_count, active_pairs);
+    }
     if (entropy_raw_force_mask == all_pairs_mask) {
         bool ok = hbprobe_la_prle_encode_group_raw_frame(raw, raw_len, block,
                                                          sample_count,
                                                          all_pairs_mask);
         hbprobe_la_prle_hot_note_cycles(HBPROBE_LA_PRLE_HOT_PAIR_ENCODE,
+                                        pair_encode_extra_cycles +
                                         esp_cpu_get_cycle_count() -
                                         pair_encode_start);
         return ok;
@@ -5220,6 +5258,7 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
                                         esp_cpu_get_cycle_count() - local_start);
     }
     hbprobe_la_prle_hot_note_cycles(HBPROBE_LA_PRLE_HOT_PAIR_ENCODE,
+                                    pair_encode_extra_cycles +
                                     esp_cpu_get_cycle_count() - pair_encode_start);
     if (encode_ret != ESP_OK) {
         return false;
@@ -8590,10 +8629,9 @@ static esp_err_t hbprobe_la_prle_finalize_block(uint32_t flags, uint32_t *write_
     return ESP_OK;
 }
 
-static esp_err_t hbprobe_la_prle_append_frame_to_block(const uint8_t *src,
-                                                       uint32_t len,
-                                                       uint32_t *write_offset,
-                                                       uint32_t *write_us)
+static esp_err_t hbprobe_la_prle_prepare_append_frame(uint32_t len,
+                                                      uint32_t *write_offset,
+                                                      uint32_t *write_us)
 {
     if (write_offset != NULL) {
         *write_offset = 0U;
@@ -8601,7 +8639,7 @@ static esp_err_t hbprobe_la_prle_append_frame_to_block(const uint8_t *src,
     if (write_us != NULL) {
         *write_us = 0U;
     }
-    if (src == NULL || len == 0U || !hbprobe_la_prle_fixed_blocks_enabled()) {
+    if (len == 0U || !hbprobe_la_prle_fixed_blocks_enabled()) {
         return ESP_ERR_INVALID_ARG;
     }
     if (len > s_prle_psram_block_payload_bytes) {
@@ -8611,6 +8649,7 @@ static esp_err_t hbprobe_la_prle_append_frame_to_block(const uint8_t *src,
     if (s_prle_psram_stage_bytes == 0U) {
         return ESP_ERR_INVALID_SIZE;
     }
+
     if (!hbprobe_la_prle_begin_block()) {
         return ESP_ERR_NO_MEM;
     }
@@ -8636,6 +8675,21 @@ static esp_err_t hbprobe_la_prle_append_frame_to_block(const uint8_t *src,
     const uint32_t block_idx = s_prle_psram_block_write_index;
     const uint32_t offset = block_idx * s_prle_psram_block_bytes +
         s_prle_psram_block_payload_offset;
+    if (write_offset != NULL) {
+        *write_offset = offset;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_prle_append_bytes_to_open_block(const uint8_t *src,
+                                                            uint32_t len)
+{
+    if (src == NULL || len == 0U || !hbprobe_la_prle_fixed_blocks_enabled() ||
+        !s_prle_psram_block_open) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const uint32_t block_idx = s_prle_psram_block_write_index;
     uint32_t remaining = len;
     uint32_t src_off = 0U;
     uint32_t logical_off = s_prle_psram_block_payload_offset;
@@ -8672,16 +8726,75 @@ static esp_err_t hbprobe_la_prle_append_frame_to_block(const uint8_t *src,
         logical_off += chunk;
         remaining -= chunk;
     }
-    if (write_offset != NULL) {
-        *write_offset = offset;
-    }
     s_prle_psram_block_payload_offset += len;
+    return ESP_OK;
+}
+
+static void hbprobe_la_prle_finish_appended_frame(void)
+{
+    const uint32_t block_idx = s_prle_psram_block_write_index;
     s_prle_psram_block_frames++;
     s_prle_info.psram_segment_index = block_idx;
     s_prle_info.psram_segment_offset = s_prle_psram_block_payload_offset;
     s_prle_info.psram_write_offset =
         block_idx * s_prle_psram_block_bytes + s_prle_psram_block_payload_offset;
     s_prle_info.psram_block_filling = 1U;
+}
+
+static esp_err_t hbprobe_la_prle_append_frame_to_block(const uint8_t *src,
+                                                       uint32_t len,
+                                                       uint32_t *write_offset,
+                                                       uint32_t *write_us)
+{
+    if (src == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t ret = hbprobe_la_prle_prepare_append_frame(len, write_offset,
+                                                         write_us);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = hbprobe_la_prle_append_bytes_to_open_block(src, len);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    hbprobe_la_prle_finish_appended_frame();
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_prle_append_group_raw_frame_to_block(
+    const uint8_t *raw, uint32_t raw_len, uint32_t sequence,
+    uint32_t sample_count, uint32_t pair_mask, uint32_t *write_offset,
+    uint32_t *write_us)
+{
+    if (raw == NULL || raw_len == 0U ||
+        raw_len > UINT32_MAX - HBPROBE_LA_FRAME_HEADER_SIZE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    const uint32_t frame_len = HBPROBE_LA_FRAME_HEADER_SIZE + raw_len;
+    uint8_t header[HBPROBE_LA_FRAME_HEADER_SIZE];
+    hbprobe_la_prle_write_pair_frame_header(
+        header, sequence, sample_count, pair_mask, raw_len, raw_len,
+        HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_PAIR_LAYOUT |
+        HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S);
+
+    esp_err_t ret = hbprobe_la_prle_prepare_append_frame(frame_len,
+                                                         write_offset,
+                                                         write_us);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = hbprobe_la_prle_append_bytes_to_open_block(
+        header, HBPROBE_LA_FRAME_HEADER_SIZE);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = hbprobe_la_prle_append_bytes_to_open_block(raw, raw_len);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    hbprobe_la_prle_finish_appended_frame();
     return ESP_OK;
 }
 
@@ -9159,11 +9272,52 @@ static void hbprobe_la_prle_encode_task(void *arg)
         }
         hot_record.raw_len = raw_len;
         hot_record.t_encode_start = esp_cpu_get_cycle_count();
-        bool ok = direct_mode ?
-            hbprobe_la_prle_encode_pair_word_rle_frame(raw, raw_len, &block,
-                                                       s_prle_info.active_channels) :
-            hbprobe_la_encode_rle_block(raw, raw_len, &block,
-                                        &rejected, &early_abort);
+        bool entropy_valid = false;
+        uint32_t entropy_raw_force_mask = 0U;
+        uint32_t pair_encode_extra_cycles = 0U;
+        uint32_t group_raw_sample_count = 0U;
+        uint32_t group_raw_pair_mask = 0U;
+        bool group_raw_direct = false;
+        bool ok = false;
+        if (direct_mode) {
+            uint32_t group_count = 0U;
+            uint32_t active_pairs = 0U;
+            const uint32_t precheck_start = esp_cpu_get_cycle_count();
+            if (raw != NULL &&
+                hbprobe_la_prle_fixed_blocks_enabled() &&
+                hbprobe_la_prle_pair_layout_info(raw_len,
+                                                 s_prle_info.active_channels,
+                                                 &group_count,
+                                                 &group_raw_sample_count,
+                                                 &active_pairs,
+                                                 &group_raw_pair_mask)) {
+                entropy_raw_force_mask =
+                    hbprobe_la_prle_entropy_force_mask(raw, group_count,
+                                                       active_pairs);
+                pair_encode_extra_cycles =
+                    esp_cpu_get_cycle_count() - precheck_start;
+                entropy_valid = true;
+                group_raw_direct =
+                    entropy_raw_force_mask == group_raw_pair_mask;
+            }
+            if (group_raw_direct) {
+                block.len = HBPROBE_LA_FRAME_HEADER_SIZE + raw_len;
+                s_prle_info.last_rle_mask = 0U;
+                s_prle_info.last_raw_mask = group_raw_pair_mask;
+                hbprobe_la_prle_hot_note_cycles(
+                    HBPROBE_LA_PRLE_HOT_PAIR_ENCODE,
+                    pair_encode_extra_cycles);
+                ok = true;
+            } else {
+                ok = hbprobe_la_prle_encode_pair_word_rle_frame(
+                    raw, raw_len, &block, s_prle_info.active_channels,
+                    entropy_valid, entropy_raw_force_mask,
+                    pair_encode_extra_cycles);
+            }
+        } else {
+            ok = hbprobe_la_encode_rle_block(raw, raw_len, &block,
+                                             &rejected, &early_abort);
+        }
         hot_record.t_encode_done = esp_cpu_get_cycle_count();
         const uint32_t encode_us = (uint32_t)(esp_timer_get_time() - encode_start);
 
@@ -9178,10 +9332,15 @@ static void hbprobe_la_prle_encode_task(void *arg)
             esp_err_t write_ret = ESP_OK;
             const uint32_t append_start = esp_cpu_get_cycle_count();
             if (hbprobe_la_prle_fixed_blocks_enabled()) {
-                write_ret = hbprobe_la_prle_append_frame_to_block(block.data,
-                                                                  (uint32_t)block.len,
-                                                                  &write_offset,
-                                                                  &psram_us);
+                if (group_raw_direct) {
+                    write_ret = hbprobe_la_prle_append_group_raw_frame_to_block(
+                        raw, raw_len, block.sequence, group_raw_sample_count,
+                        group_raw_pair_mask, &write_offset, &psram_us);
+                } else {
+                    write_ret = hbprobe_la_prle_append_frame_to_block(
+                        block.data, (uint32_t)block.len, &write_offset,
+                        &psram_us);
+                }
             } else {
                 if (!hbprobe_la_prle_reserve_psram_span((uint32_t)block.len, &write_offset) ||
                     write_offset + block.len > s_prle_psram_bytes) {
