@@ -81,8 +81,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Capture H750 SWD/SWO waveform and convert SR to DSView DSL.")
     parser.add_argument("--name", default="h750_swd")
     parser.add_argument("--output-dir", default=r"G:\agent_test_project\daplinkv2_hw\capture\h750_swd")
-    parser.add_argument("--samplerate", default="80MHz",
-                        help="Default is 8x the current 10MHz SWCLK test rate; override near 8x for other SWCLK rates.")
+    parser.add_argument("--samplerate", default="500MHz",
+                        help="Default is 500MHz for clean SWD edge/duty measurement.")
     parser.add_argument("--samples", default="10000000")
     parser.add_argument("--duration-sec", type=float, default=None,
                         help="Override --samples with samplerate * duration. Useful for no-trigger long captures.")
@@ -99,6 +99,8 @@ def main() -> int:
                         help="Keep and analyze the capture even if the stimulus command fails.")
     parser.add_argument("--no-stimulus", action="store_true")
     parser.add_argument("--no-trigger", action="store_true", help="Capture immediately instead of waiting for CH9.")
+    parser.add_argument("--no-dsl-decoder", action="store_true",
+                        help="Do not embed the default SWD decoder preset into the generated DSView DSL file.")
     args = parser.parse_args()
 
     if args.duration_sec is not None:
@@ -159,8 +161,11 @@ def main() -> int:
     if not sr.exists():
         raise SystemExit(f"capture did not create SR file: {sr}")
 
-    run_cmd(f'"{sys.executable}" .\\skill\\sr_to_dsview_fast.py "{sr}" --force')
     channel_set = {ch.strip() for ch in args.channels.split(",")}
+    dsl_decoder_args = ""
+    if not args.no_dsl_decoder and {"CH8", "CH9"}.issubset(channel_set):
+        dsl_decoder_args = " --decoder swd --map swclk=CH9 --map swdio=CH8"
+    run_cmd(f'"{sys.executable}" .\\skill\\sr_to_dsview_fast.py "{sr}" --force{dsl_decoder_args}')
     if {"CH8", "CH9"}.issubset(channel_set):
         swd_txt = sr.with_suffix(".swd.txt")
         swd_ret = run_cmd_capture(

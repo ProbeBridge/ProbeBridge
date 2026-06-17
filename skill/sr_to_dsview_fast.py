@@ -14,6 +14,10 @@ Decoder presets can be embedded, for example:
 
   python3 skill/sr_to_dsview_fast.py capture.sr --decoder swd \
     --map swclk=CH9 --map swdio=CH8 --force
+
+By default, captures that contain CH8 and CH9 get the SWD decoder preset
+embedded as swdio=CH8 and swclk=CH9, so opening the .dsl in DSView can decode
+SWD immediately.
 """
 
 from __future__ import annotations
@@ -408,6 +412,7 @@ def convert(
     option_overrides: dict[str, str],
     decoder_json_paths: list[Path],
     session_json_path: Path | None,
+    default_decoders: bool,
 ) -> tuple[int, list[str], int, int]:
     with zipfile.ZipFile(input_path, "r") as zin:
         names = zin.namelist()
@@ -432,8 +437,13 @@ def convert(
         padded_sample_count = math.ceil(raw_sample_count / 64) * 64
         channel_data = pack_logic_channels(zin, logic_names, src_unitsize, probes, raw_sample_count)
         header = make_dsview_header(sample_rate, padded_sample_count, channel_names)
+        active_decoder_presets = list(decoder_presets)
+        if default_decoders and not active_decoder_presets and not decoder_json_paths:
+            channel_name_set = set(channel_names)
+            if {"CH8", "CH9"}.issubset(channel_name_set):
+                active_decoder_presets.append("swd")
         decoders = make_decoders_json(
-            decoder_presets,
+            active_decoder_presets,
             channel_names,
             channel_map,
             option_overrides,
@@ -491,6 +501,11 @@ def main() -> int:
         help="Append raw HBView/DSView decoder JSON object or array.",
     )
     parser.add_argument(
+        "--no-default-decoders",
+        action="store_true",
+        help="Do not auto-embed the default SWD decoder when CH8/CH9 are present.",
+    )
+    parser.add_argument(
         "--session-json",
         metavar="FILE",
         help="Embed raw HBView/DSView session JSON object instead of {}.",
@@ -519,6 +534,7 @@ def main() -> int:
             parse_key_value(args.decoder_option, "--decoder-option"),
             [Path(p).resolve() for p in args.decoder_json],
             Path(args.session_json).resolve() if args.session_json else None,
+            not args.no_default_decoders,
         )
     except Exception as exc:
         print(f"Conversion failed: {exc}", file=sys.stderr)
