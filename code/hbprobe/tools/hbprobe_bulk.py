@@ -3643,6 +3643,8 @@ def la_word_rle_bench(args):
         "pair-word-direct-dual-entropy": 8,
         "cpu-channel-major-pack": 9,
         "prle-pair-frame-ab": 10,
+        "quad-word-direct": 11,
+        "quad-word-direct-dual-entropy": 12,
     }
     ctrl_la_raw_mem_set_format(dev, data_width, layout)
     ctrl_la_word_rle_bench_config(dev, 1, args.word_bits)
@@ -3659,12 +3661,18 @@ def la_word_rle_bench(args):
     if info["last_error"] != 0:
         return
 
+    if args.word_path.startswith("pair-word"):
+        logical_lane_count = (info["active_channels"] + 1) // 2
+    elif args.word_path.startswith("quad-word"):
+        logical_lane_count = (info["active_channels"] + 3) // 4
+    else:
+        logical_lane_count = info["active_channels"]
     print(
         f"synthetic=spi-dense internal_ram=1 word_path={args.word_path} "
         f"data_width={info['data_width']} layout={layout_name} "
         f"word_bits={info['word_bits']} iterations={info['iterations']} "
         f"sample_rate={hz3(info['sample_rate_hz'])} spi_clock={hz3(args.spi_clock_hz)} "
-        f"active_channels={info['active_channels']} lanes={(info['active_channels'] + 3) // 4} "
+        f"active_channels={info['active_channels']} lanes={logical_lane_count} "
         f"burst={args.spi_burst_bytes}B gap={args.spi_gap_bits}bits"
     )
     print(
@@ -3722,8 +3730,14 @@ def la_word_rle_bench(args):
         f"ch0={info['ch0_runs']} ch1={info['ch1_runs']} "
         f"ch2={info['ch2_runs']} ch3={info['ch3_runs']}"
     )
+    if args.word_path.startswith("pair-word"):
+        lane_label = "pairs"
+    elif args.word_path.startswith("quad-word"):
+        lane_label = "quads"
+    else:
+        lane_label = "channels"
     print(
-        f"{'pairs' if args.word_path.startswith('pair-word') else 'channels'} "
+        f"{lane_label} "
         f"rle={info['rle_channel_count']} mask=0x{info['rle_channel_mask']:04x} "
         f"raw={info['raw_channel_count']} mask=0x{info['raw_channel_mask']:04x} "
         f"payload raw={info['raw_payload_len']}B rle_est={info['rle_payload_len']}B "
@@ -5306,6 +5320,8 @@ def main():
                                  "group-word-direct-dual-entropy",
                                  "pair-word-direct",
                                  "pair-word-direct-dual-entropy",
+                                 "quad-word-direct",
+                                 "quad-word-direct-dual-entropy",
                                  "cpu-channel-major-pack",
                                  "prle-pair-frame-ab"),
                         default="channel-major-direct",
