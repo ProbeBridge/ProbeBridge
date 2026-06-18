@@ -1,0 +1,26 @@
+capture=capture\la_direct_marker_20260618\la_direct_marker_ch4_200m_1s_20260618_102855.sr
+samplerate=200MHz
+CH0_events=589 high_pulses: n=294 min=85.0 ns median=560.0 ns avg=595.2 ns p95=700.0 ns max=6.155 us
+CH0_rise_interval n=293 min=10.565 us median=50.365 us avg=48.391 us max=683.225 us
+CH0_first3=[10.510 ms..10.511 ms w=810.0 ns], [10.560 ms..10.561 ms w=580.0 ns], [10.609 ms..10.610 ms w=590.0 ns]
+CH0_last3=[24.646 ms..24.646 ms w=100.0 ns], [24.657 ms..24.657 ms w=85.0 ns], [24.689 ms..24.689 ms w=115.0 ns]
+CH1_events=581 high_pulses: n=290 min=280.0 ns median=320.0 ns avg=331.6 ns p95=415.0 ns max=3.870 us
+CH1_rise_interval n=289 min=10.535 us median=50.365 us avg=48.373 us max=683.195 us
+CH1_first3=[10.510 ms..10.511 ms w=465.0 ns], [10.560 ms..10.560 ms w=345.0 ns], [10.609 ms..10.610 ms w=325.0 ns]
+CH1_last3=[24.392 ms..24.393 ms w=285.0 ns], [24.437 ms..24.438 ms w=450.0 ns], [24.490 ms..24.494 ms w=3.870 us]
+CH2_events=3 high_pulses: n=1 min=37.109 ms median=37.109 ms avg=37.109 ms p95=37.109 ms max=37.109 ms
+CH2_first3=[24.491 ms..61.600 ms w=37.109 ms]
+CH3_events=3 high_pulses: n=1 min=36.893 ms median=36.893 ms avg=36.893 ms p95=36.893 ms max=36.893 ms
+CH3_first3=[24.707 ms..61.600 ms w=36.893 ms]
+CH4_events=3 high_pulses: n=1 min=51.958 ms median=51.958 ms avg=51.958 ms p95=51.958 ms max=51.958 ms
+CH4_first3=[9.995 ms..61.953 ms w=51.958 ms]
+relative_to_CH4_rise:
+CH0: first_rise=515.040 us first_fall=515.850 us last_fall=14.694 ms
+CH1: first_rise=515.285 us first_fall=515.750 us last_fall=14.499 ms
+CH2: first_rise=14.495 ms first_fall=51.605 ms last_fall=51.605 ms
+CH3: first_rise=14.712 ms first_fall=51.605 ms last_fall=51.605 ms
+CH4: first_rise=0.0 ns first_fall=51.958 ms last_fall=51.958 ms
+CH2_stop_request_to_CH3_stop_body=216.395 us
+CH4_start_to_stop_request=14.495 ms
+CH4_start_to_stop_body=14.712 ms
+CH4_total_window=51.958 ms
