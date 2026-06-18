@@ -3425,13 +3425,19 @@ def write_sigrok_sr(path, logic_data, sample_rate_hz, channel_count=16):
     return path
 
 
-def waveform_output_path(path):
+def waveform_output_path(path, prefix="hb"):
     if not path:
         return path
     text = os.fspath(path)
-    if text == "-" or os.path.isabs(text) or os.path.dirname(text):
+    if text == "-":
         return text
-    return os.path.join("capture", text)
+    if not os.path.isabs(text) and not os.path.dirname(text):
+        text = os.path.join("capture", text)
+    if prefix:
+        dirname, basename = os.path.split(text)
+        if basename and not basename.startswith(("hb_", "ds_")):
+            text = os.path.join(dirname, f"{prefix}_{basename}")
+    return text
 
 
 def ensure_output_parent_dir(path):
