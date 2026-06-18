@@ -2384,10 +2384,6 @@ def la_parlio_rle_psram_bench(args):
         f"dma2d_err=0x{int(status.get('dma2d_last_error') or 0):08x}",
     )
     worker_route_text = (
-        f"shared_routed={status.get('direct_block_worker0_routed')} "
-        f"pending={status.get('direct_block_worker0_pending')} "
-        f"qhwm={status.get('direct_block_worker0_queue_high_watermark')}"
-        if status.get("direct_mode") == 2 else
         f"routed={status.get('direct_block_worker0_routed')}/"
         f"{status.get('direct_block_worker1_routed')} "
         f"pending={status.get('direct_block_worker0_pending')}/"
