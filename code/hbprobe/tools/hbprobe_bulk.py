@@ -2291,8 +2291,6 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--psram-buffer-bytes must be at least 8192")
     if args.fake_usb_stream and args.stream_usb:
         raise SystemExit("--fake-usb-stream and --stream-usb are mutually exclusive")
-    if args.no_active_status_poll and args.stream_usb:
-        raise SystemExit("--no-active-status-poll is incompatible with --stream-usb")
     if (args.prle_output or args.sr_output) and not args.stream_usb:
         raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
 
@@ -2349,7 +2347,18 @@ def la_parlio_rle_psram_bench(args):
     if args.no_active_status_poll:
         bytes_per_sec = max(1, int(args.sample_rate_hz) * 2)
         expected_seconds = target_bytes / bytes_per_sec
-        time.sleep(max(expected_seconds + 0.25, 0.25))
+        no_poll_deadline = time.monotonic() + max(expected_seconds + 0.25, 0.25)
+        if stream_stats is None:
+            time.sleep(max(expected_seconds + 0.25, 0.25))
+        else:
+            while time.monotonic() < no_poll_deadline:
+                chunks = read_prle_usb_stream_once(
+                    dev, stream_eps, int(args.stream_chunk_size),
+                    int(args.stream_timeout_ms))
+                for ep, data in chunks:
+                    update_prle_stream_stats(stream_stats, ep, data)
+                if not chunks:
+                    time.sleep(0.001)
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
         if not status.get("done") and status.get("active"):
             ctrl_la_prle_bench_stop(dev)
