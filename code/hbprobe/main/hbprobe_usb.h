@@ -430,6 +430,10 @@ typedef struct __attribute__((packed)) {
     uint32_t usb_open;
     uint32_t usb_inflight;
     uint32_t last_error;
+    uint32_t la_start_stage;
+    uint32_t la_start_error;
+    uint32_t la_start_error_line;
+    uint32_t la_start_result;
     uint32_t psram_free_bytes;
     uint32_t psram_largest_free_block;
     uint32_t internal_free_bytes;

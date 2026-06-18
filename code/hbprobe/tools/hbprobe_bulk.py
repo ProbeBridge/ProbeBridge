@@ -199,7 +199,7 @@ SWD_STATUS_MAGIC = 0x53575049
 SWD_DELAY_FMT = "<" + "I" * 16
 SWD_DELAY_MAGIC = 0x53445744
 LA_STATUS_FMT = (
-    "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 65) + ("Q" * 2) +
+    "<IHH" + ("I" * 5) + ("Q" * 3) + ("I" * 69) + ("Q" * 2) +
     ("I" * 7) + ("Q" * 2) + ("I" * 3) + "Q" + ("I" * 2) + "Q" +
     ("I" * 18) + "Q" + ("I" * 13) + ("Q" * 11) +
     ("I" * 7) + ("Q" * 2) + "I" + "Q" + ("I" * 4) + ("Q" * 2) +
@@ -709,6 +709,14 @@ def ctrl_la_stop(dev):
 
 def ctrl_la_reset(dev):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_RESET, 0, 0, None)
+    try:
+        status = ctrl_la_status(dev)
+    except usb.core.USBError:
+        return
+    if int(status.get("usb_inflight") or 0) == 0:
+        return
+    drain_la_in(dev, 65536, max_reads=32, timeout_ms=100)
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_RESET, 0, 0, None)
 
 
 def ctrl_la_comp_policy(dev, policy):
@@ -726,6 +734,8 @@ def ctrl_la_status(dev):
         "raw_bytes", "compressed_bytes", "usb_bytes", "frames",
         "rx_overflow", "comp_overflow", "usb_overflow", "active",
         "usb_open", "usb_inflight", "last_error",
+        "la_start_stage", "la_start_error", "la_start_error_line",
+        "la_start_result",
         "psram_free_bytes", "psram_largest_free_block",
         "internal_free_bytes", "internal_largest_free_block",
         "usb_transfers", "usb_aggregate_frames",
@@ -2077,6 +2087,9 @@ def la_streaming_failure_message(status, reason, sample_rate_hz):
         f"rx_overflow={rx_overflow} "
         f"comp_overflow={comp_overflow} "
         f"usb_overflow={usb_overflow} "
+        f"start_stage={status.get('la_start_stage')} "
+        f"start_error=0x{int(status.get('la_start_error') or 0):08x}@"
+        f"{status.get('la_start_error_line')} "
         f"raw_ring_high_watermark={status.get('raw_ring_high_watermark')} "
         f"comp_ring_high_watermark={status.get('comp_ring_high_watermark')} "
         f"partial_bytes_per_sec={status.get('partial_bytes_per_sec')} "
@@ -2091,7 +2104,13 @@ def la_capture(args):
     dev = find_device(INTERFACE_LA, claim=True, configure=False)
     ctrl_la_reset(dev)
     ctrl_la_comp_policy(dev, LA_COMP_POLICIES[args.comp_policy])
-    ctrl_la_start(dev, args.sample_rate_hz)
+    try:
+        ctrl_la_start(dev, args.sample_rate_hz)
+    except usb.core.USBError as exc:
+        status = ctrl_la_status(dev)
+        print("la-start-error:", exc, status)
+        usb.util.release_interface(dev, INTERFACE_LA)
+        raise SystemExit(2)
     print("la-start:", ctrl_la_status(dev))
     deadline = time.perf_counter() + args.seconds
     frames = 0
@@ -5528,7 +5547,12 @@ def main():
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         if args.direction == "la-start":
             ctrl_la_comp_policy(dev, LA_COMP_POLICIES[args.comp_policy])
-            ctrl_la_start(dev, args.sample_rate_hz)
+            try:
+                ctrl_la_start(dev, args.sample_rate_hz)
+            except usb.core.USBError as exc:
+                status = ctrl_la_status(dev)
+                print("la-start-error:", exc, status)
+                raise SystemExit(2)
         elif args.direction == "la-stop":
             ctrl_la_stop(dev)
         elif args.direction == "la-reset":
