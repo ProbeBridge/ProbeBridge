@@ -175,7 +175,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES \
     (HBPROBE_LA_PRLE_ZC_BLOCK_BYTES * HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT)
 #define HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES
-#define HBPROBE_LA_PRLE_BLOCK_COMPACT_STAGE 1U
+#define HBPROBE_LA_PRLE_BLOCK_COMPACT_STAGE 0U
 #define HBPROBE_LA_PRLE_BLOCK_SCRATCH_ENCODE 0U
 #define HBPROBE_LA_PRLE_ZC_COMPACT_STAGE_BYTES (11U * 1024U)
 #define HBPROBE_LA_PRLE_ZC_STAGE_BYTES \
@@ -192,7 +192,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_BLOCK_WORKER_CORE 1U
 #define HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT 0U
 #define HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE 0U
-#define HBPROBE_LA_PRLE_BLOCK_NONBLOCK_STAGE_ACQUIRE 1U
+#define HBPROBE_LA_PRLE_BLOCK_NONBLOCK_STAGE_ACQUIRE 0U
 #define HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS 1U
 #define HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D 1U
 #define HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT 2U
@@ -220,7 +220,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT 3U
 #define HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT 2U
 #define HBPROBE_LA_PRLE_PSRAM_LEGACY_STAGING_BLOCK_COUNT 4U
-#define HBPROBE_LA_PRLE_PSRAM_BLOCK_ACTIVE_STAGE_COUNT 6U
+#define HBPROBE_LA_PRLE_PSRAM_BLOCK_ACTIVE_STAGE_COUNT \
+    (HBPROBE_LA_PRLE_BLOCK_COMPACT_STAGE ? 6U : 2U)
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_STAGING_BLOCK_COUNT 9U
 #define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT \
     HBPROBE_LA_PRLE_PSRAM_BLOCK_STAGING_BLOCK_COUNT
@@ -6158,13 +6159,13 @@ static HBPROBE_LA_PRLE_HOT_ATTR void hbprobe_la_prle_write_pair_frame_header(
     hbprobe_la_put_u64(dst + 40, s_prle_info.bytes_observed);
 }
 
-static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_group_raw_frame(
+static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_group_raw_frame_with_capacity(
     const uint8_t *raw, uint32_t raw_len, hbprobe_la_comp_block_t *block,
-    uint32_t sample_count, uint32_t pair_mask)
+    uint32_t frame_capacity, uint32_t sample_count, uint32_t pair_mask)
 {
     if (raw == NULL || block == NULL || block->data == NULL ||
         raw_len == 0U ||
-        HBPROBE_LA_FRAME_HEADER_SIZE + raw_len > s_prle_frame_bytes) {
+        HBPROBE_LA_FRAME_HEADER_SIZE + raw_len > frame_capacity) {
         return false;
     }
 
@@ -6187,13 +6188,18 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_group_raw_frame(
     return true;
 }
 
-static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
-                                                       uint32_t raw_len,
-                                                       hbprobe_la_comp_block_t *block,
-                                                       uint32_t active_channels,
-                                                       bool entropy_valid,
-                                                       uint32_t entropy_raw_force_mask,
-                                                       uint32_t pair_encode_extra_cycles)
+static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_group_raw_frame(
+    const uint8_t *raw, uint32_t raw_len, hbprobe_la_comp_block_t *block,
+    uint32_t sample_count, uint32_t pair_mask)
+{
+    return hbprobe_la_prle_encode_group_raw_frame_with_capacity(
+        raw, raw_len, block, s_prle_frame_bytes, sample_count, pair_mask);
+}
+
+static bool hbprobe_la_prle_encode_pair_word_rle_frame_with_capacity(
+    const uint8_t *raw, uint32_t raw_len, hbprobe_la_comp_block_t *block,
+    uint32_t frame_capacity, uint32_t active_channels, bool entropy_valid,
+    uint32_t entropy_raw_force_mask, uint32_t pair_encode_extra_cycles)
 {
     if (raw == NULL || block == NULL || block->data == NULL ||
         !hbprobe_la_prle_pair_layout_info(raw_len, active_channels, NULL, NULL,
@@ -6215,7 +6221,7 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
     uint32_t flags = HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_PAIR_LAYOUT;
     size_t off = HBPROBE_LA_FRAME_HEADER_SIZE;
     uint8_t *dst = block->data;
-    const size_t capacity = s_prle_frame_bytes;
+    const size_t capacity = frame_capacity;
 
     if (capacity < HBPROBE_LA_FRAME_HEADER_SIZE) {
         return false;
@@ -6244,9 +6250,8 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
             hbprobe_la_prle_entropy_force_mask(raw, group_count, active_pairs);
     }
     if (entropy_raw_force_mask == all_pairs_mask) {
-        bool ok = hbprobe_la_prle_encode_group_raw_frame(raw, raw_len, block,
-                                                         sample_count,
-                                                         all_pairs_mask);
+        bool ok = hbprobe_la_prle_encode_group_raw_frame_with_capacity(
+            raw, raw_len, block, frame_capacity, sample_count, all_pairs_mask);
         if (ok) {
             hbprobe_la_prle_profile_add(&s_prle_profile_group_raw_fast_count, 1U);
         }
@@ -6392,6 +6397,19 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
     s_prle_info.last_rle_mask = rle_mask;
     s_prle_info.last_raw_mask = raw_mask;
     return true;
+}
+
+static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
+                                                       uint32_t raw_len,
+                                                       hbprobe_la_comp_block_t *block,
+                                                       uint32_t active_channels,
+                                                       bool entropy_valid,
+                                                       uint32_t entropy_raw_force_mask,
+                                                       uint32_t pair_encode_extra_cycles)
+{
+    return hbprobe_la_prle_encode_pair_word_rle_frame_with_capacity(
+        raw, raw_len, block, s_prle_frame_bytes, active_channels, entropy_valid,
+        entropy_raw_force_mask, pair_encode_extra_cycles);
 }
 
 static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_pair_word_rle_frame_direct(
@@ -11926,9 +11944,9 @@ static HBPROBE_LA_PRLE_HOT_ATTR void hbprobe_la_prle_block_encode_task(void *arg
             .sequence = block_sequence,
             .len = 0U,
         };
-        bool ok = hbprobe_la_prle_encode_pair_word_rle_frame(
-            raw, raw_len, &frame_block, s_prle_info.active_channels,
-            false, 0U, 0U);
+        bool ok = hbprobe_la_prle_encode_pair_word_rle_frame_with_capacity(
+            raw, raw_len, &frame_block, frame_capacity,
+            s_prle_info.active_channels, false, 0U, 0U);
         frame_len = (uint32_t)frame_block.len;
         rle_mask = s_prle_info.last_rle_mask;
         raw_mask = s_prle_info.last_raw_mask;

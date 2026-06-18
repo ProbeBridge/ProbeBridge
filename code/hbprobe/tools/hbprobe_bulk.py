@@ -2238,6 +2238,8 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--psram-buffer-bytes must be at least 8192")
     if args.fake_usb_stream and args.stream_usb:
         raise SystemExit("--fake-usb-stream and --stream-usb are mutually exclusive")
+    if args.no_active_status_poll and args.stream_usb:
+        raise SystemExit("--no-active-status-poll is incompatible with --stream-usb")
     if (args.prle_output or args.sr_output) and not args.stream_usb:
         raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
 
@@ -2290,6 +2292,19 @@ def la_parlio_rle_psram_bench(args):
     status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
     if not args.quiet:
         print("la-parlio-rle-psram-start:", status)
+    if args.no_active_status_poll:
+        bytes_per_sec = max(1, int(args.sample_rate_hz) * 2)
+        expected_seconds = target_bytes / bytes_per_sec
+        time.sleep(max(expected_seconds + 0.25, 0.25))
+        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        if not status.get("done") and status.get("active"):
+            ctrl_la_prle_bench_stop(dev)
+            time.sleep(0.05)
+            status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        if stream_started and stream_stats is None:
+            ctrl_la_prle_stream_stop(dev, args.timeout_ms)
+            stream_end = time.perf_counter()
+            stream_started = False
     while not status.get("done") and time.monotonic() < deadline:
         if stream_stats is None:
             time.sleep(0.01)
@@ -5402,6 +5417,8 @@ def main():
                         help="per-endpoint host bulk read timeout for PRLE USB stream")
     parser.add_argument("--stream-drain-seconds", type=float, default=2.0,
                         help="time to drain PRLE USB stream after capture stop")
+    parser.add_argument("--no-active-status-poll", action="store_true",
+                        help="for la-parlio-rle-psram-bench, avoid EP0 status polling while capture is active")
     parser.add_argument("--cache-counters", action="store_true",
                         help="enable ESP32-P4 L1/L2 DBUS cache counters for PRLE hot scopes")
     parser.add_argument("--prle-output",
