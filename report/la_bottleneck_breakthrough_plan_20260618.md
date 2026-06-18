@@ -263,6 +263,48 @@ The current dual-IN result near `40 MB/s` is useful, but it is still below raw
 7. Only after the bounded path is solid, optimize live streaming with dual LA IN
    endpoints and production block ownership.
 
+## Updated Near-Term Plan - 2026-06-19
+
+The 16-channel counter source issue found on the local board was fixed by
+keeping the dynamic PARLIO TX counter payload in internal DMA RAM. The local
+validation now shows all 16 LA channels moving for D0 counter frequencies of
+1/5/10/20 MHz with LA sample rate at 2x the counter frequency. This proves the
+HB LA receive path and channel mapping are usable again, but binary counters
+still have ambiguous samples around multi-bit transitions.
+
+The next task is therefore the sample-continuity validation step:
+
+1. Add a `gray16` validation command for HB LA raw-buffer capture.
+   The host should start the existing hardware pattern source in Gray-code
+   mode, capture with direct PSRAM raw-buffer mode, read back the capture, decode
+   Gray to binary, and check that the sequence increments by one modulo 16 bits.
+   The command should emit `.raw`, `.sr`, `.dsl`, and a JSON/text summary under
+   `capture/`.
+2. Validate 1/5/10/20 MHz counter rates with LA sampling at 2x.
+   Pass criteria are `rx_overflow=0`, `edata_out_of_range=0`, bounded capture
+   completion, all 16 channels present, and no missing/duplicate/illegal Gray
+   transitions after the defined initial discard window.
+3. After Gray validation passes, use `D15/LA15` as a coarse trigger input.
+   Reuse the direct raw-buffer path, record trigger timestamp and byte snapshot,
+   stop after a configured post-trigger sample count, and verify the captured
+   window using the Gray/counter source. This is still a coarse trigger test,
+   not final sample-accurate trigger search.
+4. Then implement the bounded capture governor as product behavior.
+   The product-visible result classes should distinguish `streaming_live`,
+   `bounded_complete`, `bounded_full`, and `capture_overflow`. High-entropy input
+   should use raw bounded capture and stop cleanly when PSRAM fills instead of
+   reporting a failed live stream.
+5. Keep `2ch-pair u64 RLE` as the current PRLE baseline and validate mixed
+   RAW/RLE behavior against sparse, mixed, and dense deterministic patterns.
+   The report must include RLE/raw ratio, compression ratio, USB drain rate,
+   PSRAM backlog, and final capture result class.
+6. Only after the validation and governor semantics are stable, continue PRLE
+   performance optimization. The first targets are measured hot-path stages:
+   pair extraction, RLE emit, group-raw append/finalize, cache sync, and USB
+   drain scheduling.
+7. Protocol decoder tests are PC-side follow-up work. They should not block the
+   LA acquisition path unless the acquisition data format changes.
+
 ## Practical Product Position
 
 The current evidence supports this product claim:
@@ -275,4 +317,3 @@ The current evidence supports this product claim:
 
 The break point is to make LA a bounded acquisition system first, with adaptive
 compression as an accelerator, not as a required realtime dependency.
-
