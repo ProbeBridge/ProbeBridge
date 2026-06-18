@@ -21,6 +21,7 @@
 #include "esp_check.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
+#include "esp_ipc.h"
 #include "esp_private/esp_clk.h"
 #include "esp_rom_gpio.h"
 #include "esp_log.h"
@@ -193,6 +194,10 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL 0U
 #define HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL 1U
 #define HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO GPIO_NUM_16
+#define HBPROBE_LA_MARKER_CALLBACK_GPIO GPIO_NUM_26
+#define HBPROBE_LA_MARKER_SEGMENT_GPIO GPIO_NUM_27
+#define HBPROBE_LA_MARKER_STOP_LATENCY_GPIO GPIO_NUM_32
+#define HBPROBE_LA_MARKER_STOP_BODY_GPIO GPIO_NUM_33
 #define HBPROBE_LA_HW_PATTERN_TX_CLK_OUT_GPIO GPIO_NUM_17
 #define HBPROBE_LA_HW_PATTERN_KIND_NONE 0U
 #define HBPROBE_LA_HW_PATTERN_KIND_SPI 1U
@@ -326,6 +331,14 @@ typedef enum {
     HBPROBE_LA_START_STAGE_ALLOC_REMAINING_USB = 10,
     HBPROBE_LA_START_STAGE_STARTED = 11,
 } hbprobe_la_start_stage_t;
+
+typedef enum {
+    HBPROBE_LA_MARKER_CALLBACK = 0,
+    HBPROBE_LA_MARKER_SEGMENT = 1,
+    HBPROBE_LA_MARKER_STOP_LATENCY = 2,
+    HBPROBE_LA_MARKER_STOP_BODY = 3,
+    HBPROBE_LA_MARKER_COUNT = 4,
+} hbprobe_la_marker_t;
 
 typedef struct {
     uint8_t *data;
@@ -561,6 +574,12 @@ static volatile uint32_t s_la_start_stage = HBPROBE_LA_START_STAGE_IDLE;
 static volatile uint32_t s_la_start_error;
 static volatile uint32_t s_la_start_error_line;
 static volatile uint32_t s_la_start_result;
+static dedic_gpio_bundle_handle_t s_la_marker_bundle;
+static volatile bool s_la_marker_ready;
+static volatile uint32_t s_la_marker_masks[HBPROBE_LA_MARKER_COUNT];
+static int s_la_marker_core_id = -1;
+static bool s_la_marker_released_swd_dedicated;
+static esp_err_t s_la_marker_init_err = ESP_ERR_INVALID_STATE;
 static hbprobe_la_comp_policy_t s_comp_policy = HBPROBE_LA_COMP_AUTO;
 static uint32_t s_auto_force_raw_blocks;
 static uint32_t s_sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
@@ -1396,6 +1415,172 @@ static esp_err_t hbprobe_la_start_trace_fail(esp_err_t err, uint32_t line)
     s_la_start_error_line = line;
     s_la_start_result = (uint32_t)err;
     return err;
+}
+
+static inline uint32_t hbprobe_la_marker_take_lowest_mask(uint32_t *mask)
+{
+    uint32_t value = *mask & (~(*mask) + 1U);
+    *mask &= ~value;
+    return value;
+}
+
+static inline void IRAM_ATTR hbprobe_la_marker_set(hbprobe_la_marker_t marker)
+{
+    if (!s_la_marker_ready || marker >= HBPROBE_LA_MARKER_COUNT) {
+        return;
+    }
+    const uint32_t mask = s_la_marker_masks[marker];
+    if (mask != 0U) {
+        dedic_gpio_cpu_ll_write_mask(mask, mask);
+    }
+}
+
+static inline void IRAM_ATTR hbprobe_la_marker_clear(hbprobe_la_marker_t marker)
+{
+    if (!s_la_marker_ready || marker >= HBPROBE_LA_MARKER_COUNT) {
+        return;
+    }
+    const uint32_t mask = s_la_marker_masks[marker];
+    if (mask != 0U) {
+        dedic_gpio_cpu_ll_write_mask(mask, 0U);
+    }
+}
+
+static inline void IRAM_ATTR hbprobe_la_marker_clear_all(void)
+{
+    if (!s_la_marker_ready) {
+        return;
+    }
+    uint32_t mask = 0U;
+    for (uint32_t i = 0; i < HBPROBE_LA_MARKER_COUNT; i++) {
+        mask |= s_la_marker_masks[i];
+    }
+    if (mask != 0U) {
+        dedic_gpio_cpu_ll_write_mask(mask, 0U);
+    }
+}
+
+static esp_err_t hbprobe_la_marker_create_bundle(void)
+{
+    const int gpio_array[] = {
+        (int)HBPROBE_LA_MARKER_CALLBACK_GPIO,
+        (int)HBPROBE_LA_MARKER_SEGMENT_GPIO,
+        (int)HBPROBE_LA_MARKER_STOP_LATENCY_GPIO,
+        (int)HBPROBE_LA_MARKER_STOP_BODY_GPIO,
+    };
+    const dedic_gpio_bundle_config_t config = {
+        .gpio_array = gpio_array,
+        .array_size = HBPROBE_LA_MARKER_COUNT,
+        .flags = {
+            .out_en = 1,
+        },
+    };
+
+    esp_err_t ret = dedic_gpio_new_bundle(&config, &s_la_marker_bundle);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    uint32_t out_mask = 0U;
+    ret = dedic_gpio_get_out_mask(s_la_marker_bundle, &out_mask);
+    if (ret != ESP_OK) {
+        (void)dedic_gpio_del_bundle(s_la_marker_bundle);
+        s_la_marker_bundle = NULL;
+        return ret;
+    }
+    uint32_t available = out_mask;
+    for (uint32_t i = 0; i < HBPROBE_LA_MARKER_COUNT; i++) {
+        s_la_marker_masks[i] = hbprobe_la_marker_take_lowest_mask(&available);
+    }
+    if (s_la_marker_masks[HBPROBE_LA_MARKER_STOP_BODY] == 0U) {
+        (void)dedic_gpio_del_bundle(s_la_marker_bundle);
+        s_la_marker_bundle = NULL;
+        memset((void *)s_la_marker_masks, 0, sizeof(s_la_marker_masks));
+        return ESP_ERR_INVALID_STATE;
+    }
+    dedic_gpio_cpu_ll_enable_output(out_mask);
+    dedic_gpio_cpu_ll_write_mask(out_mask, 0U);
+    s_la_marker_core_id = esp_cpu_get_core_id();
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_marker_init(void)
+{
+    if (s_la_marker_ready) {
+        return ESP_OK;
+    }
+
+    memset((void *)s_la_marker_masks, 0, sizeof(s_la_marker_masks));
+    s_la_marker_core_id = -1;
+    s_la_marker_released_swd_dedicated = false;
+    s_la_marker_init_err = hbprobe_la_marker_create_bundle();
+    if (s_la_marker_init_err != ESP_OK) {
+        hbprobe_dedicated_io_release();
+        s_la_marker_released_swd_dedicated = true;
+        s_la_marker_init_err = hbprobe_la_marker_create_bundle();
+    }
+    if (s_la_marker_init_err != ESP_OK) {
+        ESP_LOGW(TAG, "LA marker dedicated GPIO init failed: %s",
+                 esp_err_to_name(s_la_marker_init_err));
+        return s_la_marker_init_err;
+    }
+
+    s_la_marker_ready = true;
+    ESP_LOGI(TAG,
+             "LA markers ready core=%d GPIO%" PRIu32 "/%" PRIu32 "/%" PRIu32 "/%" PRIu32
+             " masks=0x%08" PRIx32 "/0x%08" PRIx32 "/0x%08" PRIx32 "/0x%08" PRIx32,
+             s_la_marker_core_id,
+             (uint32_t)HBPROBE_LA_MARKER_CALLBACK_GPIO,
+             (uint32_t)HBPROBE_LA_MARKER_SEGMENT_GPIO,
+             (uint32_t)HBPROBE_LA_MARKER_STOP_LATENCY_GPIO,
+             (uint32_t)HBPROBE_LA_MARKER_STOP_BODY_GPIO,
+             s_la_marker_masks[HBPROBE_LA_MARKER_CALLBACK],
+             s_la_marker_masks[HBPROBE_LA_MARKER_SEGMENT],
+             s_la_marker_masks[HBPROBE_LA_MARKER_STOP_LATENCY],
+             s_la_marker_masks[HBPROBE_LA_MARKER_STOP_BODY]);
+    return ESP_OK;
+}
+
+static void hbprobe_la_marker_release_local(void *arg)
+{
+    (void)arg;
+
+    if (s_la_marker_bundle != NULL) {
+        hbprobe_la_marker_clear_all();
+        esp_err_t ret = dedic_gpio_del_bundle(s_la_marker_bundle);
+        if (ret != ESP_OK) {
+            s_la_marker_init_err = ret;
+            ESP_LOGW(TAG, "LA marker dedicated GPIO release failed: %s",
+                     esp_err_to_name(ret));
+            return;
+        }
+        s_la_marker_bundle = NULL;
+    }
+    s_la_marker_ready = false;
+    memset((void *)s_la_marker_masks, 0, sizeof(s_la_marker_masks));
+    s_la_marker_core_id = -1;
+    s_la_marker_init_err = ESP_ERR_INVALID_STATE;
+    if (s_la_marker_released_swd_dedicated) {
+        (void)hbprobe_dedicated_io_init();
+        s_la_marker_released_swd_dedicated = false;
+    }
+}
+
+static void hbprobe_la_marker_release(void)
+{
+    if (s_la_marker_bundle != NULL && s_la_marker_core_id >= 0 &&
+        s_la_marker_core_id != esp_cpu_get_core_id()) {
+        esp_err_t ret = esp_ipc_call_blocking((uint32_t)s_la_marker_core_id,
+                                              hbprobe_la_marker_release_local,
+                                              NULL);
+        if (ret != ESP_OK) {
+            s_la_marker_init_err = ret;
+            ESP_LOGW(TAG, "LA marker cross-core release failed owner=%d current=%d: %s",
+                     s_la_marker_core_id, esp_cpu_get_core_id(), esp_err_to_name(ret));
+        }
+        return;
+    }
+    hbprobe_la_marker_release_local(NULL);
 }
 
 static void hbprobe_la_raw_mem_setup_reset(void)
@@ -8891,6 +9076,7 @@ static void IRAM_ATTR hbprobe_la_raw_mem_request_stop_from_isr(uint32_t reason,
     if (s_raw_mem_stop_requested) {
         return;
     }
+    hbprobe_la_marker_set(HBPROBE_LA_MARKER_STOP_LATENCY);
     s_raw_mem_stop_requested = true;
     s_raw_mem_stop_request_us = esp_timer_get_time();
     s_counters.raw_mem_stop_request_us = (uint64_t)s_raw_mem_stop_request_us;
@@ -10925,6 +11111,7 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
                 }
             }
         } else if (hbprobe_la_bench_mode_is_raw_mem_direct(bench_mode)) {
+            hbprobe_la_marker_set(HBPROBE_LA_MARKER_CALLBACK);
             const uintptr_t data_addr = (uintptr_t)edata->data;
             const uintptr_t data_end = data_addr + edata->recv_bytes;
             const uintptr_t payload_addr = (uintptr_t)s_raw_mem_direct_payload;
@@ -10943,6 +11130,7 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
                     data_end >= data_addr &&
                     data_addr >= payload_addr &&
                     data_end <= payload_end;
+                hbprobe_la_marker_set(HBPROBE_LA_MARKER_SEGMENT);
                 if (!data_in_range) {
                     s_counters.raw_mem_edata_out_of_range_count++;
                 }
@@ -10979,7 +11167,9 @@ static bool IRAM_ATTR hbprobe_la_parlio_partial_cb(parlio_rx_unit_handle_t rx_un
                     hbprobe_la_raw_mem_request_stop_from_isr(HBPROBE_LA_RAW_MEM_STOP_TARGET,
                                                             &hp_task_woken);
                 }
+                hbprobe_la_marker_clear(HBPROBE_LA_MARKER_SEGMENT);
             }
+            hbprobe_la_marker_clear(HBPROBE_LA_MARKER_CALLBACK);
         } else if (bench_mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY) {
             raw_mem_bytes_after_callback = s_counters.partial_total_bytes + recv_bytes;
         }
@@ -12897,6 +13087,13 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
     };
 
     uint8_t *receive_payload = raw_mem_direct_mode ? s_raw_mem_direct_payload : s_parlio_payload;
+    if (raw_mem_direct_mode) {
+        esp_err_t marker_ret = hbprobe_la_marker_init();
+        s_gpio_trigger_error = (uint32_t)marker_ret;
+        if (marker_ret != ESP_OK) {
+            ESP_LOGW(TAG, "LA direct raw marker disabled: %s", esp_err_to_name(marker_ret));
+        }
+    }
     s_active = true;
     if (raw_mem_direct_mode) {
         s_raw_mem_receive_call_entered = 1;
@@ -12916,6 +13113,9 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         (void)parlio_rx_unit_disable(s_rx_unit);
         hbprobe_la_stop_bitscrambler();
         hbprobe_la_destroy_parlio();
+        if (raw_mem_direct_mode) {
+            hbprobe_la_marker_release();
+        }
         return ret;
     }
     if (raw_mem_direct_mode) {
@@ -12940,10 +13140,15 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
 static esp_err_t hbprobe_la_stop(void)
 {
     if (!s_active && s_rx_unit == NULL) {
+        hbprobe_la_marker_release();
         return ESP_OK;
     }
 
     hbprobe_la_bench_mode_t stopping_bench_mode = s_bench_mode;
+    const bool stopping_raw_direct = hbprobe_la_bench_mode_is_raw_mem_direct(stopping_bench_mode);
+    if (stopping_raw_direct) {
+        hbprobe_la_marker_set(HBPROBE_LA_MARKER_STOP_BODY);
+    }
     s_active = false;
     s_bench_mode = HBPROBE_LA_BENCH_OFF;
     if (s_gpio_trigger_enabled &&
@@ -13069,6 +13274,9 @@ static esp_err_t hbprobe_la_stop(void)
             vTaskDelete(s_prle_stop_task);
             s_prle_stop_task = NULL;
         }
+    }
+    if (stopping_raw_direct) {
+        hbprobe_la_marker_release();
     }
     ESP_LOGI(TAG, "LA stream stopped");
     for (uint32_t i = 0; s_word_rle_prod_busy && i < 100U; i++) {
