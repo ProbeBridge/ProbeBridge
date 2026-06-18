@@ -1304,9 +1304,12 @@ def finalize_prle_stream_stats(stats):
 
 
 def write_prle_raw_blocks(path, blocks_by_sequence):
+    path = waveform_output_path(path)
+    ensure_output_parent_dir(path)
     with open(path, "wb") as f:
         for sequence in sorted(blocks_by_sequence):
             f.write(blocks_by_sequence[sequence])
+    return path
 
 
 def decode_la_prle_block_header(raw):
@@ -2356,16 +2359,19 @@ def la_parlio_rle_psram_bench(args):
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
         if stream_stats is not None:
             finalize_prle_stream_stats(stream_stats)
+            prle_output_path = args.prle_output or ""
+            sr_output_path = args.sr_output or ""
             if args.prle_output:
-                write_prle_raw_blocks(args.prle_output,
-                                      stream_stats["blocks_by_sequence"])
+                prle_output_path = write_prle_raw_blocks(
+                    args.prle_output, stream_stats["blocks_by_sequence"])
             if args.sr_output:
                 logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
                     stream_stats["blocks_by_sequence"])
                 sample_rate = (prle_decode_info["sample_rate_hz"] or
                                int(args.sample_rate_hz))
-                write_sigrok_sr(args.sr_output, logic, sample_rate, 16)
-                rc = run_sigrok_decoder(args.sr_output, args.sigrok_decode)
+                sr_output_path = write_sigrok_sr(args.sr_output, logic,
+                                                 sample_rate, 16)
+                rc = run_sigrok_decoder(sr_output_path, args.sigrok_decode)
                 if rc:
                     raise SystemExit(rc)
 
@@ -2628,8 +2634,8 @@ def la_parlio_rle_psram_bench(args):
                 f"frames={prle_decode_info['frames']}",
                 f"samples={prle_decode_info['samples']}",
                 f"sample_rate={prle_decode_info['sample_rate_hz']}",
-                f"sr_output={args.sr_output}",
-                f"prle_output={args.prle_output or ''}",
+                f"sr_output={sr_output_path}",
+                f"prle_output={prle_output_path}",
             )
     if int(status.get("psram_block_finalized_count") or 0) > 0:
         header_len = int(status.get("psram_block_header_bytes") or 64)
@@ -3366,6 +3372,7 @@ def maybe_convert_sigrok_sr_to_dsview(sr_path):
         return None
 
     dsl_path = os.path.splitext(str(sr_path))[0] + ".dsl"
+    ensure_output_parent_dir(dsl_path)
     cmd = [
         sys.executable,
         converter,
@@ -3396,6 +3403,8 @@ def maybe_convert_sigrok_sr_to_dsview(sr_path):
 
 
 def write_sigrok_sr(path, logic_data, sample_rate_hz, channel_count=16):
+    path = waveform_output_path(path)
+    ensure_output_parent_dir(path)
     probes = "\n".join(f"probe{i + 1}=D{i}" for i in range(channel_count))
     metadata = (
         "[global]\n"
@@ -3413,6 +3422,24 @@ def write_sigrok_sr(path, logic_data, sample_rate_hz, channel_count=16):
         zf.writestr("metadata", metadata)
         zf.writestr("logic-1-1", logic_data)
     maybe_convert_sigrok_sr_to_dsview(path)
+    return path
+
+
+def waveform_output_path(path):
+    if not path:
+        return path
+    text = os.fspath(path)
+    if text == "-" or os.path.isabs(text) or os.path.dirname(text):
+        return text
+    return os.path.join("capture", text)
+
+
+def ensure_output_parent_dir(path):
+    if not path or os.fspath(path) == "-":
+        return
+    parent = os.path.dirname(os.path.abspath(os.fspath(path)))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
 
 
 def run_sigrok_decoder(sr_path, decoder_spec):
@@ -3430,7 +3457,7 @@ def raw_16x4_file_to_sr(raw_path, sr_path, sample_rate_hz, decoder_spec=None):
     with open(raw_path, "rb") as f:
         raw = f.read()
     logic = decode_16x4_group_major_to_sigrok_logic(raw)
-    write_sigrok_sr(sr_path, logic, sample_rate_hz, 16)
+    sr_path = write_sigrok_sr(sr_path, logic, sample_rate_hz, 16)
     print(
         f"sigrok-sr: input={raw_path} raw_bytes={len(raw)} "
         f"samples={len(logic) // 2} output={sr_path}"
@@ -3953,8 +3980,8 @@ def la_capture_raw_buffer(args):
 
     readback_bytes = 0
     readback_offset = 0
-    raw_output_path = args.output or ""
-    sr_output_path = args.sr_output or ""
+    raw_output_path = waveform_output_path(args.output) if args.output else ""
+    sr_output_path = waveform_output_path(args.sr_output) if args.sr_output else ""
     if args.read_window != "none":
         if not readback_safe:
             print(
@@ -3990,25 +4017,30 @@ def la_capture_raw_buffer(args):
             readback_offset = offset
             raw = ctrl_la_raw_mem_read(dev, offset, read_len, args.control_chunk_size)
             readback_bytes = len(raw)
-            if args.output:
-                with open(args.output, "wb") as f:
+            if raw_output_path:
+                ensure_output_parent_dir(raw_output_path)
+                with open(raw_output_path, "wb") as f:
                     f.write(raw)
-                print(f"raw-buffer-readback: window={args.read_window} offset={offset} bytes={len(raw)} output={args.output}")
+                print(
+                    f"raw-buffer-readback: window={args.read_window} "
+                    f"offset={offset} bytes={len(raw)} output={raw_output_path}"
+                )
             else:
                 print(
                     f"raw-buffer-readback: window={args.read_window} offset={offset} "
                     f"bytes={len(raw)} no --output provided"
                 )
-            if args.sr_output:
+            if sr_output_path:
                 if data_width != 16 or layout != LA_RLE_LAYOUTS["16x4"]:
                     raise SystemExit("--sr-output currently supports raw layout 16x4 only")
                 logic = decode_16x4_group_major_to_sigrok_logic(raw)
-                write_sigrok_sr(args.sr_output, logic, args.sample_rate_hz, 16)
+                sr_output_path = write_sigrok_sr(sr_output_path, logic,
+                                                 args.sample_rate_hz, 16)
                 print(
                     f"sigrok-sr: raw_bytes={len(raw)} samples={len(logic) // 2} "
-                    f"output={args.sr_output}"
+                    f"output={sr_output_path}"
                 )
-                rc = run_sigrok_decoder(args.sr_output, args.sigrok_decode)
+                rc = run_sigrok_decoder(sr_output_path, args.sigrok_decode)
                 if rc:
                     raise SystemExit(rc)
             elif args.sigrok_decode:
