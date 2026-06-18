@@ -3349,6 +3349,52 @@ def decode_16x4_group_major_to_sigrok_logic(raw):
     return bytes(logic)
 
 
+def sr_to_dsview_converter_path():
+    repo_root = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "..", "..")
+    )
+    return os.path.join(repo_root, "skill", "sr_to_dsview_fast.py")
+
+
+def maybe_convert_sigrok_sr_to_dsview(sr_path):
+    converter = sr_to_dsview_converter_path()
+    if not os.path.isfile(converter):
+        print(
+            f"DSView DSL conversion skipped: converter not found: {converter}",
+            file=sys.stderr,
+        )
+        return None
+
+    dsl_path = os.path.splitext(str(sr_path))[0] + ".dsl"
+    cmd = [
+        sys.executable,
+        converter,
+        str(sr_path),
+        "-o",
+        dsl_path,
+        "--force",
+    ]
+    proc = subprocess.run(
+        cmd,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if proc.returncode != 0:
+        print(
+            "DSView DSL conversion failed: "
+            f"sr={sr_path} dsl={dsl_path} rc={proc.returncode}",
+            file=sys.stderr,
+        )
+        if proc.stderr:
+            print(proc.stderr.rstrip(), file=sys.stderr)
+        return None
+
+    print(f"dsview-dsl: output={dsl_path}")
+    return dsl_path
+
+
 def write_sigrok_sr(path, logic_data, sample_rate_hz, channel_count=16):
     probes = "\n".join(f"probe{i + 1}=D{i}" for i in range(channel_count))
     metadata = (
@@ -3366,6 +3412,7 @@ def write_sigrok_sr(path, logic_data, sample_rate_hz, channel_count=16):
         zf.writestr("version", "2")
         zf.writestr("metadata", metadata)
         zf.writestr("logic-1-1", logic_data)
+    maybe_convert_sigrok_sr_to_dsview(path)
 
 
 def run_sigrok_decoder(sr_path, decoder_spec):
