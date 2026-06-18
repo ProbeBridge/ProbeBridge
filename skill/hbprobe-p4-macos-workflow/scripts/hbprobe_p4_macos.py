@@ -1024,9 +1024,11 @@ def build_parser() -> argparse.ArgumentParser:
     trigger.add_argument("--pre-samples", type=int, default=1024)
     trigger.add_argument("--post-samples", type=int, default=4096)
     trigger.add_argument("--trigger-search-margin-samples", type=int, default=4096)
+    trigger.add_argument("--reset-first", dest="reset_first", action="store_true",
+                         help="reboot to a clean app before capture; recovery diagnostic only")
     trigger.add_argument("--no-reset-first", dest="reset_first", action="store_false",
                          help="do not reboot to a clean app before capture")
-    trigger.set_defaults(reset_first=True)
+    trigger.set_defaults(reset_first=False)
     trigger.add_argument("--prefix")
     trigger.set_defaults(func=gray16_trigger_capture_cmd)
 

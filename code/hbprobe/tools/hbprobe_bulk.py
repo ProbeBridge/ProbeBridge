@@ -4517,7 +4517,11 @@ def la_validate_counter(args):
     result = None
     pattern_info = {}
     try:
-        ctrl_la_hw_pattern_stop(dev)
+        if not args.no_la_soft_cleanup:
+            ctrl_la_reset(dev)
+            time.sleep(max(0.0, args.la_soft_cleanup_settle_seconds))
+        else:
+            ctrl_la_hw_pattern_stop(dev)
         ctrl_la_hw_pattern_config(dev, 1, LA_HW_PATTERN_KINDS[kind])
         ctrl_la_hw_pattern_config(dev, 2, sample_rate_hz)
         ctrl_la_hw_pattern_start(dev, LA_HW_PATTERN_KINDS[kind])
@@ -6133,6 +6137,10 @@ def main():
                         help="write streamed fixed-size PRLE PSRAM blocks in sequence order")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
                         help="delay after starting pattern before LA debug capture")
+    parser.add_argument("--no-la-soft-cleanup", action="store_true",
+                        help="diagnostic only: skip LA soft cleanup before internal pattern validation")
+    parser.add_argument("--la-soft-cleanup-settle-seconds", type=float, default=0.05,
+                        help="settle delay after LA soft cleanup before restarting internal pattern sources")
     parser.add_argument("--loopback-mask", type=lambda value: int(value, 0), default=0,
                         help="4-bit GPIO26..29 static output mask for la-loopback-set")
     parser.add_argument("--gpio", type=int, default=48,

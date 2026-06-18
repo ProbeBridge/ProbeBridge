@@ -17065,7 +17065,10 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_LA_RESET: {
+        hbprobe_la_gpio_trigger_disarm(true);
         hbprobe_la_ep_in_bench_stop();
+        hbprobe_la_prle_usb_stream_stop();
+        (void)hbprobe_la_pattern_stop();
         hbprobe_la_hw_pattern_stop();
         (void)hbprobe_la_stop();
         esp_err_t reset_wait_ret = hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100));

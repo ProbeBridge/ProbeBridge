@@ -20,6 +20,7 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py <command>
 - Use `--before no-reset --after no-reset --no-stub` for ROM register diagnostics.
 - Do not run parallel esptool operations on the same `/dev/cu.usbmodem*` port.
 - After `boot-rom` or flashing, if HBProbe does not re-enumerate, clear force-download bit 2 and use USB Serial/JTAG watchdog reset. On this board `hard-reset`/RTS is not reliable.
+- Product LA validation must not require a full P4 reset before every capture. Use the firmware LA soft cleanup path first: `HBPROBE_REQ_LA_RESET` stops stale LA capture, GPIO trigger, PRLE USB stream, and internal pattern sources, then the host waits at least 50 ms before restarting a pattern source. `--no-la-soft-cleanup` is diagnostic-only.
 - Avoid boot strap pins `GPIO34`, `GPIO35`, `GPIO36`, `GPIO37`, and `GPIO38` for pattern outputs on this board.
 - The historical direct raw-buffer 44 us blank-window issue is a readback-window safety problem unless proven otherwise: direct DMA may continue writing after the target is reached until the stop task disables PARLIO. Use `pwm-gap-check` with the default 4MB payload / 1MB target / `rx-bytes=32768`; do not trust `.sr` readback when `partial_bytes_total > payload_bytes`.
 - For counter12 validation, default to `rx-bytes=4096` until the physical 12-bit loopback is proven clean.
@@ -127,12 +128,16 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py gray16-trigg
 This sweeps 10/20/40MS/s by default. It uses D15 / LA15 as the GPIO coarse
 trigger, direct PSRAM raw-buffer capture, reads back the bounded raw window, and
 writes full and trigger-cropped `.raw`, `.sr`, `.dsl`, and `.json` files under
-`capture/`. The PC-side trigger search scans decoded samples from the beginning
-of readback, but uses the firmware GPIO byte snapshot to ignore early pre-arm
-edges on periodic D15/Gray signals.
+`capture/`. This workflow does not reset the P4 by default; the inner
+`la-validate-counter` command performs LA soft cleanup plus a 50 ms settle before
+starting Gray16 output. Use `--reset-first` only for recovery-oriented diagnosis.
+The PC-side trigger search scans decoded samples from the beginning of readback,
+but uses the firmware GPIO byte snapshot to ignore early pre-arm edges on
+periodic D15/Gray signals.
 
 ## Interpretation Notes
 
 - `pwm-gap-check` analyzes D2/D3 rather than D0/D1 because D0 is at the 40MS/s Nyquist edge with a 20MHz source.
 - Counter transition errors are not considered fixed. `counter12-capture` uses `--fail-on-errors`; Task3 requires zero transition errors, zero long runs, and zero short runs after wiring is clean.
 - Normal 40 MHz streaming is not the correct path for high-rate 16-channel capture. Use direct PSRAM raw-buffer capture for bounded high-rate raw acquisition.
+- A failed no-reset capture should be debugged as stale LA submodule state or start-order timing first, not worked around with an unconditional MCU reset.
