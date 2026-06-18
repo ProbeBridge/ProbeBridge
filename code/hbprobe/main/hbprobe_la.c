@@ -15377,9 +15377,12 @@ static esp_err_t hbprobe_la_hw_pattern_prepare_counter_bits(uint32_t bits,
     const uint32_t samples = 1UL << bits;
     const uint32_t mask = bits == 16U ? 0xFFFFU : ((1UL << bits) - 1U);
     const uint32_t bytes = samples * 2U;
-    const uint32_t caps = bits <= HBPROBE_LA_HW_PATTERN_COUNTER14_BITS ?
-        (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT) :
-        (MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    /*
+     * PARLIO TX loop mode is used here as a diagnostic waveform source.  Large
+     * loop payloads from PSRAM have been observed to repeat only the first few
+     * samples on ESP32-P4, so keep counter payloads in internal DMA memory.
+     */
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
     heap_caps_free(s_hw_pattern_dynamic_payload);
     s_hw_pattern_dynamic_payload = heap_caps_aligned_alloc(
         HBPROBE_LA_CACHE_LINE_SIZE, bytes, caps);
