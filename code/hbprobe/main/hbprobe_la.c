@@ -15943,6 +15943,13 @@ static esp_err_t hbprobe_la_hw_pattern_start(uint32_t kind)
                 .loop_transmission = true,
             },
         };
+        ret = esp_cache_msync((void *)payload, payload_bytes,
+                              ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+        if (ret != ESP_OK) {
+            s_hw_pattern_last_error = (uint32_t)ret;
+            hbprobe_la_hw_pattern_stop();
+            return ret;
+        }
         ret = parlio_tx_unit_transmit(s_hw_pattern_counter_tx_unit,
                                       payload,
                                       payload_bytes * 8U,
