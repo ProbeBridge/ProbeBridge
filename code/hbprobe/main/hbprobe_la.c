@@ -170,13 +170,14 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_ZC_FRAME_BYTES (32U * 1024U)
 #define HBPROBE_LA_PRLE_ZC_BLOCK_BYTES 32320U
 #define HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT 6U
-#define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_TARGET_COUNT 4U
+#define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_TARGET_COUNT 5U
 #define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_MIN_COUNT 2U
 #define HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES \
     (HBPROBE_LA_PRLE_ZC_BLOCK_BYTES * HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT)
 #define HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES
 #define HBPROBE_LA_PRLE_BLOCK_COMPACT_STAGE 1U
-#define HBPROBE_LA_PRLE_ZC_COMPACT_STAGE_BYTES (16U * 1024U)
+#define HBPROBE_LA_PRLE_BLOCK_SCRATCH_ENCODE 0U
+#define HBPROBE_LA_PRLE_ZC_COMPACT_STAGE_BYTES (11U * 1024U)
 #define HBPROBE_LA_PRLE_ZC_STAGE_BYTES \
     (HBPROBE_LA_PRLE_BLOCK_COMPACT_STAGE ? \
      HBPROBE_LA_PRLE_ZC_COMPACT_STAGE_BYTES : \
@@ -187,17 +188,21 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_PAIR 1U
 #define HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_BLOCK 2U
 #define HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT 2U
+#define HBPROBE_LA_PRLE_BLOCK_ACTIVE_WORKER_COUNT 2U
+#define HBPROBE_LA_PRLE_BLOCK_WORKER_CORE 1U
 #define HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT 0U
 #define HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE 0U
 #define HBPROBE_LA_PRLE_BLOCK_NONBLOCK_STAGE_ACQUIRE 1U
+#define HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS 1U
+#define HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D 1U
 #define HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT \
-    (HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1U : HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT)
+    (HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1U : HBPROBE_LA_PRLE_BLOCK_ACTIVE_WORKER_COUNT)
 #define HBPROBE_LA_PRLE_BACKLOG_WATERMARK_FREE_BLOCKS 3U
 #define HBPROBE_LA_PRLE_PAIR_FRAME_MAGIC 0x3150525AU
 #define HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_PAIR_LAYOUT 0x00000002U
 #define HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S 0x00000004U
 #define HBPROBE_LA_PRLE_ENCODE_TASK_PRIORITY 12U
-#define HBPROBE_LA_PRLE_PSRAM_WRITER_TASK_PRIORITY 11U
+#define HBPROBE_LA_PRLE_PSRAM_WRITER_TASK_PRIORITY 13U
 #define HBPROBE_LA_PRLE_PAIR_TASK_PRIORITY 13U
 #define HBPROBE_LA_PRLE_STOP_TASK_PRIORITY 14U
 #define HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES (32U * 1024U)
@@ -213,6 +218,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT 3U
 #define HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT 2U
 #define HBPROBE_LA_PRLE_PSRAM_LEGACY_STAGING_BLOCK_COUNT 4U
+#define HBPROBE_LA_PRLE_PSRAM_BLOCK_ACTIVE_STAGE_COUNT 6U
 #define HBPROBE_LA_PRLE_PSRAM_BLOCK_STAGING_BLOCK_COUNT 9U
 #define HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT \
     HBPROBE_LA_PRLE_PSRAM_BLOCK_STAGING_BLOCK_COUNT
@@ -271,7 +277,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_HW_PATTERN_WALKING16_BYTES (HBPROBE_LA_HW_PATTERN_WALKING16_SAMPLES * 2U)
 #define HBPROBE_LA_HW_PATTERN_I2C_DATA_BYTES 4U
 #define HBPROBE_LA_GPIO_TRIGGER_GPIO_NONE 0xFFFFFFFFU
-#define HBPROBE_LA_HOT_ATTR IRAM_ATTR __attribute__((optimize("O3")))
+#define HBPROBE_LA_HOT_ATTR FORCE_IRAM_ATTR __attribute__((optimize("O3")))
 #define HBPROBE_LA_PRLE_HOT_ATTR HBPROBE_LA_HOT_ATTR
 
 #ifndef HBPROBE_LA_USE_REFERENCE_RAW_PACK
@@ -639,6 +645,8 @@ static int s_la_worker_marker_core_id[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT] = { -1
 static esp_err_t s_la_worker_marker_init_err[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT] = {
     ESP_ERR_INVALID_STATE, ESP_ERR_INVALID_STATE
 };
+static volatile bool s_la_dma_marker_ready;
+static volatile uint32_t s_la_dma_marker_active_count;
 static bool s_la_start_trigger_active;
 static hbprobe_la_comp_policy_t s_comp_policy = HBPROBE_LA_COMP_AUTO;
 static uint32_t s_auto_force_raw_blocks;
@@ -815,8 +823,14 @@ typedef struct {
     uint32_t flags;
     uint32_t write_offset;
     uint32_t write_len;
+    uint64_t sequence;
     bool final_chunk;
 } hbprobe_la_prle_output_stage_t;
+
+typedef struct {
+    uint32_t idx;
+    uint64_t sequence;
+} hbprobe_la_prle_block_work_item_t;
 
 typedef enum {
     HBPROBE_LA_PRLE_HOT_ISR_DIRECT_QUEUE = 0,
@@ -908,6 +922,8 @@ typedef struct {
     uint8_t *psram_block_header;
     uint8_t *psram_block_staging;
     hbprobe_la_prle_output_stage_t output_stages[HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT];
+    uint8_t *block_worker_scratch[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+    uint32_t block_worker_scratch_bytes;
     uint32_t output_stage_bytes;
     uint32_t psram_block_staging_index;
     uint32_t psram_block_staging_count;
@@ -1015,6 +1031,8 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_psram_block_header (s_prle_state.psram_block_header)
 #define s_prle_psram_block_staging (s_prle_state.psram_block_staging)
 #define s_prle_output_stages (s_prle_state.output_stages)
+#define s_prle_block_worker_scratch (s_prle_state.block_worker_scratch)
+#define s_prle_block_worker_scratch_bytes (s_prle_state.block_worker_scratch_bytes)
 #define s_prle_output_stage_bytes (s_prle_state.output_stage_bytes)
 #define s_prle_psram_block_staging_index (s_prle_state.psram_block_staging_index)
 #define s_prle_psram_block_staging_count (s_prle_state.psram_block_staging_count)
@@ -1197,6 +1215,11 @@ static void hbprobe_la_prle_encode_task(void *arg);
 static void hbprobe_la_prle_block_encode_task(void *arg);
 static void hbprobe_la_prle_psram_writer_task(void *arg);
 static void hbprobe_la_prle_stop_task(void *arg);
+static esp_err_t hbprobe_la_prle_worker_dma2d_complete(uint32_t worker,
+                                                       TickType_t timeout_ticks,
+                                                       bool force_on_timeout);
+static bool hbprobe_la_prle_acquire_direct_output_block_for_sequence(
+    uint32_t *block_idx, uint64_t sequence);
 static void hbprobe_la_gpio_trigger_disarm(bool reset_state);
 static esp_err_t hbprobe_la_pattern_stop(void);
 static void hbprobe_la_hw_pattern_stop(void);
@@ -1235,7 +1258,7 @@ static bool IRAM_ATTR hbprobe_la_prle_block_worker_mode(void)
 static uint32_t hbprobe_la_prle_active_stage_count(void)
 {
     return hbprobe_la_prle_block_worker_mode() ?
-        HBPROBE_LA_PRLE_PSRAM_BLOCK_STAGING_BLOCK_COUNT :
+        HBPROBE_LA_PRLE_PSRAM_BLOCK_ACTIVE_STAGE_COUNT :
         HBPROBE_LA_PRLE_PSRAM_LEGACY_STAGING_BLOCK_COUNT;
 }
 
@@ -1596,12 +1619,99 @@ static void hbprobe_la_start_trigger_end(void)
     s_la_start_trigger_active = false;
 }
 
+static inline void IRAM_ATTR hbprobe_la_gpio_marker_level(gpio_num_t gpio,
+                                                          bool level)
+{
+    const uint32_t gpio_num = (uint32_t)gpio;
+    if (gpio_num >= GPIO_NUM_MAX) {
+        return;
+    }
+    if (gpio_num < 32U) {
+        const uint32_t mask = 1UL << gpio_num;
+        if (level) {
+            GPIO.out_w1ts.val = mask;
+        } else {
+            GPIO.out_w1tc.val = mask;
+        }
+    } else {
+        const uint32_t mask = 1UL << (gpio_num - 32U);
+        if (level) {
+            GPIO.out1_w1ts.val = mask;
+        } else {
+            GPIO.out1_w1tc.val = mask;
+        }
+    }
+}
+
+static esp_err_t hbprobe_la_dma_marker_init(void)
+{
+    if (s_la_dma_marker_ready) {
+        return ESP_OK;
+    }
+    const gpio_num_t gpio = HBPROBE_LA_MARKER_CALLBACK_GPIO;
+    esp_err_t ret = gpio_reset_pin(gpio);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = gpio_set_drive_capability(gpio, GPIO_DRIVE_CAP_3);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = gpio_output_enable(gpio);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    s_la_dma_marker_active_count = 0U;
+    hbprobe_la_gpio_marker_level(gpio, false);
+    s_la_dma_marker_ready = true;
+    return ESP_OK;
+}
+
+static inline void IRAM_ATTR hbprobe_la_dma_marker_begin(void)
+{
+    if (!s_la_dma_marker_ready) {
+        return;
+    }
+    uint32_t count = __atomic_add_fetch(&s_la_dma_marker_active_count, 1U,
+                                        __ATOMIC_RELAXED);
+    if (count == 1U) {
+        hbprobe_la_gpio_marker_level(HBPROBE_LA_MARKER_CALLBACK_GPIO, true);
+    }
+}
+
+static inline void IRAM_ATTR hbprobe_la_dma_marker_end(void)
+{
+    if (!s_la_dma_marker_ready) {
+        return;
+    }
+    uint32_t old_count = s_la_dma_marker_active_count;
+    while (old_count != 0U &&
+           !__atomic_compare_exchange_n(&s_la_dma_marker_active_count,
+                                        &old_count, old_count - 1U,
+                                        false, __ATOMIC_RELAXED,
+                                        __ATOMIC_RELAXED)) {
+    }
+    if (old_count == 1U) {
+        hbprobe_la_gpio_marker_level(HBPROBE_LA_MARKER_CALLBACK_GPIO, false);
+    }
+}
+
+static void hbprobe_la_dma_marker_release(void)
+{
+    if (!s_la_dma_marker_ready) {
+        return;
+    }
+    hbprobe_la_gpio_marker_level(HBPROBE_LA_MARKER_CALLBACK_GPIO, false);
+    (void)gpio_output_disable(HBPROBE_LA_MARKER_CALLBACK_GPIO);
+    s_la_dma_marker_active_count = 0U;
+    s_la_dma_marker_ready = false;
+}
+
 static esp_err_t hbprobe_la_marker_create_bundle(void)
 {
     int gpio_array[HBPROBE_LA_MARKER_COUNT] = { 0 };
     size_t gpio_count = 0;
     if (s_la_marker_split_worker_pins) {
-        gpio_array[gpio_count++] = (int)HBPROBE_LA_MARKER_CALLBACK_GPIO;
         gpio_array[gpio_count++] = (int)HBPROBE_LA_MARKER_STOP_LATENCY_GPIO;
     } else {
         gpio_array[gpio_count++] = (int)HBPROBE_LA_MARKER_CALLBACK_GPIO;
@@ -1631,8 +1741,6 @@ static esp_err_t hbprobe_la_marker_create_bundle(void)
     }
     uint32_t available = out_mask;
     if (s_la_marker_split_worker_pins) {
-        s_la_marker_masks[HBPROBE_LA_MARKER_CALLBACK] =
-            hbprobe_la_marker_take_lowest_mask(&available);
         s_la_marker_masks[HBPROBE_LA_MARKER_STOP_LATENCY] =
             hbprobe_la_marker_take_lowest_mask(&available);
     } else {
@@ -1640,10 +1748,13 @@ static esp_err_t hbprobe_la_marker_create_bundle(void)
             s_la_marker_masks[i] = hbprobe_la_marker_take_lowest_mask(&available);
         }
     }
-    if (s_la_marker_masks[HBPROBE_LA_MARKER_CALLBACK] == 0U ||
-        s_la_marker_masks[HBPROBE_LA_MARKER_STOP_LATENCY] == 0U ||
+    if ((s_la_marker_split_worker_pins &&
+         s_la_marker_masks[HBPROBE_LA_MARKER_STOP_LATENCY] == 0U) ||
         (!s_la_marker_split_worker_pins &&
-         s_la_marker_masks[HBPROBE_LA_MARKER_STOP_BODY] == 0U)) {
+         (s_la_marker_masks[HBPROBE_LA_MARKER_CALLBACK] == 0U ||
+          s_la_marker_masks[HBPROBE_LA_MARKER_SEGMENT] == 0U ||
+          s_la_marker_masks[HBPROBE_LA_MARKER_STOP_LATENCY] == 0U ||
+          s_la_marker_masks[HBPROBE_LA_MARKER_STOP_BODY] == 0U))) {
         (void)dedic_gpio_del_bundle(s_la_marker_bundle);
         s_la_marker_bundle = NULL;
         memset((void *)s_la_marker_masks, 0, sizeof(s_la_marker_masks));
@@ -1674,6 +1785,13 @@ static esp_err_t hbprobe_la_marker_init(void)
         ESP_LOGW(TAG, "LA marker dedicated GPIO init failed: %s",
                  esp_err_to_name(s_la_marker_init_err));
         return s_la_marker_init_err;
+    }
+    if (s_la_marker_split_worker_pins) {
+        esp_err_t dma_marker_ret = hbprobe_la_dma_marker_init();
+        if (dma_marker_ret != ESP_OK) {
+            ESP_LOGW(TAG, "LA DMA marker GPIO init failed: %s",
+                     esp_err_to_name(dma_marker_ret));
+        }
     }
 
     s_la_marker_ready = true;
@@ -1712,6 +1830,7 @@ static void hbprobe_la_marker_release_local(void *arg)
     s_la_marker_core_id = -1;
     s_la_marker_init_err = ESP_ERR_INVALID_STATE;
     s_la_marker_split_worker_pins = false;
+    hbprobe_la_dma_marker_release();
     if (s_la_marker_released_swd_dedicated) {
         (void)hbprobe_dedicated_io_init();
         s_la_marker_released_swd_dedicated = false;
@@ -5938,7 +6057,10 @@ static bool hbprobe_la_prle_start_block_workers(void)
             hbprobe_la_prle_block_encode_task, name, 8192,
             (void *)(uintptr_t)i, HBPROBE_LA_PRLE_PAIR_TASK_PRIORITY,
             &s_prle_block_workers[i],
-            HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1 : (i & 1U));
+            HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1 :
+            (HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT == 1U ?
+             (BaseType_t)HBPROBE_LA_PRLE_BLOCK_WORKER_CORE :
+             (BaseType_t)(i & 1U)));
         if (ok != pdPASS) {
             s_prle_block_worker_stop = true;
             for (uint32_t j = 0; j < i; j++) {
@@ -5948,6 +6070,23 @@ static bool hbprobe_la_prle_start_block_workers(void)
             }
             return false;
         }
+    }
+    uint32_t waited = 0U;
+    while (s_prle_block_worker_active_count <
+               HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT &&
+           waited < 100U) {
+        vTaskDelay(pdMS_TO_TICKS(1));
+        waited++;
+    }
+    if (s_prle_block_worker_active_count <
+        HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT) {
+        s_prle_block_worker_stop = true;
+        for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT; i++) {
+            while (s_prle_block_workers[i] != NULL) {
+                vTaskDelay(pdMS_TO_TICKS(1));
+            }
+        }
+        return false;
     }
     return true;
 }
@@ -5990,6 +6129,8 @@ static void hbprobe_la_prle_stop_block_workers(uint32_t timeout_ms)
             s_prle_info.last_error = (uint32_t)ESP_ERR_TIMEOUT;
             s_prle_info.encode_overflow++;
         }
+        (void)hbprobe_la_prle_worker_dma2d_complete(
+            i, pdMS_TO_TICKS(100), true);
     }
 }
 
@@ -6011,11 +6152,9 @@ static HBPROBE_LA_PRLE_HOT_ATTR void hbprobe_la_prle_write_pair_frame_header(
     hbprobe_la_put_u64(dst + 40, s_prle_info.bytes_observed);
 }
 
-static bool hbprobe_la_prle_encode_group_raw_frame(const uint8_t *raw,
-                                                   uint32_t raw_len,
-                                                   hbprobe_la_comp_block_t *block,
-                                                   uint32_t sample_count,
-                                                   uint32_t pair_mask)
+static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_group_raw_frame(
+    const uint8_t *raw, uint32_t raw_len, hbprobe_la_comp_block_t *block,
+    uint32_t sample_count, uint32_t pair_mask)
 {
     if (raw == NULL || block == NULL || block->data == NULL ||
         raw_len == 0U ||
@@ -6935,6 +7074,7 @@ static uint32_t hbprobe_la_rate_u32(uint64_t bytes, uint64_t elapsed_us)
 
 typedef struct {
     SemaphoreHandle_t done_sem;
+    bool marker_on_done;
 } hbprobe_la_dma2d_wait_ctx_t;
 
 typedef struct {
@@ -6952,6 +7092,20 @@ typedef struct hbprobe_la_dma2d_transaction {
 
 static hbprobe_la_dma2d_transaction_t *s_prle_dma2d_transaction;
 static SemaphoreHandle_t s_prle_dma2d_done_sem;
+static hbprobe_la_dma2d_transaction_t
+    *s_prle_worker_dma2d_transaction[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static hbprobe_la_dma2d_wait_ctx_t
+    s_prle_worker_dma2d_wait_ctx[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static SemaphoreHandle_t
+    s_prle_worker_dma2d_done_sem[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static uint8_t *s_prle_worker_dma2d_tx_desc[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static uint8_t *s_prle_worker_dma2d_rx_desc[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static bool s_prle_worker_dma2d_inflight[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static uint32_t s_prle_worker_dma2d_stage_idx[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT] = {
+    UINT32_MAX, UINT32_MAX
+};
+static int64_t s_prle_worker_dma2d_start_us[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static uint32_t s_prle_worker_dma2d_len[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
 
 static bool IRAM_ATTR hbprobe_la_dma2d_done_cb(dma2d_channel_handle_t dma2d_chan,
                                                dma2d_event_data_t *event_data,
@@ -6964,6 +7118,9 @@ static bool IRAM_ATTR hbprobe_la_dma2d_done_cb(dma2d_channel_handle_t dma2d_chan
     BaseType_t hp_task_woken = pdFALSE;
     if (transaction != NULL && transaction->config.wait_ctx != NULL &&
         transaction->config.wait_ctx->done_sem != NULL) {
+        if (transaction->config.wait_ctx->marker_on_done) {
+            hbprobe_la_dma_marker_end();
+        }
         xSemaphoreGiveFromISR(transaction->config.wait_ctx->done_sem,
                               &hp_task_woken);
     }
@@ -7109,6 +7266,63 @@ static esp_err_t hbprobe_la_dma2d_m2m_blocking_prepared(
         ret = ESP_ERR_TIMEOUT;
     }
     return ret;
+}
+
+static esp_err_t hbprobe_la_dma2d_m2m_submit_prepared(
+    dma2d_pool_handle_t pool,
+    intptr_t tx_desc_base_addr,
+    intptr_t rx_desc_base_addr,
+    const dma2d_transfer_ability_t *ability,
+    hbprobe_la_dma2d_transaction_t *transaction,
+    hbprobe_la_dma2d_wait_ctx_t *wait_ctx,
+    SemaphoreHandle_t done_sem,
+    bool marker_on_done)
+{
+    if (pool == NULL || tx_desc_base_addr == 0 || rx_desc_base_addr == 0 ||
+        ability == NULL || transaction == NULL || wait_ctx == NULL ||
+        done_sem == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    while (xSemaphoreTake(done_sem, 0) == pdTRUE) {
+    }
+    memset(transaction, 0, sizeof(*transaction) + SIZEOF_DMA2D_TRANS_T);
+    wait_ctx->done_sem = done_sem;
+    wait_ctx->marker_on_done = marker_on_done;
+    transaction->config.tx_desc_base_addr = tx_desc_base_addr;
+    transaction->config.rx_desc_base_addr = rx_desc_base_addr;
+    transaction->config.ability = *ability;
+    transaction->config.wait_ctx = wait_ctx;
+    transaction->transaction = (dma2d_trans_config_t) {
+        .tx_channel_num = 1,
+        .rx_channel_num = 1,
+        .channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
+        .on_job_picked = hbprobe_la_dma2d_on_picked,
+        .user_config = transaction,
+    };
+
+    return dma2d_enqueue(pool, &transaction->transaction,
+                         (dma2d_trans_t *)transaction->transaction_placeholder);
+}
+
+static esp_err_t hbprobe_la_dma2d_m2m_wait_prepared(
+    hbprobe_la_dma2d_transaction_t *transaction,
+    SemaphoreHandle_t done_sem,
+    TickType_t timeout_ticks,
+    bool force_on_timeout)
+{
+    if (transaction == NULL || done_sem == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (xSemaphoreTake(done_sem, timeout_ticks) == pdTRUE) {
+        return ESP_OK;
+    }
+    if (force_on_timeout) {
+        bool need_yield = false;
+        (void)dma2d_force_end((dma2d_trans_t *)transaction->transaction_placeholder,
+                              &need_yield);
+    }
+    return ESP_ERR_TIMEOUT;
 }
 
 static dma2d_descriptor_t *hbprobe_la_dma2d_desc_at(uint8_t *base, uint32_t index)
@@ -9547,12 +9761,19 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
             const uint32_t route_worker =
                 (block_worker_mode &&
                  !HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT &&
-                 !HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE) ?
-                (block_seq & 1U) : 0U;
+                 !HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE &&
+                 HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT > 1U) ?
+                (block_seq % HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT) : 0U;
             QueueHandle_t ready_q = block_worker_mode ?
                 s_prle_block_ready_q[route_worker] : s_prle_raw_ready_q;
+            hbprobe_la_prle_block_work_item_t work_item = {
+                .idx = block_idx,
+                .sequence = block_seq,
+            };
             if (ready_q == NULL ||
-                xQueueSendFromISR(ready_q, &block_idx, hp_task_woken) != pdTRUE) {
+                (block_worker_mode ?
+                 xQueueSendFromISR(ready_q, &work_item, hp_task_woken) :
+                 xQueueSendFromISR(ready_q, &block_idx, hp_task_woken)) != pdTRUE) {
                 s_prle_info.raw_overflow++;
                 s_counters.rx_overflow++;
                 break;
@@ -9977,6 +10198,7 @@ static void hbprobe_la_prle_reset_stage(uint32_t stage_idx)
     s_prle_output_stages[stage_idx].flags = 0U;
     s_prle_output_stages[stage_idx].write_offset = 0U;
     s_prle_output_stages[stage_idx].write_len = 0U;
+    s_prle_output_stages[stage_idx].sequence = 0ULL;
     s_prle_output_stages[stage_idx].final_chunk = false;
 }
 
@@ -10013,6 +10235,7 @@ static bool hbprobe_la_prle_acquire_block_stage(uint32_t block_idx,
     s_prle_output_stages[stage_idx].write_offset = write_offset;
     s_prle_output_stages[stage_idx].write_len = write_offset == 0U ?
         HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES : 0U;
+    s_prle_output_stages[stage_idx].sequence = 0ULL;
     s_prle_output_stages[stage_idx].final_chunk = false;
 
     s_prle_psram_block_output_stage_indices[s_prle_psram_block_staging_count++] = stage_idx;
@@ -10584,7 +10807,58 @@ static void hbprobe_la_prle_psram_writer_task(void *arg)
         esp_err_t ret = ESP_ERR_INVALID_STATE;
         if (stage_idx < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT) {
             hbprobe_la_prle_output_stage_t *stage = &s_prle_output_stages[stage_idx];
-            if (stage->data != NULL &&
+            bool stage_ready_to_write = true;
+            if (HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS &&
+                stage->block_idx == UINT32_MAX &&
+                stage->data != NULL &&
+                stage->payload_bytes <= s_prle_psram_block_payload_bytes &&
+                stage->write_len != 0U &&
+                stage->write_len <= s_prle_psram_block_bytes) {
+                uint32_t block_idx = UINT32_MAX;
+                if (!hbprobe_la_prle_acquire_direct_output_block_for_sequence(
+                        &block_idx, stage->sequence)) {
+                    s_prle_info.last_error = (uint32_t)ESP_ERR_NO_MEM;
+                    hbprobe_la_prle_request_stop_from_task();
+                    hbprobe_la_prle_return_stage(stage_idx);
+                    continue;
+                }
+
+                uint32_t flags = stage->flags;
+                if (block_idx + 1U >= s_prle_psram_block_count) {
+                    flags |= HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP;
+                }
+                hbprobe_la_prle_fill_block_header(stage->data, block_idx,
+                                                  stage->payload_bytes,
+                                                  stage->frame_count,
+                                                  flags, stage->sequence);
+                stage->block_idx = block_idx;
+                stage->flags = flags;
+                s_prle_info.psram_block_last_sequence_low =
+                    (uint32_t)stage->sequence;
+                s_prle_info.psram_block_last_payload_bytes =
+                    stage->payload_bytes;
+
+                bool state_ok = false;
+                portENTER_CRITICAL(&s_la_state_lock);
+                if (s_prle_psram_block_state[block_idx] ==
+                    HBPROBE_LA_PRLE_PSRAM_BLOCK_FILLING) {
+                    s_prle_psram_block_state[block_idx] =
+                        HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT;
+                    s_prle_info.psram_block_filling = 0U;
+                    state_ok = true;
+                } else {
+                    s_prle_psram_block_header_error_count++;
+                    s_prle_info.psram_overflow++;
+                }
+                hbprobe_la_prle_update_block_status_info();
+                portEXIT_CRITICAL(&s_la_state_lock);
+                if (!state_ok) {
+                    stage_ready_to_write = false;
+                    ret = ESP_ERR_INVALID_STATE;
+                }
+            }
+            if (stage_ready_to_write &&
+                stage->data != NULL &&
                 stage->block_idx < s_prle_psram_block_count &&
                 stage->payload_bytes <= s_prle_psram_block_payload_bytes &&
                 stage->write_len != 0U &&
@@ -10694,6 +10968,35 @@ static esp_err_t hbprobe_la_prle_configure_psram_segments(void)
             return ESP_ERR_NO_MEM;
         }
     }
+    const uint32_t scratch_bytes =
+        (hbprobe_la_prle_block_worker_mode() &&
+         HBPROBE_LA_PRLE_BLOCK_SCRATCH_ENCODE &&
+         stage_bytes > HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES) ?
+        (stage_bytes - HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES) : 0U;
+    if (scratch_bytes != 0U) {
+        for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
+            if (s_prle_block_worker_scratch[i] == NULL ||
+                s_prle_block_worker_scratch_bytes != scratch_bytes) {
+                heap_caps_free(s_prle_block_worker_scratch[i]);
+                s_prle_block_worker_scratch[i] =
+                    heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                            scratch_bytes,
+                                            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
+                                            MALLOC_CAP_8BIT);
+                if (s_prle_block_worker_scratch[i] == NULL) {
+                    return ESP_ERR_NO_MEM;
+                }
+            }
+            memset(s_prle_block_worker_scratch[i], 0, scratch_bytes);
+        }
+        s_prle_block_worker_scratch_bytes = scratch_bytes;
+    } else {
+        for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
+            heap_caps_free(s_prle_block_worker_scratch[i]);
+            s_prle_block_worker_scratch[i] = NULL;
+        }
+        s_prle_block_worker_scratch_bytes = 0U;
+    }
     for (uint32_t i = 0; i < active_stage_count; i++) {
         if (s_prle_output_stages[i].data == NULL ||
             s_prle_output_stage_bytes != stage_bytes) {
@@ -10701,15 +11004,17 @@ static esp_err_t hbprobe_la_prle_configure_psram_segments(void)
                 !hbprobe_la_prle_output_stage_ptr_is_static(s_prle_output_stages[i].data)) {
                 heap_caps_free(s_prle_output_stages[i].data);
             }
-            uint8_t *static_stage = hbprobe_la_prle_static_output_stage_ptr(i);
-            if (static_stage != NULL && stage_bytes <= HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES) {
-                s_prle_output_stages[i].data = static_stage;
-            } else {
-                s_prle_output_stages[i].data =
-                    heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
-                                            stage_bytes,
-                                            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
-                                            MALLOC_CAP_8BIT);
+            s_prle_output_stages[i].data =
+                heap_caps_aligned_alloc(HBPROBE_LA_CACHE_LINE_SIZE,
+                                        stage_bytes,
+                                        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA |
+                                        MALLOC_CAP_8BIT);
+            if (s_prle_output_stages[i].data == NULL) {
+                uint8_t *static_stage = hbprobe_la_prle_static_output_stage_ptr(i);
+                if (static_stage != NULL &&
+                    stage_bytes <= HBPROBE_LA_PRLE_PSRAM_STAGE_BYTES) {
+                    s_prle_output_stages[i].data = static_stage;
+                }
             }
             if (s_prle_output_stages[i].data == NULL) {
                 return ESP_ERR_NO_MEM;
@@ -10971,6 +11276,53 @@ static bool hbprobe_la_prle_acquire_direct_output_block(uint32_t *block_idx,
     return found;
 }
 
+static bool hbprobe_la_prle_acquire_direct_output_block_for_sequence(
+    uint32_t *block_idx, uint64_t sequence)
+{
+    if (block_idx == NULL || !hbprobe_la_prle_usb_blocks_valid()) {
+        return false;
+    }
+
+    bool found = false;
+    portENTER_CRITICAL(&s_la_state_lock);
+    uint32_t block = s_prle_psram_block_write_index;
+    for (uint32_t attempt = 0; attempt < s_prle_psram_block_count; attempt++) {
+        if (block >= s_prle_psram_block_count) {
+            block = 0U;
+        }
+        if (s_prle_psram_block_state[block] ==
+            HBPROBE_LA_PRLE_PSRAM_BLOCK_FREE) {
+            s_prle_psram_block_state[block] =
+                HBPROBE_LA_PRLE_PSRAM_BLOCK_FILLING;
+            if (s_prle_psram_block_free_count > 0U) {
+                s_prle_psram_block_free_count--;
+            }
+            *block_idx = block;
+            if (s_prle_psram_block_next_sequence <= sequence) {
+                s_prle_psram_block_next_sequence = sequence + 1ULL;
+            }
+            block++;
+            if (block >= s_prle_psram_block_count) {
+                block = 0U;
+                s_prle_info.psram_wrap_count++;
+            }
+            s_prle_psram_block_write_index = block;
+            hbprobe_la_prle_update_block_status_info();
+            found = true;
+            break;
+        }
+        block++;
+    }
+    if (!found) {
+        s_prle_psram_block_overflow_count++;
+        s_prle_info.psram_overflow++;
+        s_prle_block_direct_alloc_fail_count++;
+        hbprobe_la_prle_update_block_status_info();
+    }
+    portEXIT_CRITICAL(&s_la_state_lock);
+    return found;
+}
+
 static void hbprobe_la_prle_release_direct_output_block(uint32_t block_idx)
 {
     if (block_idx >= s_prle_psram_block_count ||
@@ -10994,7 +11346,9 @@ static bool hbprobe_la_prle_acquire_direct_output_stage(uint32_t block_idx,
                                                         uint32_t *frame_capacity)
 {
     if (stage_idx_out == NULL || frame_dst == NULL || frame_capacity == NULL ||
-        block_idx >= s_prle_psram_block_count ||
+        (block_idx >= s_prle_psram_block_count &&
+         !(HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS &&
+           block_idx == UINT32_MAX)) ||
         s_prle_output_stage_free_q == NULL ||
         s_prle_output_stage_bytes <= HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES) {
         return false;
@@ -11037,7 +11391,9 @@ static esp_err_t hbprobe_la_prle_submit_direct_output_stage(uint32_t stage_idx,
                                                             uint64_t sequence)
 {
     if (stage_idx >= HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT ||
-        block_idx >= s_prle_psram_block_count ||
+        (block_idx >= s_prle_psram_block_count &&
+         !(HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS &&
+           block_idx == UINT32_MAX)) ||
         s_prle_psram_block_state == NULL ||
         s_prle_output_stage_ready_q == NULL ||
         s_prle_output_stages[stage_idx].data == NULL ||
@@ -11047,6 +11403,22 @@ static esp_err_t hbprobe_la_prle_submit_direct_output_stage(uint32_t stage_idx,
     }
 
     hbprobe_la_prle_output_stage_t *stage = &s_prle_output_stages[stage_idx];
+    if (HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS &&
+        block_idx == UINT32_MAX) {
+        stage->block_idx = UINT32_MAX;
+        stage->payload_bytes = payload_bytes;
+        stage->frame_count = frame_count;
+        stage->flags = flags;
+        stage->write_offset = 0U;
+        stage->write_len = HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES + payload_bytes;
+        stage->sequence = sequence;
+        stage->final_chunk = true;
+        if (xQueueSend(s_prle_output_stage_ready_q, &stage_idx, 0) != pdTRUE) {
+            return ESP_ERR_NO_MEM;
+        }
+        return ESP_OK;
+    }
+
     hbprobe_la_prle_fill_block_header(stage->data, block_idx, payload_bytes,
                                       frame_count, flags, sequence);
     stage->block_idx = block_idx;
@@ -11055,6 +11427,7 @@ static esp_err_t hbprobe_la_prle_submit_direct_output_stage(uint32_t stage_idx,
     stage->flags = flags;
     stage->write_offset = 0U;
     stage->write_len = HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES + payload_bytes;
+    stage->sequence = sequence;
     stage->final_chunk = true;
 
     bool state_ok = false;
@@ -11099,7 +11472,7 @@ static void hbprobe_la_prle_note_direct_block_done(uint32_t worker,
                                                    uint32_t raw_mask,
                                                    uint32_t total_us,
                                                    uint32_t encode_us,
-                                                   uint32_t msync_us)
+                                                   uint32_t submit_us)
 {
     portENTER_CRITICAL(&s_la_state_lock);
     if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
@@ -11114,13 +11487,13 @@ static void hbprobe_la_prle_note_direct_block_done(uint32_t worker,
         }
     }
     s_prle_block_direct_frame_count++;
-    s_prle_block_direct_psram_us += msync_us;
-    if (msync_us > s_prle_block_direct_psram_max_us) {
-        s_prle_block_direct_psram_max_us = msync_us;
+    s_prle_block_direct_psram_us += submit_us;
+    if (submit_us > s_prle_block_direct_psram_max_us) {
+        s_prle_block_direct_psram_max_us = submit_us;
     }
-    s_prle_block_direct_msync_us += msync_us;
-    if (msync_us > s_prle_block_direct_msync_max_us) {
-        s_prle_block_direct_msync_max_us = msync_us;
+    s_prle_block_direct_msync_us += submit_us;
+    if (submit_us > s_prle_block_direct_msync_max_us) {
+        s_prle_block_direct_msync_max_us = submit_us;
     }
     s_prle_info.bytes_written += frame_len;
     s_prle_info.raw_bytes_encoded += raw_len;
@@ -11148,7 +11521,7 @@ static void hbprobe_la_prle_note_direct_block_done(uint32_t worker,
     if (raw_mask != 0U) {
         s_prle_info.raw_frame_count++;
     }
-    hbprobe_la_prle_note_time(total_us, encode_us, msync_us);
+    hbprobe_la_prle_note_time(total_us, encode_us, submit_us);
     portEXIT_CRITICAL(&s_la_state_lock);
 }
 
@@ -11168,7 +11541,194 @@ static void hbprobe_la_prle_note_direct_block_consumed(uint32_t worker)
     hbprobe_la_prle_note_direct_block_encoded();
 }
 
-static void hbprobe_la_prle_block_encode_task(void *arg)
+static bool hbprobe_la_prle_encoder_dma2d_enabled(void)
+{
+    return HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D &&
+           hbprobe_la_prle_block_worker_mode() &&
+           s_prle_dma2d_pool != NULL;
+}
+
+static void hbprobe_la_prle_worker_dma2d_record_result(uint32_t worker,
+                                                       uint32_t stage_idx,
+                                                       esp_err_t ret)
+{
+    if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
+        int64_t start_us = s_prle_worker_dma2d_start_us[worker];
+        uint32_t elapsed_us = start_us > 0 ?
+            (uint32_t)(esp_timer_get_time() - start_us) : 0U;
+        if (ret == ESP_OK) {
+            s_prle_info.dma2d_write_count++;
+            s_prle_info.dma2d_write_avg_us =
+                s_prle_info.dma2d_write_count ?
+                (uint32_t)(((uint64_t)s_prle_info.dma2d_write_avg_us *
+                            (s_prle_info.dma2d_write_count - 1U) +
+                            elapsed_us) /
+                           s_prle_info.dma2d_write_count) : elapsed_us;
+            if (elapsed_us > s_prle_info.dma2d_write_max_us) {
+                s_prle_info.dma2d_write_max_us = elapsed_us;
+            }
+        }
+        s_prle_info.dma2d_last_error = (uint32_t)ret;
+        s_prle_worker_dma2d_start_us[worker] = 0;
+        s_prle_worker_dma2d_len[worker] = 0U;
+    }
+    hbprobe_la_prle_note_writer_result(stage_idx, ret);
+}
+
+static esp_err_t hbprobe_la_prle_worker_dma2d_complete(uint32_t worker,
+                                                       TickType_t timeout_ticks,
+                                                       bool force_on_timeout)
+{
+    if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT ||
+        !s_prle_worker_dma2d_inflight[worker]) {
+        return ESP_OK;
+    }
+    esp_err_t ret = hbprobe_la_dma2d_m2m_wait_prepared(
+        s_prle_worker_dma2d_transaction[worker],
+        s_prle_worker_dma2d_done_sem[worker],
+        timeout_ticks, force_on_timeout);
+    if (ret == ESP_ERR_TIMEOUT && !force_on_timeout) {
+        return ret;
+    }
+    if (ret == ESP_ERR_TIMEOUT && force_on_timeout) {
+        hbprobe_la_dma_marker_end();
+    }
+    uint32_t stage_idx = s_prle_worker_dma2d_stage_idx[worker];
+    s_prle_worker_dma2d_stage_idx[worker] = UINT32_MAX;
+    s_prle_worker_dma2d_inflight[worker] = false;
+    hbprobe_la_prle_worker_dma2d_record_result(worker, stage_idx, ret);
+    return ret;
+}
+
+static inline void hbprobe_la_prle_worker_dma2d_poll(uint32_t worker)
+{
+    if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT &&
+        s_prle_worker_dma2d_inflight[worker]) {
+        (void)hbprobe_la_prle_worker_dma2d_complete(worker, 0, false);
+    }
+}
+
+static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
+                                                    uint32_t stage_idx,
+                                                    uint32_t payload_bytes,
+                                                    uint32_t frame_count,
+                                                    uint32_t flags,
+                                                    uint64_t sequence)
+{
+    if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT ||
+        stage_idx >= HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT ||
+        s_prle_worker_dma2d_inflight[worker] ||
+        s_prle_worker_dma2d_tx_desc[worker] == NULL ||
+        s_prle_worker_dma2d_rx_desc[worker] == NULL ||
+        s_prle_worker_dma2d_transaction[worker] == NULL ||
+        s_prle_worker_dma2d_done_sem[worker] == NULL) {
+        if (stage_idx < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT) {
+            hbprobe_la_prle_return_stage(stage_idx);
+        }
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    hbprobe_la_prle_output_stage_t *stage = &s_prle_output_stages[stage_idx];
+    if (stage->data == NULL ||
+        payload_bytes > s_prle_output_stage_bytes -
+            HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES) {
+        hbprobe_la_prle_return_stage(stage_idx);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t block_idx = UINT32_MAX;
+    if (!hbprobe_la_prle_acquire_direct_output_block_for_sequence(&block_idx,
+                                                                  sequence)) {
+        s_prle_info.last_error = (uint32_t)ESP_ERR_NO_MEM;
+        s_prle_info.psram_overflow++;
+        hbprobe_la_prle_return_stage(stage_idx);
+        return ESP_ERR_NO_MEM;
+    }
+
+    uint32_t block_flags = flags;
+    if (block_idx + 1U >= s_prle_psram_block_count) {
+        block_flags |= HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP;
+    }
+    hbprobe_la_prle_fill_block_header(stage->data, block_idx, payload_bytes,
+                                      frame_count, block_flags, sequence);
+    stage->block_idx = block_idx;
+    stage->payload_bytes = payload_bytes;
+    stage->frame_count = frame_count;
+    stage->flags = block_flags;
+    stage->write_offset = 0U;
+    stage->write_len = HBPROBE_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES + payload_bytes;
+    stage->sequence = sequence;
+    stage->final_chunk = true;
+    s_prle_info.psram_block_last_sequence_low = (uint32_t)sequence;
+    s_prle_info.psram_block_last_payload_bytes = payload_bytes;
+
+    bool state_ok = false;
+    portENTER_CRITICAL(&s_la_state_lock);
+    if (s_prle_psram_block_state[block_idx] ==
+        HBPROBE_LA_PRLE_PSRAM_BLOCK_FILLING) {
+        s_prle_psram_block_state[block_idx] =
+            HBPROBE_LA_PRLE_PSRAM_BLOCK_IN_FLIGHT;
+        s_prle_info.psram_block_filling = 0U;
+        state_ok = true;
+    } else {
+        s_prle_psram_block_header_error_count++;
+        s_prle_info.psram_overflow++;
+    }
+    hbprobe_la_prle_update_block_status_info();
+    portEXIT_CRITICAL(&s_la_state_lock);
+    if (!state_ok) {
+        hbprobe_la_prle_note_writer_result(stage_idx, ESP_ERR_INVALID_STATE);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    dma2d_descriptor_t *tx =
+        hbprobe_la_dma2d_desc_at(s_prle_worker_dma2d_tx_desc[worker], 0);
+    dma2d_descriptor_t *rx =
+        hbprobe_la_dma2d_desc_at(s_prle_worker_dma2d_rx_desc[worker], 0);
+    const uint32_t write_len = stage->write_len;
+    uint8_t *dst = s_prle_psram +
+        (size_t)block_idx * s_prle_psram_block_bytes + stage->write_offset;
+    hbprobe_la_dma2d_init_desc_linear(tx, NULL, stage->data, write_len, true);
+    hbprobe_la_dma2d_init_desc_linear(rx, NULL, dst, write_len, false);
+
+    (void)esp_cache_msync(stage->data, hbprobe_la_cache_sync_len(write_len),
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)esp_cache_msync(dst, hbprobe_la_cache_sync_len(write_len),
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)esp_cache_msync(s_prle_worker_dma2d_tx_desc[worker],
+                          HBPROBE_LA_CACHE_LINE_SIZE,
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)esp_cache_msync(s_prle_worker_dma2d_rx_desc[worker],
+                          HBPROBE_LA_CACHE_LINE_SIZE,
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+    dma2d_transfer_ability_t ability = {
+        .desc_burst_en = true,
+        .data_burst_length = 128,
+        .access_ext_mem = true,
+        .mb_size = DMA2D_MACRO_BLOCK_SIZE_NONE,
+    };
+    hbprobe_la_dma_marker_begin();
+    esp_err_t ret = hbprobe_la_dma2d_m2m_submit_prepared(
+        s_prle_dma2d_pool, (intptr_t)tx, (intptr_t)rx, &ability,
+        s_prle_worker_dma2d_transaction[worker],
+        &s_prle_worker_dma2d_wait_ctx[worker],
+        s_prle_worker_dma2d_done_sem[worker], true);
+    if (ret != ESP_OK) {
+        hbprobe_la_dma_marker_end();
+        hbprobe_la_prle_note_writer_result(stage_idx, ret);
+        s_prle_info.dma2d_last_error = (uint32_t)ret;
+        return ret;
+    }
+
+    s_prle_worker_dma2d_inflight[worker] = true;
+    s_prle_worker_dma2d_stage_idx[worker] = stage_idx;
+    s_prle_worker_dma2d_start_us[worker] = esp_timer_get_time();
+    s_prle_worker_dma2d_len[worker] = write_len;
+    return ESP_OK;
+}
+
+static HBPROBE_LA_PRLE_HOT_ATTR void hbprobe_la_prle_block_encode_task(void *arg)
 {
     const uint32_t worker = (uint32_t)(uintptr_t)arg;
     if (s_la_marker_split_worker_pins) {
@@ -11177,19 +11737,25 @@ static void hbprobe_la_prle_block_encode_task(void *arg)
     __atomic_add_fetch(&s_prle_block_worker_active_count, 1U,
                        __ATOMIC_RELAXED);
     while (true) {
-        uint32_t idx = 0U;
+        hbprobe_la_prle_worker_dma2d_poll(worker);
+        hbprobe_la_prle_block_work_item_t work_item = {
+            .idx = 0U,
+            .sequence = 0U,
+        };
         QueueHandle_t ready_q = worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT ?
             s_prle_block_ready_q[HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE ? 0U : worker] : NULL;
         if (ready_q == NULL ||
-            xQueueReceive(ready_q, &idx, pdMS_TO_TICKS(1)) != pdTRUE) {
+            xQueueReceive(ready_q, &work_item, pdMS_TO_TICKS(1)) != pdTRUE) {
             if (s_prle_encode_task_stop || s_prle_block_worker_stop) {
                 break;
             }
             continue;
         }
 
+        hbprobe_la_prle_worker_dma2d_poll(worker);
         hbprobe_la_worker_marker_set(worker);
         const int64_t total_start = esp_timer_get_time();
+        const uint32_t idx = work_item.idx;
         if (idx >= s_prle_direct_block_count ||
             s_prle_direct_payload == NULL ||
             s_prle_direct_block_bytes == 0U ||
@@ -11209,30 +11775,51 @@ static void hbprobe_la_prle_block_encode_task(void *arg)
         hbprobe_la_prle_hot_note_cycles(
             HBPROBE_LA_PRLE_HOT_RAW_MSYNC,
             esp_cpu_get_cycle_count() - msync_raw_start);
+        hbprobe_la_prle_worker_dma2d_poll(worker);
 
         uint32_t block_idx = UINT32_MAX;
-        uint64_t block_sequence = 0ULL;
-        if (!hbprobe_la_prle_acquire_direct_output_block(&block_idx,
-                                                         &block_sequence)) {
-            hbprobe_la_prle_request_stop_from_task();
-            hbprobe_la_prle_note_direct_block_consumed(worker);
-            hbprobe_la_worker_marker_clear(worker);
-            continue;
+        uint64_t block_sequence = work_item.sequence;
+        if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS) {
+            if (!hbprobe_la_prle_acquire_direct_output_block(&block_idx,
+                                                             &block_sequence)) {
+                hbprobe_la_prle_request_stop_from_task();
+                hbprobe_la_prle_note_direct_block_consumed(worker);
+                hbprobe_la_worker_marker_clear(worker);
+                continue;
+            }
         }
+        hbprobe_la_prle_worker_dma2d_poll(worker);
 
         uint32_t stage_idx = UINT32_MAX;
-        uint8_t *frame_dst = NULL;
-        uint32_t frame_capacity = 0U;
-        if (!hbprobe_la_prle_acquire_direct_output_stage(block_idx,
+        uint8_t *stage_frame_dst = NULL;
+        uint32_t stage_frame_capacity = 0U;
+        const bool scratch_encode =
+            HBPROBE_LA_PRLE_BLOCK_SCRATCH_ENCODE &&
+            worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT &&
+            s_prle_block_worker_scratch[worker] != NULL &&
+            s_prle_block_worker_scratch_bytes != 0U;
+        uint8_t *frame_dst = scratch_encode ?
+            s_prle_block_worker_scratch[worker] : NULL;
+        uint32_t frame_capacity = scratch_encode ?
+            s_prle_block_worker_scratch_bytes : 0U;
+        if (!scratch_encode &&
+            !hbprobe_la_prle_acquire_direct_output_stage(block_idx,
                                                          &stage_idx,
-                                                         &frame_dst,
-                                                         &frame_capacity)) {
-            hbprobe_la_prle_release_direct_output_block(block_idx);
+                                                         &stage_frame_dst,
+                                                         &stage_frame_capacity)) {
+            if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS) {
+                hbprobe_la_prle_release_direct_output_block(block_idx);
+            }
             s_prle_info.psram_overflow++;
             hbprobe_la_prle_note_direct_block_consumed(worker);
             hbprobe_la_worker_marker_clear(worker);
             continue;
         }
+        if (!scratch_encode) {
+            frame_dst = stage_frame_dst;
+            frame_capacity = stage_frame_capacity;
+        }
+        hbprobe_la_prle_worker_dma2d_poll(worker);
 
         uint32_t frame_len = 0U;
         uint32_t rle_mask = 0U;
@@ -11263,32 +11850,86 @@ static void hbprobe_la_prle_block_encode_task(void *arg)
 #endif
         const uint32_t encode_us =
             (uint32_t)(esp_timer_get_time() - encode_start);
+        hbprobe_la_prle_worker_dma2d_poll(worker);
         if (!ok || frame_len == 0U || frame_len > frame_capacity) {
-            hbprobe_la_prle_return_stage(stage_idx);
-            hbprobe_la_prle_release_direct_output_block(block_idx);
+            if (stage_idx != UINT32_MAX) {
+                hbprobe_la_prle_return_stage(stage_idx);
+            }
+            if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS) {
+                hbprobe_la_prle_release_direct_output_block(block_idx);
+            }
             s_prle_info.encode_overflow++;
             hbprobe_la_prle_note_direct_block_consumed(worker);
             hbprobe_la_worker_marker_clear(worker);
             continue;
         }
 
+        if (scratch_encode) {
+            if (!hbprobe_la_prle_acquire_direct_output_stage(block_idx,
+                                                             &stage_idx,
+                                                             &stage_frame_dst,
+                                                             &stage_frame_capacity)) {
+                if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS) {
+                    hbprobe_la_prle_release_direct_output_block(block_idx);
+                }
+                s_prle_info.psram_overflow++;
+                hbprobe_la_prle_note_direct_block_consumed(worker);
+                hbprobe_la_worker_marker_clear(worker);
+                continue;
+            }
+            if (frame_len > stage_frame_capacity) {
+                hbprobe_la_prle_return_stage(stage_idx);
+                if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS) {
+                    hbprobe_la_prle_release_direct_output_block(block_idx);
+                }
+                s_prle_info.encode_overflow++;
+                hbprobe_la_prle_note_direct_block_consumed(worker);
+                hbprobe_la_worker_marker_clear(worker);
+                continue;
+            }
+            const uint32_t copy_start = esp_cpu_get_cycle_count();
+            memcpy(stage_frame_dst, frame_dst, frame_len);
+            hbprobe_la_prle_hot_note_cycles(HBPROBE_LA_PRLE_HOT_STAGE_COPY,
+                                            esp_cpu_get_cycle_count() - copy_start);
+        }
+
         uint32_t flags = HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_FINAL;
-        if (block_idx + 1U >= s_prle_psram_block_count) {
+        if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS &&
+            block_idx + 1U >= s_prle_psram_block_count) {
             flags |= HBPROBE_LA_PRLE_PSRAM_BLOCK_FLAG_WRAP;
         }
         if (!s_la_marker_split_worker_pins) {
             hbprobe_la_marker_set(HBPROBE_LA_MARKER_STOP_LATENCY);
         }
         const int64_t queue_start = esp_timer_get_time();
-        esp_err_t queue_ret = hbprobe_la_prle_submit_direct_output_stage(
-            stage_idx, block_idx, frame_len, 1U, flags, block_sequence);
+        esp_err_t queue_ret = ESP_OK;
+        bool dma_start_attempted = false;
+        if (hbprobe_la_prle_encoder_dma2d_enabled()) {
+            if (s_prle_worker_dma2d_inflight[worker]) {
+                queue_ret = hbprobe_la_prle_worker_dma2d_complete(
+                    worker, pdMS_TO_TICKS(2), false);
+            }
+            if (queue_ret == ESP_OK) {
+                dma_start_attempted = true;
+                queue_ret = hbprobe_la_prle_worker_dma2d_start(
+                    worker, stage_idx, frame_len, 1U, flags, block_sequence);
+            }
+        } else {
+            queue_ret = hbprobe_la_prle_submit_direct_output_stage(
+                stage_idx, block_idx, frame_len, 1U, flags, block_sequence);
+        }
         const uint32_t queue_us = (uint32_t)(esp_timer_get_time() - queue_start);
         if (queue_ret != ESP_OK) {
             if (!s_la_marker_split_worker_pins) {
                 hbprobe_la_marker_clear(HBPROBE_LA_MARKER_STOP_LATENCY);
             }
-            hbprobe_la_prle_return_stage(stage_idx);
-            hbprobe_la_prle_release_direct_output_block(block_idx);
+            if (!hbprobe_la_prle_encoder_dma2d_enabled() ||
+                !dma_start_attempted) {
+                hbprobe_la_prle_return_stage(stage_idx);
+            }
+            if (!HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS) {
+                hbprobe_la_prle_release_direct_output_block(block_idx);
+            }
             s_prle_info.last_error = (uint32_t)queue_ret;
             s_prle_info.psram_overflow++;
             hbprobe_la_prle_note_direct_block_consumed(worker);
@@ -11311,6 +11952,10 @@ static void hbprobe_la_prle_block_encode_task(void *arg)
         (void)sample_count;
     }
 
+    if (hbprobe_la_prle_encoder_dma2d_enabled()) {
+        (void)hbprobe_la_prle_worker_dma2d_complete(
+            worker, pdMS_TO_TICKS(1000), true);
+    }
     hbprobe_la_worker_marker_release(worker);
     if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
         s_prle_block_workers[worker] = NULL;
@@ -13034,6 +13679,38 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
                             s_prle_dma2d_done_sem != NULL,
                             ESP_ERR_NO_MEM, TAG,
                             "no PRLE DMA2D transaction memory");
+        if (block_worker_mode && HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D) {
+            for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT; i++) {
+                s_prle_worker_dma2d_tx_desc[i] =
+                    heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                             HBPROBE_LA_CACHE_LINE_SIZE,
+                                             MALLOC_CAP_INTERNAL |
+                                             MALLOC_CAP_DMA |
+                                             MALLOC_CAP_8BIT);
+                s_prle_worker_dma2d_rx_desc[i] =
+                    heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                             HBPROBE_LA_CACHE_LINE_SIZE,
+                                             MALLOC_CAP_INTERNAL |
+                                             MALLOC_CAP_DMA |
+                                             MALLOC_CAP_8BIT);
+                s_prle_worker_dma2d_transaction[i] =
+                    heap_caps_calloc(1,
+                                     sizeof(*s_prle_worker_dma2d_transaction[i]) +
+                                     SIZEOF_DMA2D_TRANS_T,
+                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+                s_prle_worker_dma2d_done_sem[i] = xSemaphoreCreateBinary();
+                ESP_RETURN_ON_FALSE(s_prle_worker_dma2d_tx_desc[i] != NULL &&
+                                    s_prle_worker_dma2d_rx_desc[i] != NULL &&
+                                    s_prle_worker_dma2d_transaction[i] != NULL &&
+                                    s_prle_worker_dma2d_done_sem[i] != NULL,
+                                    ESP_ERR_NO_MEM, TAG,
+                                    "no PRLE worker DMA2D memory");
+                s_prle_worker_dma2d_stage_idx[i] = UINT32_MAX;
+                s_prle_worker_dma2d_inflight[i] = false;
+                s_prle_worker_dma2d_start_us[i] = 0;
+                s_prle_worker_dma2d_len[i] = 0U;
+            }
+        }
         dma2d_pool_config_t pool_config = {
             .pool_id = 0,
             .intr_priority = 0,
@@ -13141,6 +13818,28 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
         vSemaphoreDelete(s_prle_dma2d_done_sem);
         s_prle_dma2d_done_sem = NULL;
     }
+    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
+        heap_caps_free(s_prle_worker_dma2d_tx_desc[i]);
+        heap_caps_free(s_prle_worker_dma2d_rx_desc[i]);
+        heap_caps_free(s_prle_worker_dma2d_transaction[i]);
+        s_prle_worker_dma2d_tx_desc[i] = NULL;
+        s_prle_worker_dma2d_rx_desc[i] = NULL;
+        s_prle_worker_dma2d_transaction[i] = NULL;
+        if (s_prle_worker_dma2d_done_sem[i] != NULL) {
+            vSemaphoreDelete(s_prle_worker_dma2d_done_sem[i]);
+            s_prle_worker_dma2d_done_sem[i] = NULL;
+        }
+        s_prle_worker_dma2d_wait_ctx[i].done_sem = NULL;
+        s_prle_worker_dma2d_inflight[i] = false;
+        s_prle_worker_dma2d_stage_idx[i] = UINT32_MAX;
+        s_prle_worker_dma2d_start_us[i] = 0;
+        s_prle_worker_dma2d_len[i] = 0U;
+    }
+    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
+        heap_caps_free(s_prle_block_worker_scratch[i]);
+        s_prle_block_worker_scratch[i] = NULL;
+    }
+    s_prle_block_worker_scratch_bytes = 0U;
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT; i++) {
         if (!hbprobe_la_prle_output_stage_ptr_is_static(s_prle_output_stages[i].data)) {
             heap_caps_free(s_prle_output_stages[i].data);
@@ -13252,7 +13951,7 @@ static esp_err_t hbprobe_la_prle_bench_reset_queues(void)
         if (s_prle_block_ready_q[i] == NULL) {
             s_prle_block_ready_q[i] =
                 xQueueCreate(HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_COUNT,
-                             sizeof(uint32_t));
+                             sizeof(hbprobe_la_prle_block_work_item_t));
         }
     }
     ESP_RETURN_ON_FALSE(s_prle_raw_free_q && s_prle_raw_ready_q &&
@@ -13288,11 +13987,13 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
                         TAG, "wait USB idle failed");
     hbprobe_la_release_usb_buffers();
     hbprobe_la_release_capture_buffers();
+    hbprobe_la_prle_bench_release_buffers();
     const bool direct_mode = hbprobe_la_prle_direct_mode();
     s_la_marker_split_worker_pins =
         direct_mode && hbprobe_la_prle_block_worker_mode();
     esp_err_t prep_ret = hbprobe_la_prle_bench_alloc_buffers();
     if (prep_ret != ESP_OK) {
+        s_prle_info.last_error = (uint32_t)prep_ret;
         hbprobe_la_prle_bench_release_buffers();
         ESP_LOGE(TAG, "alloc PRLE benchmark buffers failed: 0x%08" PRIx32,
                  (uint32_t)prep_ret);
@@ -13300,6 +14001,7 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
     }
     prep_ret = hbprobe_la_prle_bench_reset_queues();
     if (prep_ret != ESP_OK) {
+        s_prle_info.last_error = (uint32_t)prep_ret;
         hbprobe_la_prle_bench_release_buffers();
         return prep_ret;
     }
@@ -13317,6 +14019,7 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
     s_prle_info.psram_buffer_bytes = s_prle_psram_bytes;
     prep_ret = hbprobe_la_prle_configure_psram_segments();
     if (prep_ret != ESP_OK) {
+        s_prle_info.last_error = (uint32_t)prep_ret;
         hbprobe_la_prle_bench_release_buffers();
         return prep_ret;
     }
@@ -13342,16 +14045,21 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
         hbprobe_la_prle_bench_release_buffers();
         return ret;
     }
-    prep_ret = hbprobe_la_prle_start_psram_writer();
-    if (prep_ret != ESP_OK) {
-        s_prle_info.last_error = (uint32_t)prep_ret;
-        hbprobe_la_prle_bench_start_failure_cleanup();
-        return prep_ret;
+    if (!(direct_mode && hbprobe_la_prle_block_worker_mode() &&
+          HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D)) {
+        prep_ret = hbprobe_la_prle_start_psram_writer();
+        if (prep_ret != ESP_OK) {
+            s_prle_info.last_error = (uint32_t)prep_ret;
+            hbprobe_la_prle_bench_start_failure_cleanup();
+            return prep_ret;
+        }
     }
+    s_prle_encode_task_stop = false;
     if (!direct_mode) {
         prep_ret = hbprobe_la_word_rle_ensure_prod_workers() ?
             ESP_OK : ESP_ERR_NO_MEM;
         if (prep_ret != ESP_OK) {
+            s_prle_info.last_error = (uint32_t)prep_ret;
             hbprobe_la_prle_bench_release_buffers();
             return prep_ret;
         }
@@ -13359,6 +14067,7 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
         prep_ret = hbprobe_la_prle_start_block_workers() ?
             ESP_OK : ESP_ERR_NO_MEM;
         if (prep_ret != ESP_OK) {
+            s_prle_info.last_error = (uint32_t)prep_ret;
             hbprobe_la_prle_bench_release_buffers();
             return prep_ret;
         }
@@ -13366,6 +14075,7 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
         prep_ret = hbprobe_la_prle_ensure_pair_workers() ?
             ESP_OK : ESP_ERR_NO_MEM;
         if (prep_ret != ESP_OK) {
+            s_prle_info.last_error = (uint32_t)prep_ret;
             hbprobe_la_prle_bench_release_buffers();
             return prep_ret;
         }
@@ -13381,7 +14091,6 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
 
     s_prle_stop_requested = false;
     s_prle_stop_completed = false;
-    s_prle_encode_task_stop = false;
     s_sample_rate_hz = sample_rate_hz;
     s_channel_mask = s_prle_info.channel_mask;
     s_sequence = 0;

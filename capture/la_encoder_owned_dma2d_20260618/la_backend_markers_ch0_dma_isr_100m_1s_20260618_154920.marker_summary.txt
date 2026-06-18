@@ -1,0 +1,15 @@
+sr=capture\la_encoder_owned_dma2d_20260618\la_backend_markers_ch0_dma_isr_100m_1s_20260618_154920.sr
+samplerate=100 MHz (100000000 Hz)
+samples=99999790
+mapping: CH0=DMA2D hardware in-flight (submit high, ISR low), CH1=worker0 active, CH2=backlog/watermark, CH3=worker1 active
+CH0: pulses=2183 high_total_us=108569.780 duty=10.857% min/median/avg/max_us=38.530/44.730/49.734/3490.530
+CH0: top_high_pulses=0:3490.530us, 997991:448.250us, 1109366:104.530us, 33678504:103.720us, 25965228:101.580us
+CH1: pulses=1119 high_total_us=626373.100 duty=62.637% min/median/avg/max_us=122.500/553.270/559.761/1114.770
+CH1: top_high_pulses=927876:1114.770us, 59050517:723.520us, 82534088:722.620us, 66585017:717.200us, 35128754:704.570us
+CH2: pulses=2016 high_total_us=561290.920 duty=56.129% min/median/avg/max_us=35.840/255.545/278.418/3027.350
+CH2: top_high_pulses=970162:3027.350us, 97948084:826.530us, 4822943:810.890us, 33531251:808.360us, 73840406:807.990us
+CH3: pulses=1118 high_total_us=797619.350 duty=79.762% min/median/avg/max_us=537.350/706.335/713.434/1472.330
+CH3: top_high_pulses=970770:1472.330us, 89835631:870.380us, 38451616:868.840us, 14528607:867.820us, 99765888:866.540us
+overlap CH0&CH1: both_us=83761.550 pct_of_CH0=77.150% pct_of_CH1=13.372%
+overlap CH0&CH2: both_us=99428.970 pct_of_CH0=91.581% pct_of_CH2=17.714%
+overlap CH0&CH3: both_us=85975.430 pct_of_CH0=79.189% pct_of_CH3=10.779%
