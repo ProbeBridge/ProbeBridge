@@ -4227,7 +4227,7 @@ def la_validate_counter(args):
         time.sleep(max(0.0, args.pattern_settle_seconds))
 
         raw_args = argparse.Namespace(**vars(args))
-        raw_args.trigger = "none"
+        raw_args.trigger = args.trigger
         raw_args.read_window = "first"
         raw_args.read_all = True
         raw_args.output = raw_path
@@ -4264,7 +4264,14 @@ def la_validate_counter(args):
         int(status.get("raw_mem_buffer_overflow") or 0) == 0 and
         bool(result.get("readback_safe"))
     )
-    ok = bool(validation["ok"] and status_ok)
+    trigger_ok = True
+    if args.trigger == "gpio":
+        trigger_ok = (
+            int(status.get("gpio_trigger_count") or 0) > 0 and
+            int(status.get("gpio_trigger_stop_requested") or 0) == 1 and
+            int(status.get("gpio_trigger_stop_completed") or 0) == 1
+        )
+    ok = bool(validation["ok"] and status_ok and trigger_ok)
     dsl_path = os.path.splitext(sr_path)[0] + ".dsl"
     summary = {
         "command": "la-validate-counter",
@@ -4284,6 +4291,7 @@ def la_validate_counter(args):
         "pattern_info": pattern_info,
         "validation": validation,
         "status_ok": status_ok,
+        "trigger_ok": trigger_ok,
         "ok": ok,
     }
     write_capture_summary_json(summary_path, summary)
@@ -4306,6 +4314,10 @@ def la_validate_counter(args):
         f"rx_overflow={status.get('rx_overflow')}",
         f"edata_oor={status.get('raw_mem_edata_out_of_range_count')}",
         f"readback_safe={int(bool(result.get('readback_safe')))}",
+        f"trigger={args.trigger}",
+        f"trigger_count={status.get('gpio_trigger_count')}",
+        f"trigger_stop={status.get('gpio_trigger_stop_requested')}/"
+        f"{status.get('gpio_trigger_stop_completed')}",
         f"ok={int(ok)}",
     )
     print(
