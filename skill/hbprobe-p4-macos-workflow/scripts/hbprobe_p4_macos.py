@@ -23,6 +23,7 @@ HBPROBE_DIR = REPO / "code" / "hbprobe"
 BULK = HBPROBE_DIR / "tools" / "hbprobe_bulk.py"
 COUNTER_ANALYZER = REPO / "skill" / "la_counter_gap_analyze.py"
 IDF_EXPORT = Path("/Users/franklong/esp/esp-idf/export.sh")
+SDKCONFIG = HBPROBE_DIR / "sdkconfig"
 
 GPIO_STRAP_REG = 0x500E0038
 LP_SYSTEM_REG_SYS_CTRL_REG = 0x50110008
@@ -67,6 +68,25 @@ def run_idf_shell(command: str, *, cwd: Path = HBPROBE_DIR, check: bool = True) 
         fail(f"IDF export script not found: {IDF_EXPORT}")
     script = f"set -e; . {shlex.quote(str(IDF_EXPORT))} >/tmp/hb_idf_export.log; {command}"
     return run_print(["zsh", "-lc", script], cwd=cwd, check=check)
+
+
+def require_hbprobe_sdkconfig() -> None:
+    if not SDKCONFIG.exists():
+        return
+    text = SDKCONFIG.read_text(errors="replace")
+    required = (
+        "CONFIG_ESP_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y",
+        "CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y",
+    )
+    missing = [name for name in required if name not in text]
+    if not missing:
+        return
+    missing_text = ", ".join(missing)
+    fail(
+        f"{SDKCONFIG} is a local generated file and is missing {missing_text}. "
+        "HBProbe LA PRLE static buffers must live in PSRAM; regenerate sdkconfig "
+        "from sdkconfig.defaults or enable external BSS before build/flash."
+    )
 
 
 def bulk_cmd(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -238,11 +258,13 @@ def force_reboot_to_app(args: argparse.Namespace) -> None:
 
 
 def build_cmd(args: argparse.Namespace) -> int:
+    require_hbprobe_sdkconfig()
     run_idf_shell("idf.py build", cwd=HBPROBE_DIR)
     return 0
 
 
 def flash_current_cmd(args: argparse.Namespace) -> int:
+    require_hbprobe_sdkconfig()
     if status_cmd(args) == 0:
         bulk_cmd(["boot-rom", "--timeout-ms", str(args.timeout_ms)])
         time.sleep(1.0)
