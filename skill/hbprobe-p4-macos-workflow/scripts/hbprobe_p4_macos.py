@@ -806,6 +806,69 @@ def counter16_clocked_capture_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def gray16_trigger_capture_cmd(args: argparse.Namespace) -> int:
+    if args.reset_first:
+        force_reboot_to_app(args)
+    elif status_cmd(args) != 0:
+        reset_to_app_cmd(args)
+
+    rates = [int(item.strip()) for item in str(args.sample_rate_hz).split(",") if item.strip()]
+    if not rates:
+        fail("--sample-rate-hz did not contain any rate")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = REPO / "capture" / "la_gray16_trigger_20260619"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for rate in rates:
+        prefix = args.prefix
+        if prefix:
+            prefix = f"{prefix}_{rate // 1000000}msps" if len(rates) > 1 else prefix
+        else:
+            prefix = f"gray16_trigger_{rate // 1000000}msps_{stamp}"
+        raw = out_dir / f"{prefix}.raw"
+        sr = out_dir / f"{prefix}.sr"
+        summary = out_dir / f"{prefix}.json"
+
+        result = bulk_cmd([
+            "la-validate-counter",
+            "--counter-kind", "gray16",
+            "--sample-rate", str(rate),
+            "--seconds", str(args.seconds),
+            "--payload-bytes", str(args.payload_bytes),
+            "--rx-bytes", str(args.rx_bytes),
+            "--trigger", "gpio",
+            "--trigger-channel", str(args.trigger_channel),
+            "--edge", args.edge,
+            "--pre-samples", str(args.pre_samples),
+            "--post-samples", str(args.post_samples),
+            "--trigger-search-margin-samples", str(args.trigger_search_margin_samples),
+            "--timeout-ms", str(args.timeout_ms),
+            "--output", str(raw),
+            "--sr-output", str(sr),
+            "--summary-json", str(summary),
+            "--quiet",
+        ], check=False)
+        results.append({
+            "sample_rate_hz": rate,
+            "returncode": result.returncode,
+            "raw": str(raw),
+            "sr": str(sr),
+            "dsl": str(sr.with_suffix(".dsl")),
+            "summary": str(summary),
+            "trigger_summary": str(raw.with_name(raw.stem + "_trigger.json")),
+        })
+        if result.returncode != 0:
+            fail(f"gray16 trigger validation failed at {rate} Hz", code=result.returncode)
+
+    sweep = out_dir / f"gray16_trigger_sweep_{stamp}.json"
+    sweep.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n",
+                     encoding="utf-8")
+    print(f"gray16-trigger-sweep={sweep}")
+    print("gray16 trigger validation PASS")
+    return 0
+
+
 def pwm_gap_check_cmd(args: argparse.Namespace) -> int:
     if args.reset_first:
         force_reboot_to_app(args)
@@ -945,6 +1008,27 @@ def build_parser() -> argparse.ArgumentParser:
     clocked.set_defaults(reset_first=True)
     clocked.add_argument("--prefix")
     clocked.set_defaults(func=counter16_clocked_capture_cmd)
+
+    trigger = sub.add_parser("gray16-trigger-capture",
+                             help="run Gray16 direct raw-buffer capture with D15 GPIO coarse trigger and PC trigger window")
+    trigger.add_argument("--sample-rate-hz", "--sample-rate", dest="sample_rate_hz",
+                         default="10000000,20000000,40000000",
+                         help="single rate or comma-separated rates")
+    trigger.add_argument("--seconds", type=float, default=0.1)
+    trigger.add_argument("--payload-bytes", type=int, default=4 * 1024 * 1024)
+    trigger.add_argument("--rx-bytes", type=int, choices=(4096, 8192, 16384, 32768),
+                         default=32768)
+    trigger.add_argument("--trigger-channel", type=int, default=15)
+    trigger.add_argument("--edge", choices=("rising", "falling", "either"),
+                         default="either")
+    trigger.add_argument("--pre-samples", type=int, default=1024)
+    trigger.add_argument("--post-samples", type=int, default=4096)
+    trigger.add_argument("--trigger-search-margin-samples", type=int, default=4096)
+    trigger.add_argument("--no-reset-first", dest="reset_first", action="store_false",
+                         help="do not reboot to a clean app before capture")
+    trigger.set_defaults(reset_first=True)
+    trigger.add_argument("--prefix")
+    trigger.set_defaults(func=gray16_trigger_capture_cmd)
 
     pwm_gap = sub.add_parser("pwm-gap-check", help="run PWM raw-buffer capture and check D2/D3 continuity")
     pwm_gap.add_argument("--base-hz", type=int, default=20_000_000)

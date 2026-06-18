@@ -118,6 +118,19 @@ with an oversampling clock.
 
 This command reboots the P4 back to the app first by default. That is intentional: direct raw-buffer setup needs a clean internal DMA heap, and earlier LA/PRLE runs can leave the heap fragmented enough to make the setup fail before sampling. The default payload is larger than the target so late callbacks after the target do not overwrite the logical readback window. Avoid using an 8MB direct payload for this quick check until the no-callback large-descriptor case is investigated.
 
+Run D15 coarse-trigger plus PC-side sample-accurate Gray16 window extraction:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py gray16-trigger-capture
+```
+
+This sweeps 10/20/40MS/s by default. It uses D15 / LA15 as the GPIO coarse
+trigger, direct PSRAM raw-buffer capture, reads back the bounded raw window, and
+writes full and trigger-cropped `.raw`, `.sr`, `.dsl`, and `.json` files under
+`capture/`. The PC-side trigger search scans decoded samples from the beginning
+of readback, but uses the firmware GPIO byte snapshot to ignore early pre-arm
+edges on periodic D15/Gray signals.
+
 ## Interpretation Notes
 
 - `pwm-gap-check` analyzes D2/D3 rather than D0/D1 because D0 is at the 40MS/s Nyquist edge with a 20MHz source.

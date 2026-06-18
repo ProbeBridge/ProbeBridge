@@ -3419,6 +3419,213 @@ def iter_16x4_group_major_words(raw):
             yield word
 
 
+def words_to_sigrok_logic(words):
+    logic = bytearray(len(words) * 2)
+    out = 0
+    for word in words:
+        word &= 0xFFFF
+        logic[out] = word & 0xFF
+        logic[out + 1] = (word >> 8) & 0xFF
+        out += 2
+    return bytes(logic)
+
+
+def pack_16x4_words_to_group_major(words):
+    out = bytearray(((len(words) + 3) // 4) * 8)
+    for sample_index, word in enumerate(words):
+        phase = sample_index & 3
+        group_offset = (sample_index >> 2) * 8
+        word &= 0xFFFF
+        for pair in range(8):
+            if word & (1 << (pair * 2)):
+                out[group_offset + pair] |= 1 << phase
+            if word & (1 << (pair * 2 + 1)):
+                out[group_offset + pair] |= 1 << (phase + 4)
+    return bytes(out)
+
+
+def iter_trigger_edge_samples(words, channel, edge):
+    if channel < 0 or channel >= 16:
+        raise ValueError("--trigger-channel must be 0..15")
+    if edge not in ("rising", "falling", "either"):
+        raise ValueError("--edge must be rising, falling, or either")
+    prev = None
+    mask = 1 << channel
+    for sample_index, word in enumerate(words):
+        level = 1 if (word & mask) else 0
+        if prev is not None and level != prev:
+            if edge == "either":
+                yield sample_index
+            elif edge == "rising" and prev == 0 and level == 1:
+                yield sample_index
+            elif edge == "falling" and prev == 1 and level == 0:
+                yield sample_index
+        prev = level
+
+
+def find_trigger_edge_sample(words, channel, edge):
+    return next(iter_trigger_edge_samples(words, channel, edge), None)
+
+
+def select_trigger_edge_sample(words, channel, edge, firmware_snapshot_sample,
+                               pre_samples, search_margin_samples):
+    search_start_sample = 0
+    if firmware_snapshot_sample > 0:
+        search_start_sample = max(
+            0,
+            int(firmware_snapshot_sample) -
+            max(0, int(pre_samples)) -
+            max(0, int(search_margin_samples)),
+        )
+
+    first_edge_sample = None
+    selected_sample = None
+    selected_by = "not-found"
+    closest_sample = None
+    closest_distance = None
+    edge_count_scanned = 0
+
+    for sample_index in iter_trigger_edge_samples(words, channel, edge):
+        edge_count_scanned += 1
+        if first_edge_sample is None:
+            first_edge_sample = sample_index
+        if firmware_snapshot_sample > 0:
+            distance = abs(sample_index - int(firmware_snapshot_sample))
+            if closest_distance is None or distance < closest_distance:
+                closest_distance = distance
+                closest_sample = sample_index
+            if sample_index >= search_start_sample:
+                selected_sample = sample_index
+                selected_by = "snapshot-window-first"
+                break
+        else:
+            selected_sample = sample_index
+            selected_by = "first"
+            break
+
+    if selected_sample is None and firmware_snapshot_sample > 0 and closest_sample is not None:
+        selected_sample = closest_sample
+        selected_by = "snapshot-closest-fallback"
+    elif selected_sample is None and first_edge_sample is not None:
+        selected_sample = first_edge_sample
+        selected_by = "first-fallback"
+
+    return selected_sample, {
+        "first_edge_sample": first_edge_sample,
+        "closest_edge_sample": closest_sample,
+        "closest_edge_delta_samples": (
+            None if closest_distance is None else int(closest_distance)
+        ),
+        "edge_count_scanned": int(edge_count_scanned),
+        "search_start_sample": int(search_start_sample),
+        "selected_by": selected_by,
+    }
+
+
+def write_trigger_window_outputs(raw, status, args, base_raw_path):
+    if args.trigger != "gpio" or not args.trigger_sample_search:
+        return None
+    if not raw:
+        return {
+            "ok": False,
+            "reason": "no-raw-readback",
+        }
+    if args.raw_layout is not None and args.raw_layout != "16x4":
+        return {
+            "ok": False,
+            "reason": "trigger-search-supports-16x4-only",
+        }
+
+    words = list(iter_16x4_group_major_words(raw))
+    firmware_snapshot_sample = int(status.get("gpio_trigger_bytes_snapshot") or 0) // 2
+    trigger_sample, selection = select_trigger_edge_sample(
+        words,
+        args.trigger_channel,
+        args.edge,
+        firmware_snapshot_sample,
+        args.pre_samples,
+        args.trigger_search_margin_samples,
+    )
+    if trigger_sample is None:
+        info = {
+            "ok": False,
+            "reason": "trigger-edge-not-found",
+            "sample_count": len(words),
+            "trigger_channel": args.trigger_channel,
+            "edge": args.edge,
+            **selection,
+        }
+        print("trigger-window:", info)
+        return info
+
+    pre_samples = max(0, int(args.pre_samples))
+    post_samples = max(0, int(args.post_samples))
+    start_sample = max(0, trigger_sample - pre_samples)
+    end_sample = min(len(words), trigger_sample + post_samples)
+    if end_sample <= start_sample:
+        end_sample = min(len(words), trigger_sample + 1)
+    window_words = words[start_sample:end_sample]
+
+    stem = os.path.splitext(base_raw_path)[0] if base_raw_path else (
+        f"capture/hb_trigger_ch{args.trigger_channel}_"
+        f"{int(args.sample_rate_hz) // 1000}k_{time.strftime('%Y%m%d_%H%M%S')}"
+    )
+    trigger_raw_path = waveform_output_path(stem + "_trigger.raw")
+    trigger_sr_path = waveform_output_path(stem + "_trigger.sr")
+    trigger_json_path = waveform_output_path(stem + "_trigger.json")
+    trigger_raw = pack_16x4_words_to_group_major(window_words)
+    trigger_logic = words_to_sigrok_logic(window_words)
+    ensure_output_parent_dir(trigger_raw_path)
+    with open(trigger_raw_path, "wb") as f:
+        f.write(trigger_raw)
+    trigger_sr_path = write_sigrok_sr(trigger_sr_path, trigger_logic,
+                                      args.sample_rate_hz, 16)
+    trigger_dsl_path = os.path.splitext(trigger_sr_path)[0] + ".dsl"
+    info = {
+        "ok": True,
+        "trigger_channel": int(args.trigger_channel),
+        "edge": args.edge,
+        "trigger_sample_index": int(trigger_sample),
+        "window_start_sample": int(start_sample),
+        "window_end_sample": int(end_sample),
+        "window_sample_count": len(window_words),
+        "trigger_sample_in_window": int(trigger_sample - start_sample),
+        "pre_requested": pre_samples,
+        "post_requested": post_samples,
+        "pre_available": int(trigger_sample - start_sample),
+        "post_available": int(end_sample - trigger_sample),
+        "firmware_bytes_snapshot": int(status.get("gpio_trigger_bytes_snapshot") or 0),
+        "firmware_snapshot_sample_estimate": firmware_snapshot_sample,
+        "firmware_snapshot_delta_samples": int(trigger_sample - firmware_snapshot_sample),
+        "trigger_search_margin_samples": int(args.trigger_search_margin_samples),
+        **selection,
+        "raw_output": trigger_raw_path,
+        "sr_output": trigger_sr_path,
+        "dsl_output": trigger_dsl_path if os.path.exists(trigger_dsl_path) else "",
+        "raw_bytes": len(trigger_raw),
+    }
+    write_capture_summary_json(trigger_json_path, info)
+    print(
+        "trigger-window:",
+        f"channel={info['trigger_channel']}",
+        f"edge={info['edge']}",
+        f"sample={info['trigger_sample_index']}",
+        f"window={info['window_start_sample']}..{info['window_end_sample']}",
+        f"trigger_in_window={info['trigger_sample_in_window']}",
+        f"pre={info['pre_available']}/{info['pre_requested']}",
+        f"post={info['post_available']}/{info['post_requested']}",
+        f"firmware_snapshot_sample={info['firmware_snapshot_sample_estimate']}",
+        f"delta_samples={info['firmware_snapshot_delta_samples']}",
+        f"selected_by={info['selected_by']}",
+        f"search_start={info['search_start_sample']}",
+        f"first_edge={info['first_edge_sample']}",
+        f"raw={trigger_raw_path}",
+        f"sr={trigger_sr_path}",
+        f"dsl={info['dsl_output']}",
+    )
+    return info
+
+
 def gray16_to_binary(value):
     value &= 0xFFFF
     value ^= value >> 8
@@ -3997,6 +4204,7 @@ def la_capture_raw_buffer(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     if args.trigger not in ("none", "gpio"):
         raise SystemExit("la-capture-raw-buffer requires --trigger none or gpio")
+    trigger_window_requested = args.trigger == "gpio" and args.trigger_sample_search
     payload_bytes = int(args.payload_bytes)
     if payload_bytes <= 0:
         raise SystemExit("--payload-bytes must be positive")
@@ -4029,8 +4237,11 @@ def la_capture_raw_buffer(args):
     try:
         ctrl_la_raw_mem_start(dev, "direct-psram-dma", args.sample_rate_hz, args.timeout_ms)
         if args.trigger == "gpio":
+            trigger_stop_post_samples = max(0, int(args.post_samples))
+            if trigger_window_requested:
+                trigger_stop_post_samples += 2 * max(0, int(args.trigger_search_margin_samples))
             ctrl_la_gpio_trigger_set_post_bytes(
-                dev, max(0, int(args.post_samples)) * bytes_per_sample
+                dev, trigger_stop_post_samples * bytes_per_sample
             )
             ctrl_la_gpio_trigger_start(
                 dev, "capture", args.trigger_channel, args.edge,
@@ -4155,9 +4366,23 @@ def la_capture_raw_buffer(args):
 
     readback_bytes = 0
     readback_offset = 0
+    raw_readback = b""
+    effective_read_window = args.read_window
+    effective_read_all = args.read_all
+    if trigger_window_requested and effective_read_window == "none":
+        effective_read_window = "first"
+        effective_read_all = True
     raw_output_path = waveform_output_path(args.output) if args.output else ""
     sr_output_path = waveform_output_path(args.sr_output) if args.sr_output else ""
-    if args.read_window != "none":
+    if trigger_window_requested and not raw_output_path:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        raw_output_path = waveform_output_path(
+            f"capture/raw_trigger_ch{args.trigger_channel}_"
+            f"{int(args.sample_rate_hz) // 1000}k_{stamp}.raw"
+        )
+    if trigger_window_requested and not sr_output_path and raw_output_path:
+        sr_output_path = os.path.splitext(raw_output_path)[0] + ".sr"
+    if effective_read_window != "none":
         if not readback_safe:
             print(
                 "raw-buffer-readback: refused because the direct DMA payload is not a safe "
@@ -4177,45 +4402,46 @@ def la_capture_raw_buffer(args):
                 "sr_output": sr_output_path,
                 "requested_target_bytes": requested_target_bytes,
                 "target_bytes": target_bytes,
+                "trigger_info": None,
             }
         available = min(
             int(status.get("raw_mem_bytes_observed") or 0),
             int(status.get("raw_mem_payload_size") or 0),
         )
-        read_len = available if args.read_all else min(int(args.read_bytes), available)
+        read_len = available if effective_read_all else min(int(args.read_bytes), available)
         read_len &= ~7
         if read_len <= 0:
             print("raw-buffer-readback: no aligned bytes available")
         else:
-            if args.read_window == "last":
+            if effective_read_window == "last":
                 offset = max(0, available - read_len)
                 offset &= ~7
             else:
                 offset = 0
             readback_offset = offset
-            raw = ctrl_la_raw_mem_read(dev, offset, read_len, args.control_chunk_size)
-            readback_bytes = len(raw)
+            raw_readback = ctrl_la_raw_mem_read(dev, offset, read_len, args.control_chunk_size)
+            readback_bytes = len(raw_readback)
             if raw_output_path:
                 ensure_output_parent_dir(raw_output_path)
                 with open(raw_output_path, "wb") as f:
-                    f.write(raw)
+                    f.write(raw_readback)
                 print(
-                    f"raw-buffer-readback: window={args.read_window} "
-                    f"offset={offset} bytes={len(raw)} output={raw_output_path}"
+                    f"raw-buffer-readback: window={effective_read_window} "
+                    f"offset={offset} bytes={len(raw_readback)} output={raw_output_path}"
                 )
             else:
                 print(
-                    f"raw-buffer-readback: window={args.read_window} offset={offset} "
-                    f"bytes={len(raw)} no --output provided"
+                    f"raw-buffer-readback: window={effective_read_window} offset={offset} "
+                    f"bytes={len(raw_readback)} no --output provided"
                 )
             if sr_output_path:
                 if data_width != 16 or layout != LA_RLE_LAYOUTS["16x4"]:
                     raise SystemExit("--sr-output currently supports raw layout 16x4 only")
-                logic = decode_16x4_group_major_to_sigrok_logic(raw)
+                logic = decode_16x4_group_major_to_sigrok_logic(raw_readback)
                 sr_output_path = write_sigrok_sr(sr_output_path, logic,
                                                  args.sample_rate_hz, 16)
                 print(
-                    f"sigrok-sr: raw_bytes={len(raw)} samples={len(logic) // 2} "
+                    f"sigrok-sr: raw_bytes={len(raw_readback)} samples={len(logic) // 2} "
                     f"output={sr_output_path}"
                 )
                 rc = run_sigrok_decoder(sr_output_path, args.sigrok_decode)
@@ -4227,6 +4453,10 @@ def la_capture_raw_buffer(args):
         print("raw-buffer-readback: --output ignored because --read-window=none")
     elif args.sr_output:
         print("sigrok-sr: --sr-output ignored because --read-window=none")
+
+    trigger_info = write_trigger_window_outputs(
+        raw_readback, status, args, raw_output_path
+    ) if trigger_window_requested else None
 
     if start_error is not None:
         raise SystemExit(2)
@@ -4246,6 +4476,7 @@ def la_capture_raw_buffer(args):
         "sr_output": sr_output_path,
         "requested_target_bytes": requested_target_bytes,
         "target_bytes": target_bytes,
+        "trigger_info": trigger_info,
         "total_dma_bytes": total_dma_bytes,
         "physical_overwritten": bool(physical_overwritten),
     }
@@ -4501,6 +4732,7 @@ def la_capture_auto(args):
             "readback_offset": int(result.get("readback_offset") or 0) if result else 0,
             "raw_output": result.get("raw_output") if result else "",
             "sr_output": result.get("sr_output") if result else "",
+            "trigger_info": result.get("trigger_info") if result else None,
             "recommended_action": (
                 "capture_depth_exceeded_lower_sample_rate_or_increase_payload"
                 if result_class == LA_RESULT_BOUNDED_FULL else
@@ -5796,10 +6028,18 @@ def main():
                         help="GPIO trigger edge")
     parser.add_argument("--post-samples", type=int, default=100000,
                         help="post-trigger samples before stopping capture benchmark")
+    parser.add_argument("--pre-samples", type=int, default=0,
+                        help="pre-trigger samples kept by PC-side trigger window extraction")
+    parser.add_argument("--trigger-search-margin-samples", type=int, default=4096,
+                        help="extra samples before firmware trigger snapshot searched for PC-side edge selection")
     parser.add_argument("--debug-toggle-gpio", type=int,
                         help="optional GPIO toggled immediately in the trigger ISR")
     parser.add_argument("--trigger", choices=("none", "gpio"), default="none",
                         help="trigger mode for la-capture-raw-buffer")
+    parser.add_argument("--no-trigger-sample-search", dest="trigger_sample_search",
+                        action="store_false",
+                        help="disable PC-side trigger edge search/window extraction")
+    parser.set_defaults(trigger_sample_search=True)
     parser.add_argument("--read-window", choices=("none", "first", "last"), default="none",
                         help="optional raw-buffer readback window")
     parser.add_argument("--output",
