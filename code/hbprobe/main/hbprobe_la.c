@@ -183,6 +183,10 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_PAIR 1U
 #define HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_BLOCK 2U
 #define HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT 2U
+#define HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT 0U
+#define HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE 0U
+#define HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT \
+    (HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1U : HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT)
 #define HBPROBE_LA_PRLE_BACKLOG_WATERMARK_FREE_BLOCKS 3U
 #define HBPROBE_LA_PRLE_PAIR_FRAME_MAGIC 0x3150525AU
 #define HBPROBE_LA_PRLE_PAIR_FRAME_FLAG_PAIR_LAYOUT 0x00000002U
@@ -784,6 +788,7 @@ typedef struct {
     uint32_t group_count;
     uint32_t pair_begin;
     uint32_t pair_end;
+    uint32_t pair_stride;
     uint8_t *dst;
     size_t slot_capacity;
     hbprobe_la_prle_pair_record_t *records;
@@ -5671,7 +5676,8 @@ static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
     if (pair_end > HBPROBE_LA_CHANNEL_COUNT / 2U) {
         pair_end = HBPROBE_LA_CHANNEL_COUNT / 2U;
     }
-    for (uint32_t pair = ctx->pair_begin; pair < pair_end; pair++) {
+    const uint32_t pair_stride = ctx->pair_stride != 0U ? ctx->pair_stride : 1U;
+    for (uint32_t pair = ctx->pair_begin; pair < pair_end; pair += pair_stride) {
         hbprobe_la_prle_pair_record_t *rec = &ctx->records[pair];
         const uint32_t raw_pair = hbprobe_la_prle_direct_raw_pair(pair);
         size_t encoded_len = 0;
@@ -5844,11 +5850,12 @@ static bool hbprobe_la_prle_ensure_pair_workers(void)
     memset(&s_prle_pair_ctx0, 0, sizeof(s_prle_pair_ctx0));
     memset(&s_prle_pair_ctx1, 0, sizeof(s_prle_pair_ctx1));
 
+    const BaseType_t pair_core = 0;
     BaseType_t ok0 = xTaskCreatePinnedToCore(hbprobe_la_prle_pair_worker,
                                              "la_prle0", 3072,
                                              &s_prle_pair_ctx0,
                                              HBPROBE_LA_PRLE_PAIR_TASK_PRIORITY,
-                                             &s_prle_pair_worker0, 0);
+                                             &s_prle_pair_worker0, pair_core);
     if (ok0 == pdPASS) {
         return true;
     }
@@ -5899,18 +5906,24 @@ static void hbprobe_la_prle_destroy_pair_workers(void)
 
 static bool hbprobe_la_prle_start_block_workers(void)
 {
-    if (s_prle_block_workers[0] != NULL || s_prle_block_workers[1] != NULL) {
+    if (s_prle_block_workers[0] != NULL) {
         return true;
     }
+#if HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT
+    if (!hbprobe_la_prle_ensure_pair_workers()) {
+        return false;
+    }
+#endif
     s_prle_block_worker_stop = false;
     s_prle_block_worker_active_count = 0U;
-    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
+    for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT; i++) {
         char name[16];
         snprintf(name, sizeof(name), "la_prle_blk%u", (unsigned)i);
         BaseType_t ok = xTaskCreatePinnedToCore(
             hbprobe_la_prle_block_encode_task, name, 8192,
             (void *)(uintptr_t)i, HBPROBE_LA_PRLE_PAIR_TASK_PRIORITY,
-            &s_prle_block_workers[i], i & 1U);
+            &s_prle_block_workers[i],
+            HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1 : (i & 1U));
         if (ok != pdPASS) {
             s_prle_block_worker_stop = true;
             for (uint32_t j = 0; j < i; j++) {
@@ -6088,12 +6101,16 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
     if (s_prle_pair_worker0 != NULL) {
         s_prle_hot_pair_worker_used = 1U;
         TaskHandle_t owner = xTaskGetCurrentTaskHandle();
-        const uint32_t split_pair = (active_pairs + 1U) / 2U;
+        const bool interleave_pairs =
+            HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT && hbprobe_la_prle_block_worker_mode();
+        const uint32_t split_pair = interleave_pairs ? active_pairs :
+            (active_pairs + 1U) / 2U;
         s_prle_pair_ctx0 = (hbprobe_la_prle_pair_prod_ctx_t) {
             .raw = raw,
             .group_count = group_count,
             .pair_begin = 0U,
             .pair_end = split_pair,
+            .pair_stride = interleave_pairs ? 2U : 1U,
             .dst = dst,
             .slot_capacity = slot_capacity,
             .records = records,
@@ -6106,8 +6123,9 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame(const uint8_t *raw,
         hbprobe_la_prle_pair_prod_ctx_t local_ctx = {
             .raw = raw,
             .group_count = group_count,
-            .pair_begin = split_pair,
+            .pair_begin = interleave_pairs ? 1U : split_pair,
             .pair_end = active_pairs,
+            .pair_stride = interleave_pairs ? 2U : 1U,
             .dst = dst,
             .slot_capacity = slot_capacity,
             .records = records,
@@ -9512,7 +9530,10 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
             }
             const bool block_worker_mode = hbprobe_la_prle_block_worker_mode();
             const uint32_t route_worker =
-                block_worker_mode ? (block_seq & 1U) : 0U;
+                (block_worker_mode &&
+                 !HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT &&
+                 !HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE) ?
+                (block_seq & 1U) : 0U;
             QueueHandle_t ready_q = block_worker_mode ?
                 s_prle_block_ready_q[route_worker] : s_prle_raw_ready_q;
             if (ready_q == NULL ||
@@ -9525,7 +9546,9 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
                 uint32_t routed = __atomic_add_fetch(
                     &s_prle_block_worker_route_count[route_worker], 1U,
                     __ATOMIC_RELAXED);
-                uint32_t consumed =
+                uint32_t consumed = HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE ?
+                    (s_prle_block_worker_consumed_count[0] +
+                     s_prle_block_worker_consumed_count[1]) :
                     s_prle_block_worker_consumed_count[route_worker];
                 uint32_t pending = routed >= consumed ? routed - consumed : 0U;
                 if (pending > s_prle_block_worker_queue_high_watermark[route_worker]) {
@@ -11138,7 +11161,7 @@ static void hbprobe_la_prle_block_encode_task(void *arg)
     while (true) {
         uint32_t idx = 0U;
         QueueHandle_t ready_q = worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT ?
-            s_prle_block_ready_q[worker] : NULL;
+            s_prle_block_ready_q[HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE ? 0U : worker] : NULL;
         if (ready_q == NULL ||
             xQueueReceive(ready_q, &idx, pdMS_TO_TICKS(1)) != pdTRUE) {
             if (s_prle_encode_task_stop || s_prle_block_worker_stop) {
@@ -11198,10 +11221,28 @@ static void hbprobe_la_prle_block_encode_task(void *arg)
         uint32_t raw_mask = 0U;
         uint32_t sample_count = 0U;
         const int64_t encode_start = esp_timer_get_time();
+#if HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT
+        hbprobe_la_comp_block_t frame_block = {
+            .data = frame_dst,
+            .sequence = block_sequence,
+            .len = 0U,
+        };
+        bool ok = hbprobe_la_prle_encode_pair_word_rle_frame(
+            raw, raw_len, &frame_block, s_prle_info.active_channels,
+            false, 0U, 0U);
+        frame_len = (uint32_t)frame_block.len;
+        rle_mask = s_prle_info.last_rle_mask;
+        raw_mask = s_prle_info.last_raw_mask;
+        (void)hbprobe_la_prle_pair_layout_info(raw_len,
+                                               s_prle_info.active_channels,
+                                               NULL, &sample_count, NULL,
+                                               NULL);
+#else
         bool ok = hbprobe_la_prle_encode_pair_word_rle_frame_direct(
             raw, raw_len, frame_dst, frame_capacity, (uint32_t)block_sequence,
             s_prle_info.active_channels, false, 0U, &frame_len, &rle_mask,
             &raw_mask, &sample_count);
+#endif
         const uint32_t encode_us =
             (uint32_t)(esp_timer_get_time() - encode_start);
         if (!ok || frame_len == 0U || frame_len > frame_capacity) {
@@ -13042,8 +13083,8 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
             s_prle_usb_stream_last_error = (uint32_t)ESP_ERR_TIMEOUT;
         }
     }
-    hbprobe_la_prle_destroy_pair_workers();
     hbprobe_la_prle_stop_block_workers(1000U);
+    hbprobe_la_prle_destroy_pair_workers();
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_COUNT; i++) {
         heap_caps_free(s_prle_raw_blocks[i].data);
         s_prle_raw_blocks[i].data = NULL;
@@ -15597,12 +15638,23 @@ static void hbprobe_la_prle_bench_get_info(hbprobe_la_prle_bench_info_t *info)
     snapshot.direct_block_worker1_routed = s_prle_block_worker_route_count[1];
     snapshot.direct_block_worker0_consumed = s_prle_block_worker_consumed_count[0];
     snapshot.direct_block_worker1_consumed = s_prle_block_worker_consumed_count[1];
-    snapshot.direct_block_worker0_pending =
-        snapshot.direct_block_worker0_routed >= snapshot.direct_block_worker0_consumed ?
-        snapshot.direct_block_worker0_routed - snapshot.direct_block_worker0_consumed : 0U;
-    snapshot.direct_block_worker1_pending =
-        snapshot.direct_block_worker1_routed >= snapshot.direct_block_worker1_consumed ?
-        snapshot.direct_block_worker1_routed - snapshot.direct_block_worker1_consumed : 0U;
+    if (HBPROBE_LA_PRLE_BLOCK_SHARED_QUEUE &&
+        s_prle_requested_mode == HBPROBE_LA_PRLE_MODE_DIRECT_INTERNAL_BLOCK) {
+        const uint32_t consumed =
+            snapshot.direct_block_worker0_consumed +
+            snapshot.direct_block_worker1_consumed;
+        snapshot.direct_block_worker0_pending =
+            snapshot.direct_block_worker0_routed >= consumed ?
+            snapshot.direct_block_worker0_routed - consumed : 0U;
+        snapshot.direct_block_worker1_pending = 0U;
+    } else {
+        snapshot.direct_block_worker0_pending =
+            snapshot.direct_block_worker0_routed >= snapshot.direct_block_worker0_consumed ?
+            snapshot.direct_block_worker0_routed - snapshot.direct_block_worker0_consumed : 0U;
+        snapshot.direct_block_worker1_pending =
+            snapshot.direct_block_worker1_routed >= snapshot.direct_block_worker1_consumed ?
+            snapshot.direct_block_worker1_routed - snapshot.direct_block_worker1_consumed : 0U;
+    }
     snapshot.direct_block_worker0_queue_high_watermark =
         s_prle_block_worker_queue_high_watermark[0];
     snapshot.direct_block_worker1_queue_high_watermark =
