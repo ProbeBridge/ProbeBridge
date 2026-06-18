@@ -294,11 +294,10 @@ The next task is therefore the sample-continuity validation step:
    `bounded_complete`, `bounded_full`, and `capture_overflow`. High-entropy input
    should use raw bounded capture and stop cleanly when PSRAM fills instead of
    reporting a failed live stream.
-5. Keep `2ch-pair u64 RLE` as the current PRLE baseline and validate mixed
-   RAW/RLE behavior against sparse, mixed, and dense deterministic patterns.
-   The report must include RLE/raw ratio, compression ratio, USB drain rate,
-   PSRAM backlog, and final capture result class.
-6. Only after the validation and governor semantics are stable, continue PRLE
+5. Removed from the near-term execution scope: PRLE mixed RAW/RLE protocol
+   decoder validation. `2ch-pair u64 RLE` remains the current PRLE baseline,
+   but acquisition correctness and bounded capture semantics come first.
+6. After the validation and governor semantics are stable, continue PRLE
    performance optimization. The first targets are measured hot-path stages:
    pair extraction, RLE emit, group-raw append/finalize, cache sync, and USB
    drain scheduling.

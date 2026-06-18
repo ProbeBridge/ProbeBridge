@@ -3355,6 +3355,112 @@ def decode_16x4_group_major_to_sigrok_logic(raw):
     return bytes(logic)
 
 
+def iter_16x4_group_major_words(raw):
+    raw = raw[:len(raw) & ~7]
+    for off in range(0, len(raw), 8):
+        group = raw[off:off + 8]
+        for sample in range(4):
+            word = 0
+            for pair, value in enumerate(group):
+                if value & (1 << sample):
+                    word |= 1 << (pair * 2)
+                if value & (1 << (4 + sample)):
+                    word |= 1 << (pair * 2 + 1)
+            yield word
+
+
+def gray16_to_binary(value):
+    value &= 0xFFFF
+    value ^= value >> 8
+    value ^= value >> 4
+    value ^= value >> 2
+    value ^= value >> 1
+    return value & 0xFFFF
+
+
+def required_counter_transition_mask(checked_samples):
+    required = 0
+    for bit in range(16):
+        if checked_samples >= (1 << bit):
+            required |= 1 << bit
+    return required
+
+
+def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=16):
+    if kind not in ("counter16", "gray16"):
+        raise ValueError(f"unsupported counter validation kind: {kind}")
+    prev_word = None
+    prev_binary = None
+    total_samples = 0
+    checked = 0
+    bad_count = 0
+    duplicate_count = 0
+    jump_count = 0
+    gray_hamming_bad_count = 0
+    transition_mask = 0
+    errors = []
+    preview = []
+
+    for word in words:
+        word &= 0xFFFF
+        if len(preview) < 16:
+            preview.append(word)
+        binary = gray16_to_binary(word) if kind == "gray16" else word
+        if total_samples < discard_samples:
+            total_samples += 1
+            prev_word = None
+            prev_binary = None
+            continue
+        if prev_binary is not None:
+            step = (binary - prev_binary) & 0xFFFF
+            gray_hamming = (word ^ prev_word).bit_count()
+            transition_mask |= (word ^ prev_word) & 0xFFFF
+            checked += 1
+            bad = step != 1
+            if kind == "gray16" and gray_hamming != 1:
+                gray_hamming_bad_count += 1
+                bad = True
+            if bad:
+                bad_count += 1
+                if step == 0:
+                    duplicate_count += 1
+                else:
+                    jump_count += 1
+                if len(errors) < max_reported_errors:
+                    errors.append({
+                        "sample_index": total_samples,
+                        "prev_word": prev_word,
+                        "word": word,
+                        "prev_binary": prev_binary,
+                        "binary": binary,
+                        "step": step,
+                        "gray_hamming": gray_hamming,
+                    })
+        prev_word = word
+        prev_binary = binary
+        total_samples += 1
+
+    required_mask = required_counter_transition_mask(checked)
+    missing_required_mask = required_mask & ~transition_mask
+    return {
+        "kind": kind,
+        "discard_samples": int(discard_samples),
+        "total_samples": total_samples,
+        "checked_samples": checked,
+        "bad_count": bad_count,
+        "duplicate_count": duplicate_count,
+        "jump_count": jump_count,
+        "gray_hamming_bad_count": gray_hamming_bad_count,
+        "transition_mask": transition_mask,
+        "required_transition_mask": required_mask,
+        "missing_required_transition_mask": missing_required_mask,
+        "all_16_channels_moved": (transition_mask & 0xFFFF) == 0xFFFF,
+        "preview_hex": [f"0x{value:04x}" for value in preview],
+        "errors": errors,
+        "ok": bad_count == 0 and missing_required_mask == 0 and checked > 0,
+    }
+
+
 def sr_to_dsview_converter_path():
     repo_root = os.path.abspath(
         os.path.join(os.path.dirname(__file__), "..", "..", "..")
@@ -4074,6 +4180,146 @@ def la_capture_raw_buffer(args):
         "total_dma_bytes": total_dma_bytes,
         "physical_overwritten": bool(physical_overwritten),
     }
+
+
+def la_validate_counter(args):
+    kind = args.counter_kind
+    if kind not in ("counter16", "gray16"):
+        raise SystemExit("la-validate-counter supports --counter-kind counter16|gray16")
+
+    sample_rate_hz = int(args.sample_rate_hz)
+    if sample_rate_hz <= 0:
+        raise SystemExit("--sample-rate must be positive")
+    payload_bytes = int(args.payload_bytes)
+    if payload_bytes <= 0:
+        raise SystemExit("--payload-bytes must be positive")
+    bytes_per_sample = 2
+    requested_target = int(args.target_bytes)
+    if requested_target <= 0:
+        requested_target = int(args.seconds * sample_rate_hz * bytes_per_sample)
+    guard = max(int(args.raw_stop_guard_bytes), int(args.rx_bytes), 64)
+    safe_target = max(0, payload_bytes - guard)
+    target_bytes = min(requested_target, safe_target if safe_target > 0 else payload_bytes)
+    target_bytes &= ~63
+    if target_bytes <= 0:
+        raise SystemExit(
+            f"target is empty: payload_bytes={payload_bytes} "
+            f"guard={guard} requested_target={requested_target}"
+        )
+
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    label = f"{kind}_sample_{sample_rate_hz // 1000}k_{timestamp}"
+    raw_path = waveform_output_path(args.output or f"capture/{label}.raw")
+    sr_path = waveform_output_path(args.sr_output or os.path.splitext(raw_path)[0] + ".sr")
+    summary_path = args.summary_json or os.path.splitext(raw_path)[0] + ".json"
+
+    dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    result = None
+    pattern_info = {}
+    try:
+        ctrl_la_hw_pattern_stop(dev)
+        ctrl_la_hw_pattern_config(dev, 1, LA_HW_PATTERN_KINDS[kind])
+        ctrl_la_hw_pattern_config(dev, 2, sample_rate_hz)
+        ctrl_la_hw_pattern_start(dev, LA_HW_PATTERN_KINDS[kind])
+        pattern_info = ctrl_la_hw_pattern_info(dev, args.timeout_ms)
+        if not args.quiet:
+            print("la-validate-counter-pattern:", pattern_info)
+        time.sleep(max(0.0, args.pattern_settle_seconds))
+
+        raw_args = argparse.Namespace(**vars(args))
+        raw_args.trigger = "none"
+        raw_args.read_window = "first"
+        raw_args.read_all = True
+        raw_args.output = raw_path
+        raw_args.sr_output = sr_path
+        raw_args.data_width = 16
+        raw_args.raw_layout = "16x4"
+        raw_args.rx_clock = "external"
+        raw_args.rx_clk_gpio = args.rx_clk_gpio
+        raw_args.rx_sample_edge = args.validate_rx_sample_edge
+        raw_args.target_bytes = target_bytes
+        raw_args.payload_bytes = payload_bytes
+        raw_args.sample_rate_hz = sample_rate_hz
+        result = la_capture_raw_buffer(raw_args)
+    finally:
+        ctrl_la_hw_pattern_stop(dev)
+
+    if result is None:
+        raise SystemExit(2)
+    if not os.path.exists(raw_path):
+        raise SystemExit(f"raw output missing: {raw_path}")
+
+    with open(raw_path, "rb") as f:
+        raw = f.read()
+    validation = validate_counter_words(
+        iter_16x4_group_major_words(raw),
+        kind,
+        discard_samples=max(0, int(args.discard_samples)),
+    )
+    status = result.get("status", {})
+    status_ok = (
+        int(status.get("raw_mem_capture_done") or 0) == 1 and
+        int(status.get("rx_overflow") or 0) == 0 and
+        int(status.get("raw_mem_edata_out_of_range_count") or 0) == 0 and
+        int(status.get("raw_mem_buffer_overflow") or 0) == 0 and
+        bool(result.get("readback_safe"))
+    )
+    ok = bool(validation["ok"] and status_ok)
+    dsl_path = os.path.splitext(sr_path)[0] + ".dsl"
+    summary = {
+        "command": "la-validate-counter",
+        "kind": kind,
+        "sample_rate_hz": sample_rate_hz,
+        "counter_d0_frequency_hz": sample_rate_hz // 2,
+        "payload_bytes": payload_bytes,
+        "requested_target_bytes": requested_target,
+        "target_bytes": target_bytes,
+        "rx_clock": "external",
+        "rx_clk_gpio": int(args.rx_clk_gpio),
+        "rx_sample_edge": args.validate_rx_sample_edge,
+        "raw_output": raw_path,
+        "sr_output": sr_path,
+        "dsl_output": dsl_path if os.path.exists(dsl_path) else "",
+        "capture_result": result,
+        "pattern_info": pattern_info,
+        "validation": validation,
+        "status_ok": status_ok,
+        "ok": ok,
+    }
+    write_capture_summary_json(summary_path, summary)
+    print(
+        "la-validate-counter-summary:",
+        f"kind={kind}",
+        f"sample_rate={sample_rate_hz}",
+        f"counter_d0_hz={sample_rate_hz // 2}",
+        f"target_bytes={target_bytes}",
+        f"raw_bytes={len(raw)}",
+        f"samples={validation['total_samples']}",
+        f"checked={validation['checked_samples']}",
+        f"bad={validation['bad_count']}",
+        f"duplicates={validation['duplicate_count']}",
+        f"jumps={validation['jump_count']}",
+        f"gray_hamming_bad={validation['gray_hamming_bad_count']}",
+        f"transition_mask=0x{validation['transition_mask']:04x}",
+        f"missing_required=0x{validation['missing_required_transition_mask']:04x}",
+        f"capture_done={status.get('raw_mem_capture_done')}",
+        f"rx_overflow={status.get('rx_overflow')}",
+        f"edata_oor={status.get('raw_mem_edata_out_of_range_count')}",
+        f"readback_safe={int(bool(result.get('readback_safe')))}",
+        f"ok={int(ok)}",
+    )
+    print(
+        "la-validate-counter-files:",
+        f"raw={raw_path}",
+        f"sr={sr_path}",
+        f"dsl={dsl_path if os.path.exists(dsl_path) else ''}",
+        f"summary={summary_path}",
+    )
+    if not ok:
+        if validation["errors"]:
+            print("la-validate-counter-first-errors:", validation["errors"])
+        raise SystemExit(2)
+    return summary
 
 
 def la_capture_auto(args):
@@ -5297,7 +5543,7 @@ def main():
         "swd-mem-bench", "swd-mem-block", "swd-mem-raw-block",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
-        "la-capture-auto",
+        "la-capture-auto", "la-validate-counter",
         "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
@@ -5419,6 +5665,10 @@ def main():
                         help="base frequency for LA pattern clock output on GPIO26")
     parser.add_argument("--hw-kind", choices=sorted(LA_HW_PATTERN_KINDS), default="pwm",
                         help="hardware pattern source for GPIO26..29")
+    parser.add_argument("--counter-kind", choices=("gray16", "counter16"), default="gray16",
+                        help="counter source kind for la-validate-counter")
+    parser.add_argument("--validate-rx-sample-edge", choices=("pos", "neg"), default="pos",
+                        help="external RX sample edge used by la-validate-counter")
     parser.add_argument("--uart-baud", type=int, default=115200,
                         help="UART baud rate for la-hw-pattern-start --hw-kind uart")
     parser.add_argument("--i2c-clock-hz", type=int, default=100000,
@@ -5469,6 +5719,8 @@ def main():
                         help="write decoded 16-bit sample CSV to this file for la-debug-reorder")
     parser.add_argument("--preview-samples", type=int, default=16,
                         help="number of decoded samples to print for la-debug-reorder")
+    parser.add_argument("--discard-samples", type=int, default=512,
+                        help="initial samples ignored by la-validate-counter")
     parser.add_argument("--expected-pattern",
                         choices=("none", "static-low", "static-high", "counter16",
                                  "alternating-aaaa-5555", "walking-channel"),
@@ -5589,6 +5841,9 @@ def main():
         return
     if args.direction == "la-capture-auto":
         la_capture_auto(args)
+        return
+    if args.direction == "la-validate-counter":
+        la_validate_counter(args)
         return
     if args.direction == "la-parlio-rle-psram-bench":
         la_parlio_rle_psram_bench(args)
