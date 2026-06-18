@@ -2307,6 +2307,7 @@ def la_parlio_rle_psram_bench(args):
                       LA_PRLE_MODES["direct-internal-block"]):
         ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_config(dev, 6, 1 if args.cache_counters else 0)
+    ctrl_la_prle_bench_config(dev, 7, 1 if args.prle_force_rle else 0)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     stream_stats = None
@@ -2562,6 +2563,7 @@ def la_parlio_rle_psram_bench(args):
     )
     print(
         "prle-entropy:",
+        f"force_rle={int(args.prle_force_rle)}",
         f"sample_words={status.get('entropy_precheck_sample_words')}",
         f"threshold={status.get('entropy_precheck_ratio_num')}/"
         f"{status.get('entropy_precheck_ratio_den')}",
@@ -2739,6 +2741,7 @@ def la_prle_entropy_probe(args):
     ctrl_la_prle_bench_config(dev, 3, target_bytes)
     ctrl_la_prle_bench_config(dev, 4, LA_PRLE_MODES["direct-internal-pair"])
     ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
+    ctrl_la_prle_bench_config(dev, 7, 0)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     bytes_per_sec = max(1, la_estimated_raw_bytes_per_sec(args.sample_rate_hz))
@@ -4751,6 +4754,7 @@ def la_capture_auto(args):
     prle_args = argparse.Namespace(**vars(args))
     prle_args.mode = "direct-internal-pair"
     prle_args.stream_usb = True
+    prle_args.prle_force_rle = False
     prle_args.payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
     if prle_args.target_bytes <= 0:
         prle_args.target_bytes = int(prle_args.seconds * prle_args.sample_rate_hz * 2)
@@ -6133,6 +6137,8 @@ def main():
                         help="for la-parlio-rle-psram-bench, avoid EP0 status polling while capture is active")
     parser.add_argument("--cache-counters", action="store_true",
                         help="enable ESP32-P4 L1/L2 DBUS cache counters for PRLE hot scopes")
+    parser.add_argument("--prle-force-rle", action="store_true",
+                        help="benchmark-only: bypass PRLE entropy raw-force and attempt pair RLE")
     parser.add_argument("--prle-output",
                         help="write streamed fixed-size PRLE PSRAM blocks in sequence order")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,

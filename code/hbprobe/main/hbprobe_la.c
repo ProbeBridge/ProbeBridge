@@ -976,6 +976,7 @@ typedef struct {
     uint32_t requested_active_channels;
     uint32_t requested_target_bytes;
     uint32_t requested_cache_counters;
+    uint32_t requested_force_rle_validation;
     volatile bool stop_requested;
     volatile bool stop_completed;
     volatile bool encode_task_stop;
@@ -1085,6 +1086,7 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_requested_active_channels (s_prle_state.requested_active_channels)
 #define s_prle_requested_target_bytes (s_prle_state.requested_target_bytes)
 #define s_prle_requested_cache_counters (s_prle_state.requested_cache_counters)
+#define s_prle_requested_force_rle_validation (s_prle_state.requested_force_rle_validation)
 #define s_prle_stop_requested (s_prle_state.stop_requested)
 #define s_prle_stop_completed (s_prle_state.stop_completed)
 #define s_prle_encode_task_stop (s_prle_state.encode_task_stop)
@@ -5770,6 +5772,15 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_pair_entropy_raw_precheck(
     return force_raw;
 }
 
+static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_pair_entropy_raw_precheck_effective(
+    const uint8_t *raw, uint32_t group_count, uint32_t pair)
+{
+    if (s_prle_requested_force_rle_validation != 0U) {
+        return false;
+    }
+    return hbprobe_la_prle_pair_entropy_raw_precheck(raw, group_count, pair);
+}
+
 static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_emit_16x4_pair_raw(
     const uint8_t *raw, uint32_t group_count, uint32_t pair,
     uint8_t *dst, size_t capacity, size_t *encoded_len,
@@ -5902,9 +5913,8 @@ static HBPROBE_LA_PRLE_HOT_ATTR esp_err_t hbprobe_la_prle_pair_encode_range(
                 (ctx->entropy_raw_force_mask & (1UL << pair)) != 0U;
         } else {
             entropy_force_raw =
-                hbprobe_la_prle_pair_entropy_raw_precheck(ctx->raw,
-                                                          ctx->group_count,
-                                                          raw_pair);
+                hbprobe_la_prle_pair_entropy_raw_precheck_effective(
+                    ctx->raw, ctx->group_count, raw_pair);
         }
         bool use_raw = entropy_force_raw;
         bool rle_ok = false;
@@ -5986,6 +5996,9 @@ static HBPROBE_LA_PRLE_HOT_ATTR uint32_t hbprobe_la_prle_entropy_force_mask(
     const uint8_t *raw, uint32_t group_count, uint32_t active_pairs)
 {
     uint32_t force_mask = 0U;
+    if (s_prle_requested_force_rle_validation != 0U) {
+        return 0U;
+    }
     if (raw == NULL || active_pairs > HBPROBE_LA_CHANNEL_COUNT / 2U) {
         return 0U;
     }
@@ -13719,6 +13732,7 @@ static esp_err_t hbprobe_la_session_soft_reset(void)
     hbprobe_la_start_trace_reset();
     s_capture_start_us = esp_timer_get_time();
     s_comp_policy = HBPROBE_LA_COMP_AUTO;
+    s_prle_requested_force_rle_validation = 0U;
     s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
     s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
     s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
@@ -13932,6 +13946,9 @@ static esp_err_t hbprobe_la_prle_bench_config(uint32_t selector, uint32_t value)
         return ESP_OK;
     case 6:
         s_prle_requested_cache_counters = value ? 1U : 0U;
+        return ESP_OK;
+    case 7:
+        s_prle_requested_force_rle_validation = value ? 1U : 0U;
         return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
