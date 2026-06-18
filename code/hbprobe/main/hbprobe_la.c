@@ -1246,6 +1246,8 @@ static void hbprobe_la_prle_usb_stream_stop(void);
 static void hbprobe_la_destroy_parlio(void);
 static uint64_t hbprobe_la_rate_u64(uint64_t bytes, uint64_t duration_us);
 static void hbprobe_la_prle_bench_get_info(hbprobe_la_prle_bench_info_t *info);
+static void hbprobe_la_prle_bench_release_buffers(void);
+static esp_err_t hbprobe_la_debug_capture_clear(void);
 
 static bool hbprobe_la_raw_mem_rx_bytes_valid(uint32_t rx_bytes)
 {
@@ -13667,6 +13669,62 @@ static void hbprobe_la_stop_bitscrambler(void)
     s_rx_bitscrambler = NULL;
 }
 
+static esp_err_t hbprobe_la_session_start_prepare(bool stop_pattern_sources,
+                                                  bool release_stream_buffers,
+                                                  bool release_raw_mem_buffers,
+                                                  bool reset_raw_mem_setup)
+{
+    if (s_debug_capture_active) {
+        ESP_RETURN_ON_ERROR(hbprobe_la_debug_capture_clear(), TAG,
+                            "clear LA debug capture failed");
+    }
+
+    hbprobe_la_gpio_trigger_disarm(true);
+    hbprobe_la_ep_in_bench_stop();
+    hbprobe_la_prle_usb_stream_stop();
+    if (!hbprobe_la_prle_usb_stream_wait_idle(100U)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    if (stop_pattern_sources) {
+        (void)hbprobe_la_pattern_stop();
+        hbprobe_la_hw_pattern_stop();
+    }
+    if (s_active || s_rx_unit != NULL) {
+        ESP_RETURN_ON_ERROR(hbprobe_la_stop(), TAG,
+                            "stop previous LA session failed");
+    }
+    hbprobe_la_word_rle_destroy_prod_workers();
+    hbprobe_la_prle_bench_release_buffers();
+    ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)),
+                        TAG, "wait LA USB idle failed");
+    if (release_stream_buffers) {
+        hbprobe_la_release_usb_buffers();
+        hbprobe_la_release_capture_buffers();
+    }
+    if (release_raw_mem_buffers) {
+        hbprobe_la_raw_mem_release_capture_buffers();
+    }
+    if (reset_raw_mem_setup) {
+        hbprobe_la_raw_mem_setup_reset();
+    }
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_session_soft_reset(void)
+{
+    ESP_RETURN_ON_ERROR(hbprobe_la_session_start_prepare(true, true, true, true),
+                        TAG, "LA session soft reset prepare failed");
+    memset(&s_counters, 0, sizeof(s_counters));
+    hbprobe_la_init_counter_mins();
+    hbprobe_la_start_trace_reset();
+    s_capture_start_us = esp_timer_get_time();
+    s_comp_policy = HBPROBE_LA_COMP_AUTO;
+    s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
+    s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
+    s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
+    return ESP_OK;
+}
+
 static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
 {
     if (sample_rate_hz == 0U) {
@@ -13674,21 +13732,12 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
     }
 
     hbprobe_la_start_trace_reset();
-    if (s_active) {
-        return hbprobe_la_start_trace_fail(ESP_ERR_INVALID_STATE, __LINE__);
-    }
-
-    hbprobe_la_gpio_trigger_disarm(true);
-    hbprobe_la_word_rle_destroy_prod_workers();
-    hbprobe_la_raw_mem_release_capture_buffers();
-    hbprobe_la_raw_mem_setup_reset();
     s_la_start_stage = HBPROBE_LA_START_STAGE_WAIT_USB_IDLE;
-    esp_err_t ret = hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100));
+    esp_err_t ret = hbprobe_la_session_start_prepare(false, true, true, true);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "wait USB idle failed: 0x%08" PRIx32, (uint32_t)ret);
+        ESP_LOGE(TAG, "LA session prepare failed: 0x%08" PRIx32, (uint32_t)ret);
         return hbprobe_la_start_trace_fail(ret, __LINE__);
     }
-    hbprobe_la_release_usb_buffers();
     memset(&s_counters, 0, sizeof(s_counters));
     hbprobe_la_init_counter_mins();
     s_sequence = 0;
@@ -14289,17 +14338,9 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
     if (sample_rate_hz == 0U) {
         sample_rate_hz = HBPROBE_LA_DEFAULT_SAMPLE_RATE_HZ;
     }
-    if (s_active) {
-        return ESP_ERR_INVALID_STATE;
-    }
 
-    hbprobe_la_gpio_trigger_disarm(true);
-    hbprobe_la_word_rle_destroy_prod_workers();
-    ESP_RETURN_ON_ERROR(hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100)),
-                        TAG, "wait USB idle failed");
-    hbprobe_la_release_usb_buffers();
-    hbprobe_la_release_capture_buffers();
-    hbprobe_la_prle_bench_release_buffers();
+    ESP_RETURN_ON_ERROR(hbprobe_la_session_start_prepare(false, true, true, false),
+                        TAG, "prepare PRLE session failed");
     const bool direct_mode = hbprobe_la_prle_direct_mode();
     s_la_marker_split_worker_pins =
         direct_mode && hbprobe_la_prle_block_worker_mode();
@@ -14505,10 +14546,8 @@ static esp_err_t hbprobe_la_bench_rx_start(uint32_t sample_rate_hz,
         !hbprobe_la_bench_mode_is_raw_mem_direct(mode)) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (s_active || s_debug_capture_active) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    hbprobe_la_gpio_trigger_disarm(true);
+    ESP_RETURN_ON_ERROR(hbprobe_la_session_start_prepare(false, true, true, false),
+                        TAG, "prepare LA RX benchmark session failed");
     const bool raw_mem_mode = mode == HBPROBE_LA_BENCH_RAW_MEM_COUNT_ONLY ||
                               mode == HBPROBE_LA_BENCH_RAW_MEM_COPY_PSRAM ||
                               hbprobe_la_bench_mode_is_raw_mem_direct(mode);
@@ -17065,30 +17104,11 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_LA_RESET: {
-        hbprobe_la_gpio_trigger_disarm(true);
-        hbprobe_la_ep_in_bench_stop();
-        hbprobe_la_prle_usb_stream_stop();
-        (void)hbprobe_la_pattern_stop();
-        hbprobe_la_hw_pattern_stop();
-        (void)hbprobe_la_stop();
-        esp_err_t reset_wait_ret = hbprobe_la_wait_usb_idle(pdMS_TO_TICKS(100));
-        if (reset_wait_ret != ESP_OK) {
-            s_counters.last_error = (uint32_t)reset_wait_ret;
-            (void)hbprobe_la_start_trace_fail(reset_wait_ret, __LINE__);
-            return tud_control_status(rhport, request);
+        esp_err_t reset_ret = hbprobe_la_session_soft_reset();
+        if (reset_ret != ESP_OK) {
+            s_counters.last_error = (uint32_t)reset_ret;
+            (void)hbprobe_la_start_trace_fail(reset_ret, __LINE__);
         }
-        hbprobe_la_prle_bench_release_buffers();
-        hbprobe_la_release_usb_buffers();
-        hbprobe_la_release_capture_buffers();
-        hbprobe_la_raw_mem_release_capture_buffers();
-        memset(&s_counters, 0, sizeof(s_counters));
-        hbprobe_la_init_counter_mins();
-        hbprobe_la_start_trace_reset();
-        s_capture_start_us = esp_timer_get_time();
-        s_comp_policy = HBPROBE_LA_COMP_AUTO;
-        s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
-        s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
-        s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
         return tud_control_status(rhport, request);
     }
 
