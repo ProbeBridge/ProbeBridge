@@ -195,6 +195,8 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_BLOCK_NONBLOCK_STAGE_ACQUIRE 1U
 #define HBPROBE_LA_PRLE_BLOCK_WRITER_OWNED_BLOCKS 1U
 #define HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D 1U
+#define HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT 2U
+#define HBPROBE_LA_PRLE_MARKER_CH2_DMA_SLOT_WAIT 1U
 #define HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT \
     (HBPROBE_LA_PRLE_BLOCK_PAIR_SPLIT ? 1U : HBPROBE_LA_PRLE_BLOCK_ACTIVE_WORKER_COUNT)
 #define HBPROBE_LA_PRLE_BACKLOG_WATERMARK_FREE_BLOCKS 3U
@@ -1215,9 +1217,10 @@ static void hbprobe_la_prle_encode_task(void *arg);
 static void hbprobe_la_prle_block_encode_task(void *arg);
 static void hbprobe_la_prle_psram_writer_task(void *arg);
 static void hbprobe_la_prle_stop_task(void *arg);
-static esp_err_t hbprobe_la_prle_worker_dma2d_complete(uint32_t worker,
-                                                       TickType_t timeout_ticks,
-                                                       bool force_on_timeout);
+static esp_err_t hbprobe_la_prle_worker_dma2d_complete_all(
+    uint32_t worker,
+    TickType_t timeout_ticks,
+    bool force_on_timeout);
 static bool hbprobe_la_prle_acquire_direct_output_block_for_sequence(
     uint32_t *block_idx, uint64_t sequence);
 static void hbprobe_la_gpio_trigger_disarm(bool reset_state);
@@ -1876,6 +1879,9 @@ static inline void IRAM_ATTR hbprobe_la_prle_backlog_watermark_update_from_isr(v
     if (!s_la_marker_split_worker_pins) {
         return;
     }
+#if HBPROBE_LA_PRLE_MARKER_CH2_DMA_SLOT_WAIT
+    return;
+#endif
     const uint32_t completed = s_prle_direct_completed_blocks;
     const uint32_t encoded = s_prle_direct_encoded_blocks;
     const uint32_t backlog = completed >= encoded ? completed - encoded : 0U;
@@ -6129,7 +6135,7 @@ static void hbprobe_la_prle_stop_block_workers(uint32_t timeout_ms)
             s_prle_info.last_error = (uint32_t)ESP_ERR_TIMEOUT;
             s_prle_info.encode_overflow++;
         }
-        (void)hbprobe_la_prle_worker_dma2d_complete(
+        (void)hbprobe_la_prle_worker_dma2d_complete_all(
             i, pdMS_TO_TICKS(100), true);
     }
 }
@@ -7092,20 +7098,27 @@ typedef struct hbprobe_la_dma2d_transaction {
 
 static hbprobe_la_dma2d_transaction_t *s_prle_dma2d_transaction;
 static SemaphoreHandle_t s_prle_dma2d_done_sem;
-static hbprobe_la_dma2d_transaction_t
-    *s_prle_worker_dma2d_transaction[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static hbprobe_la_dma2d_wait_ctx_t
-    s_prle_worker_dma2d_wait_ctx[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static SemaphoreHandle_t
-    s_prle_worker_dma2d_done_sem[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static uint8_t *s_prle_worker_dma2d_tx_desc[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static uint8_t *s_prle_worker_dma2d_rx_desc[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static bool s_prle_worker_dma2d_inflight[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static uint32_t s_prle_worker_dma2d_stage_idx[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT] = {
-    UINT32_MAX, UINT32_MAX
+static hbprobe_la_dma2d_transaction_t *s_prle_worker_dma2d_transaction
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static hbprobe_la_dma2d_wait_ctx_t s_prle_worker_dma2d_wait_ctx
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static SemaphoreHandle_t s_prle_worker_dma2d_done_sem
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static uint8_t *s_prle_worker_dma2d_tx_desc
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static uint8_t *s_prle_worker_dma2d_rx_desc
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static bool s_prle_worker_dma2d_inflight
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static uint32_t s_prle_worker_dma2d_stage_idx
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT] = {
+        { UINT32_MAX, UINT32_MAX },
+        { UINT32_MAX, UINT32_MAX },
 };
-static int64_t s_prle_worker_dma2d_start_us[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
-static uint32_t s_prle_worker_dma2d_len[HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT];
+static int64_t s_prle_worker_dma2d_start_us
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
+static uint32_t s_prle_worker_dma2d_len
+    [HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT][HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT];
 
 static bool IRAM_ATTR hbprobe_la_dma2d_done_cb(dma2d_channel_handle_t dma2d_chan,
                                                dma2d_event_data_t *event_data,
@@ -11549,11 +11562,13 @@ static bool hbprobe_la_prle_encoder_dma2d_enabled(void)
 }
 
 static void hbprobe_la_prle_worker_dma2d_record_result(uint32_t worker,
+                                                       uint32_t slot,
                                                        uint32_t stage_idx,
                                                        esp_err_t ret)
 {
-    if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
-        int64_t start_us = s_prle_worker_dma2d_start_us[worker];
+    if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT &&
+        slot < HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT) {
+        int64_t start_us = s_prle_worker_dma2d_start_us[worker][slot];
         uint32_t elapsed_us = start_us > 0 ?
             (uint32_t)(esp_timer_get_time() - start_us) : 0U;
         if (ret == ESP_OK) {
@@ -11569,23 +11584,25 @@ static void hbprobe_la_prle_worker_dma2d_record_result(uint32_t worker,
             }
         }
         s_prle_info.dma2d_last_error = (uint32_t)ret;
-        s_prle_worker_dma2d_start_us[worker] = 0;
-        s_prle_worker_dma2d_len[worker] = 0U;
+        s_prle_worker_dma2d_start_us[worker][slot] = 0;
+        s_prle_worker_dma2d_len[worker][slot] = 0U;
     }
     hbprobe_la_prle_note_writer_result(stage_idx, ret);
 }
 
 static esp_err_t hbprobe_la_prle_worker_dma2d_complete(uint32_t worker,
+                                                       uint32_t slot,
                                                        TickType_t timeout_ticks,
                                                        bool force_on_timeout)
 {
     if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT ||
-        !s_prle_worker_dma2d_inflight[worker]) {
+        slot >= HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT ||
+        !s_prle_worker_dma2d_inflight[worker][slot]) {
         return ESP_OK;
     }
     esp_err_t ret = hbprobe_la_dma2d_m2m_wait_prepared(
-        s_prle_worker_dma2d_transaction[worker],
-        s_prle_worker_dma2d_done_sem[worker],
+        s_prle_worker_dma2d_transaction[worker][slot],
+        s_prle_worker_dma2d_done_sem[worker][slot],
         timeout_ticks, force_on_timeout);
     if (ret == ESP_ERR_TIMEOUT && !force_on_timeout) {
         return ret;
@@ -11593,19 +11610,86 @@ static esp_err_t hbprobe_la_prle_worker_dma2d_complete(uint32_t worker,
     if (ret == ESP_ERR_TIMEOUT && force_on_timeout) {
         hbprobe_la_dma_marker_end();
     }
-    uint32_t stage_idx = s_prle_worker_dma2d_stage_idx[worker];
-    s_prle_worker_dma2d_stage_idx[worker] = UINT32_MAX;
-    s_prle_worker_dma2d_inflight[worker] = false;
-    hbprobe_la_prle_worker_dma2d_record_result(worker, stage_idx, ret);
+    uint32_t stage_idx = s_prle_worker_dma2d_stage_idx[worker][slot];
+    s_prle_worker_dma2d_stage_idx[worker][slot] = UINT32_MAX;
+    s_prle_worker_dma2d_inflight[worker][slot] = false;
+    hbprobe_la_prle_worker_dma2d_record_result(worker, slot, stage_idx, ret);
     return ret;
 }
 
 static inline void hbprobe_la_prle_worker_dma2d_poll(uint32_t worker)
 {
-    if (worker < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT &&
-        s_prle_worker_dma2d_inflight[worker]) {
-        (void)hbprobe_la_prle_worker_dma2d_complete(worker, 0, false);
+    if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
+        return;
     }
+    for (uint32_t slot = 0; slot < HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT; slot++) {
+        if (s_prle_worker_dma2d_inflight[worker][slot]) {
+            (void)hbprobe_la_prle_worker_dma2d_complete(worker, slot, 0, false);
+        }
+    }
+}
+
+static esp_err_t hbprobe_la_prle_worker_dma2d_complete_all(
+    uint32_t worker,
+    TickType_t timeout_ticks,
+    bool force_on_timeout)
+{
+    if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
+        return ESP_OK;
+    }
+    esp_err_t first_error = ESP_OK;
+    for (uint32_t slot = 0; slot < HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT; slot++) {
+        esp_err_t ret = hbprobe_la_prle_worker_dma2d_complete(
+            worker, slot, timeout_ticks, force_on_timeout);
+        if (ret != ESP_OK && first_error == ESP_OK) {
+            first_error = ret;
+        }
+    }
+    return first_error;
+}
+
+static int hbprobe_la_prle_worker_dma2d_find_free_slot(uint32_t worker)
+{
+    if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT) {
+        return -1;
+    }
+    hbprobe_la_prle_worker_dma2d_poll(worker);
+    for (uint32_t slot = 0; slot < HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT; slot++) {
+        if (!s_prle_worker_dma2d_inflight[worker][slot]) {
+            return (int)slot;
+        }
+    }
+    return -1;
+}
+
+static esp_err_t hbprobe_la_prle_worker_dma2d_wait_for_slot(uint32_t worker,
+                                                           uint32_t *out_slot)
+{
+    if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT || out_slot == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    int free_slot = hbprobe_la_prle_worker_dma2d_find_free_slot(worker);
+    if (free_slot >= 0) {
+        *out_slot = (uint32_t)free_slot;
+        return ESP_OK;
+    }
+    if (s_la_marker_split_worker_pins) {
+        hbprobe_la_marker_set(HBPROBE_LA_MARKER_STOP_LATENCY);
+    }
+    esp_err_t ret = hbprobe_la_prle_worker_dma2d_complete(
+        worker, 0U, pdMS_TO_TICKS(2), false);
+    if (s_la_marker_split_worker_pins) {
+        hbprobe_la_marker_clear(HBPROBE_LA_MARKER_STOP_LATENCY);
+    }
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    free_slot = hbprobe_la_prle_worker_dma2d_find_free_slot(worker);
+    if (free_slot < 0) {
+        return ESP_ERR_TIMEOUT;
+    }
+    *out_slot = (uint32_t)free_slot;
+    return ESP_OK;
 }
 
 static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
@@ -11615,13 +11699,23 @@ static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
                                                     uint32_t flags,
                                                     uint64_t sequence)
 {
+    uint32_t slot = 0U;
+    esp_err_t slot_ret = hbprobe_la_prle_worker_dma2d_wait_for_slot(worker,
+                                                                    &slot);
+    if (slot_ret != ESP_OK) {
+        if (stage_idx < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT) {
+            hbprobe_la_prle_return_stage(stage_idx);
+        }
+        return slot_ret;
+    }
     if (worker >= HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT ||
+        slot >= HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT ||
         stage_idx >= HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT ||
-        s_prle_worker_dma2d_inflight[worker] ||
-        s_prle_worker_dma2d_tx_desc[worker] == NULL ||
-        s_prle_worker_dma2d_rx_desc[worker] == NULL ||
-        s_prle_worker_dma2d_transaction[worker] == NULL ||
-        s_prle_worker_dma2d_done_sem[worker] == NULL) {
+        s_prle_worker_dma2d_inflight[worker][slot] ||
+        s_prle_worker_dma2d_tx_desc[worker][slot] == NULL ||
+        s_prle_worker_dma2d_rx_desc[worker][slot] == NULL ||
+        s_prle_worker_dma2d_transaction[worker][slot] == NULL ||
+        s_prle_worker_dma2d_done_sem[worker][slot] == NULL) {
         if (stage_idx < HBPROBE_LA_PRLE_PSRAM_STAGING_BLOCK_COUNT) {
             hbprobe_la_prle_return_stage(stage_idx);
         }
@@ -11682,9 +11776,9 @@ static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
     }
 
     dma2d_descriptor_t *tx =
-        hbprobe_la_dma2d_desc_at(s_prle_worker_dma2d_tx_desc[worker], 0);
+        hbprobe_la_dma2d_desc_at(s_prle_worker_dma2d_tx_desc[worker][slot], 0);
     dma2d_descriptor_t *rx =
-        hbprobe_la_dma2d_desc_at(s_prle_worker_dma2d_rx_desc[worker], 0);
+        hbprobe_la_dma2d_desc_at(s_prle_worker_dma2d_rx_desc[worker][slot], 0);
     const uint32_t write_len = stage->write_len;
     uint8_t *dst = s_prle_psram +
         (size_t)block_idx * s_prle_psram_block_bytes + stage->write_offset;
@@ -11695,10 +11789,10 @@ static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
                           ESP_CACHE_MSYNC_FLAG_DIR_C2M);
     (void)esp_cache_msync(dst, hbprobe_la_cache_sync_len(write_len),
                           ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-    (void)esp_cache_msync(s_prle_worker_dma2d_tx_desc[worker],
+    (void)esp_cache_msync(s_prle_worker_dma2d_tx_desc[worker][slot],
                           HBPROBE_LA_CACHE_LINE_SIZE,
                           ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-    (void)esp_cache_msync(s_prle_worker_dma2d_rx_desc[worker],
+    (void)esp_cache_msync(s_prle_worker_dma2d_rx_desc[worker][slot],
                           HBPROBE_LA_CACHE_LINE_SIZE,
                           ESP_CACHE_MSYNC_FLAG_DIR_C2M);
 
@@ -11711,9 +11805,9 @@ static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
     hbprobe_la_dma_marker_begin();
     esp_err_t ret = hbprobe_la_dma2d_m2m_submit_prepared(
         s_prle_dma2d_pool, (intptr_t)tx, (intptr_t)rx, &ability,
-        s_prle_worker_dma2d_transaction[worker],
-        &s_prle_worker_dma2d_wait_ctx[worker],
-        s_prle_worker_dma2d_done_sem[worker], true);
+        s_prle_worker_dma2d_transaction[worker][slot],
+        &s_prle_worker_dma2d_wait_ctx[worker][slot],
+        s_prle_worker_dma2d_done_sem[worker][slot], true);
     if (ret != ESP_OK) {
         hbprobe_la_dma_marker_end();
         hbprobe_la_prle_note_writer_result(stage_idx, ret);
@@ -11721,10 +11815,10 @@ static esp_err_t hbprobe_la_prle_worker_dma2d_start(uint32_t worker,
         return ret;
     }
 
-    s_prle_worker_dma2d_inflight[worker] = true;
-    s_prle_worker_dma2d_stage_idx[worker] = stage_idx;
-    s_prle_worker_dma2d_start_us[worker] = esp_timer_get_time();
-    s_prle_worker_dma2d_len[worker] = write_len;
+    s_prle_worker_dma2d_inflight[worker][slot] = true;
+    s_prle_worker_dma2d_stage_idx[worker][slot] = stage_idx;
+    s_prle_worker_dma2d_start_us[worker][slot] = esp_timer_get_time();
+    s_prle_worker_dma2d_len[worker][slot] = write_len;
     return ESP_OK;
 }
 
@@ -11905,15 +11999,9 @@ static HBPROBE_LA_PRLE_HOT_ATTR void hbprobe_la_prle_block_encode_task(void *arg
         esp_err_t queue_ret = ESP_OK;
         bool dma_start_attempted = false;
         if (hbprobe_la_prle_encoder_dma2d_enabled()) {
-            if (s_prle_worker_dma2d_inflight[worker]) {
-                queue_ret = hbprobe_la_prle_worker_dma2d_complete(
-                    worker, pdMS_TO_TICKS(2), false);
-            }
-            if (queue_ret == ESP_OK) {
-                dma_start_attempted = true;
-                queue_ret = hbprobe_la_prle_worker_dma2d_start(
-                    worker, stage_idx, frame_len, 1U, flags, block_sequence);
-            }
+            dma_start_attempted = true;
+            queue_ret = hbprobe_la_prle_worker_dma2d_start(
+                worker, stage_idx, frame_len, 1U, flags, block_sequence);
         } else {
             queue_ret = hbprobe_la_prle_submit_direct_output_stage(
                 stage_idx, block_idx, frame_len, 1U, flags, block_sequence);
@@ -11953,7 +12041,7 @@ static HBPROBE_LA_PRLE_HOT_ATTR void hbprobe_la_prle_block_encode_task(void *arg
     }
 
     if (hbprobe_la_prle_encoder_dma2d_enabled()) {
-        (void)hbprobe_la_prle_worker_dma2d_complete(
+        (void)hbprobe_la_prle_worker_dma2d_complete_all(
             worker, pdMS_TO_TICKS(1000), true);
     }
     hbprobe_la_worker_marker_release(worker);
@@ -13681,34 +13769,36 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
                             "no PRLE DMA2D transaction memory");
         if (block_worker_mode && HBPROBE_LA_PRLE_ENCODER_OWNED_DMA2D) {
             for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_COORDINATOR_COUNT; i++) {
-                s_prle_worker_dma2d_tx_desc[i] =
-                    heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
-                                             HBPROBE_LA_CACHE_LINE_SIZE,
-                                             MALLOC_CAP_INTERNAL |
-                                             MALLOC_CAP_DMA |
-                                             MALLOC_CAP_8BIT);
-                s_prle_worker_dma2d_rx_desc[i] =
-                    heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
-                                             HBPROBE_LA_CACHE_LINE_SIZE,
-                                             MALLOC_CAP_INTERNAL |
-                                             MALLOC_CAP_DMA |
-                                             MALLOC_CAP_8BIT);
-                s_prle_worker_dma2d_transaction[i] =
-                    heap_caps_calloc(1,
-                                     sizeof(*s_prle_worker_dma2d_transaction[i]) +
-                                     SIZEOF_DMA2D_TRANS_T,
-                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-                s_prle_worker_dma2d_done_sem[i] = xSemaphoreCreateBinary();
-                ESP_RETURN_ON_FALSE(s_prle_worker_dma2d_tx_desc[i] != NULL &&
-                                    s_prle_worker_dma2d_rx_desc[i] != NULL &&
-                                    s_prle_worker_dma2d_transaction[i] != NULL &&
-                                    s_prle_worker_dma2d_done_sem[i] != NULL,
-                                    ESP_ERR_NO_MEM, TAG,
-                                    "no PRLE worker DMA2D memory");
-                s_prle_worker_dma2d_stage_idx[i] = UINT32_MAX;
-                s_prle_worker_dma2d_inflight[i] = false;
-                s_prle_worker_dma2d_start_us[i] = 0;
-                s_prle_worker_dma2d_len[i] = 0U;
+                for (uint32_t slot = 0; slot < HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT; slot++) {
+                    s_prle_worker_dma2d_tx_desc[i][slot] =
+                        heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                 HBPROBE_LA_CACHE_LINE_SIZE,
+                                                 MALLOC_CAP_INTERNAL |
+                                                 MALLOC_CAP_DMA |
+                                                 MALLOC_CAP_8BIT);
+                    s_prle_worker_dma2d_rx_desc[i][slot] =
+                        heap_caps_aligned_calloc(HBPROBE_LA_CACHE_LINE_SIZE, 1,
+                                                 HBPROBE_LA_CACHE_LINE_SIZE,
+                                                 MALLOC_CAP_INTERNAL |
+                                                 MALLOC_CAP_DMA |
+                                                 MALLOC_CAP_8BIT);
+                    s_prle_worker_dma2d_transaction[i][slot] =
+                        heap_caps_calloc(1,
+                                         sizeof(*s_prle_worker_dma2d_transaction[i][slot]) +
+                                         SIZEOF_DMA2D_TRANS_T,
+                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+                    s_prle_worker_dma2d_done_sem[i][slot] = xSemaphoreCreateBinary();
+                    ESP_RETURN_ON_FALSE(s_prle_worker_dma2d_tx_desc[i][slot] != NULL &&
+                                        s_prle_worker_dma2d_rx_desc[i][slot] != NULL &&
+                                        s_prle_worker_dma2d_transaction[i][slot] != NULL &&
+                                        s_prle_worker_dma2d_done_sem[i][slot] != NULL,
+                                        ESP_ERR_NO_MEM, TAG,
+                                        "no PRLE worker DMA2D slot memory");
+                    s_prle_worker_dma2d_stage_idx[i][slot] = UINT32_MAX;
+                    s_prle_worker_dma2d_inflight[i][slot] = false;
+                    s_prle_worker_dma2d_start_us[i][slot] = 0;
+                    s_prle_worker_dma2d_len[i][slot] = 0U;
+                }
             }
         }
         dma2d_pool_config_t pool_config = {
@@ -13819,21 +13909,24 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
         s_prle_dma2d_done_sem = NULL;
     }
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
-        heap_caps_free(s_prle_worker_dma2d_tx_desc[i]);
-        heap_caps_free(s_prle_worker_dma2d_rx_desc[i]);
-        heap_caps_free(s_prle_worker_dma2d_transaction[i]);
-        s_prle_worker_dma2d_tx_desc[i] = NULL;
-        s_prle_worker_dma2d_rx_desc[i] = NULL;
-        s_prle_worker_dma2d_transaction[i] = NULL;
-        if (s_prle_worker_dma2d_done_sem[i] != NULL) {
-            vSemaphoreDelete(s_prle_worker_dma2d_done_sem[i]);
-            s_prle_worker_dma2d_done_sem[i] = NULL;
+        for (uint32_t slot = 0; slot < HBPROBE_LA_PRLE_WORKER_DMA2D_SLOT_COUNT; slot++) {
+            heap_caps_free(s_prle_worker_dma2d_tx_desc[i][slot]);
+            heap_caps_free(s_prle_worker_dma2d_rx_desc[i][slot]);
+            heap_caps_free(s_prle_worker_dma2d_transaction[i][slot]);
+            s_prle_worker_dma2d_tx_desc[i][slot] = NULL;
+            s_prle_worker_dma2d_rx_desc[i][slot] = NULL;
+            s_prle_worker_dma2d_transaction[i][slot] = NULL;
+            if (s_prle_worker_dma2d_done_sem[i][slot] != NULL) {
+                vSemaphoreDelete(s_prle_worker_dma2d_done_sem[i][slot]);
+                s_prle_worker_dma2d_done_sem[i][slot] = NULL;
+            }
+            s_prle_worker_dma2d_wait_ctx[i][slot].done_sem = NULL;
+            s_prle_worker_dma2d_wait_ctx[i][slot].marker_on_done = false;
+            s_prle_worker_dma2d_inflight[i][slot] = false;
+            s_prle_worker_dma2d_stage_idx[i][slot] = UINT32_MAX;
+            s_prle_worker_dma2d_start_us[i][slot] = 0;
+            s_prle_worker_dma2d_len[i][slot] = 0U;
         }
-        s_prle_worker_dma2d_wait_ctx[i].done_sem = NULL;
-        s_prle_worker_dma2d_inflight[i] = false;
-        s_prle_worker_dma2d_stage_idx[i] = UINT32_MAX;
-        s_prle_worker_dma2d_start_us[i] = 0;
-        s_prle_worker_dma2d_len[i] = 0U;
     }
     for (uint32_t i = 0; i < HBPROBE_LA_PRLE_BLOCK_WORKER_COUNT; i++) {
         heap_caps_free(s_prle_block_worker_scratch[i]);
