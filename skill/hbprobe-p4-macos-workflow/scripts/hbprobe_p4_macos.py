@@ -211,11 +211,11 @@ def clear_force_download_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
-def hard_reset_from_rom(port: str) -> None:
+def reset_app_from_rom(port: str) -> None:
     # The dummy read may fail if the target leaves ROM while the command is in flight.
     esptool([
         "--before", "no-reset",
-        "--after", "hard-reset",
+        "--after", "watchdog-reset",
         "--no-stub",
         "read-mem", f"0x{LP_SYSTEM_REG_SYS_CTRL_REG:08x}",
     ], port=port, check=False)
@@ -239,9 +239,9 @@ def reset_to_app_cmd(args: argparse.Namespace) -> int:
     clear_force_download(port)
     if poll_app(1.5, args.timeout_ms):
         return 0
-    hard_reset_from_rom(port)
+    reset_app_from_rom(port)
     if not poll_app(args.poll_seconds, args.timeout_ms):
-        fail("HBProbe app did not enumerate after USB Serial/JTAG hard reset")
+        fail("HBProbe app did not enumerate after USB Serial/JTAG watchdog reset")
     return 0
 
 

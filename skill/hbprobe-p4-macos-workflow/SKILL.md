@@ -19,7 +19,7 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py <command>
 - Do not clear all of `LP_SYSTEM_REG_SYS_CTRL_REG`. Only clear `LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT` bit 2 with mask `0x00000004`.
 - Use `--before no-reset --after no-reset --no-stub` for ROM register diagnostics.
 - Do not run parallel esptool operations on the same `/dev/cu.usbmodem*` port.
-- After `boot-rom` or flashing, if HBProbe does not re-enumerate, clear force-download bit 2 and hard-reset through USB Serial/JTAG.
+- After `boot-rom` or flashing, if HBProbe does not re-enumerate, clear force-download bit 2 and use USB Serial/JTAG watchdog reset. On this board `hard-reset`/RTS is not reliable.
 - Avoid boot strap pins `GPIO34`, `GPIO35`, `GPIO36`, `GPIO37`, and `GPIO38` for pattern outputs on this board.
 - The historical direct raw-buffer 44 us blank-window issue is a readback-window safety problem unless proven otherwise: direct DMA may continue writing after the target is reached until the stop task disables PARLIO. Use `pwm-gap-check` with the default 4MB payload / 1MB target / `rx-bytes=32768`; do not trust `.sr` readback when `partial_bytes_total > payload_bytes`.
 - For counter12 validation, default to `rx-bytes=4096` until the physical 12-bit loopback is proven clean.

@@ -13,7 +13,7 @@ Base commits involved:
 Pin/profile changes in this worktree:
 
 - `HBPROBE_LA_PIN_PROFILE` switched back to `HBPROBE_LA_PIN_PROFILE_PRODUCT_16CH`.
-- Product/profile marker GPIOs moved to GPIO2/GPIO3/GPIO4/GPIO5/GPIO9.
+- Product/profile marker GPIOs moved away from the LA/pattern/USB/strap pins to GPIO0/GPIO1/GPIO10/GPIO18/GPIO19.
 - Product/profile LA wiring remains:
   - data inputs: GPIO39..50, GPIO52..54, GPIO11
   - external RX clock input: GPIO16
