@@ -40,16 +40,15 @@ For 16-channel raw input, uncompressed input rate is:
 
 With useful PRLE compression, practical capture depth is longer. If data is high entropy, `la-capture` should select direct raw-buffer bounded capture instead of PRLE streaming.
 
-## Product target and spec reminder
+## Product target reference
 
-Current LA product target:
+The long-term product target and LA specification now live in:
 
-- User-facing capture entry should be `la-capture` product governor, not legacy normal streaming.
-- 16-channel LA should support up to 40 MHz sample-rate class on the current P4 board.
-- Low-entropy data uses PRLE into PSRAM blocks and streams/drains over two LA EP IN endpoints.
-- High-entropy data should use direct PSRAM raw-buffer bounded capture.
-- If USB cannot drain live data fast enough, the device must preserve samples in PSRAM, stop before overwrite, report `bounded_full`, and continue uploading completed blocks.
-- Legacy normal streaming remains diagnostic only.
+```text
+docs/hb_probe_node_product_spec.md
+```
+
+Reports should reference that document instead of redefining product behavior.
 
 ## Tests
 

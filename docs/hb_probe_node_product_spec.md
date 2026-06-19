@@ -1,0 +1,250 @@
+# HB Probe Node Product Spec
+
+Status: living product definition  
+Last updated: 2026-06-19
+
+This document is the stable reference for HB Probe Node product targets and
+specification decisions. One-off benchmark reports should link here instead of
+redefining the product goal.
+
+## Product Name
+
+Public product name:
+
+```text
+HB Probe Node
+```
+
+Short name:
+
+```text
+HBPN
+```
+
+Public meaning:
+
+```text
+HB = High Bandwidth
+Probe = debug/capture probe
+Node = extensible debug, logic-analysis, protocol-capture, and bridge node
+```
+
+Internal note: `HB` also maps to family initials. Public-facing materials should
+use `High Bandwidth`.
+
+## Product Line
+
+| Product | Positioning | Hardware direction |
+| --- | --- | --- |
+| HB Probe Node / HBPN | Base product | ESP32-P4 based debug probe, LA, and protocol bridge |
+| HBPN+ | Plus product | ESP32-P4 + Lattice iCE40 2K~3K class LA front-end; no external FPGA PSRAM in current plan |
+| HBPN Pro | Pro product | USB 3.0 data plane and/or stronger FPGA/deeper capture architecture |
+
+This document focuses on the current HBPN base product unless explicitly stated
+otherwise.
+
+## Base Product Goals
+
+HBPN base product should provide:
+
+- CMSIS-DAP compatible debug probe functions.
+- Fast SWD/JTAG/SWO support on the ESP32-P4 path.
+- USB bridge functions for protocols such as SPI/I2C/UART/GPIO where practical.
+- 16-channel logic analyzer capture on the ESP32-P4 PARLIO/BitScrambler path.
+- Product behavior that preserves captured samples first, and treats USB HS as
+  a drain path rather than the only success condition.
+
+The core LA goal is:
+
+```text
+16ch LA capture
+-> entropy-selected PRLE or raw-buffer path
+-> PSRAM capture storage
+-> USB readout during or after capture
+-> PC-side decode/export/trigger-window handling
+```
+
+## LA Product Entry
+
+The user-facing LA entry is:
+
+```bash
+code/hbprobe/tools/hbprobe_bulk.py la-capture ...
+```
+
+`la-capture` must use the product capture governor by default.
+
+The old normal streaming path:
+
+```text
+PARLIO -> raw ring -> encode task -> comp ring -> USB aggregate
+```
+
+is legacy/debug only and must require an explicit diagnostic option such as:
+
+```bash
+--legacy-streaming
+```
+
+High-rate users should not accidentally enter the legacy path.
+
+## LA Capture Result Classes
+
+All LA product paths should report one of these result classes:
+
+| Result | Meaning | Product interpretation |
+| --- | --- | --- |
+| `streaming_live` | USB drain kept up during capture | success |
+| `bounded_complete` | requested target length was captured before storage filled | success |
+| `bounded_full` | PSRAM capture storage filled and capture stopped cleanly before overwrite | success up to saved depth |
+| `capture_overflow` | front-end, encoder, PSRAM writer, or USB transfer failed and data is incomplete | failure |
+
+`bounded_full` is not a capture failure. It means the waveform or requested
+duration exceeded the available capture depth, but the saved sample window is
+valid.
+
+## LA Capture Governor
+
+The product governor chooses between two main LA storage paths.
+
+### Low-Entropy Path: PRLE PSRAM
+
+Use when entropy probe or live policy indicates PRLE is useful.
+
+Current path:
+
+```text
+PARLIO RX
+-> BitScrambler 16ch/4-sample group-major layout
+-> direct internal block capture
+-> two-worker block PRLE encoder
+-> fixed PSRAM blocks
+-> two LA EP IN USB stream/drain
+```
+
+Current product default:
+
+```text
+PRLE PSRAM ring >= 30 MiB
+```
+
+Current PC-side constant:
+
+```python
+LA_PRLE_PRODUCT_PSRAM_BYTES = 30 * 1024 * 1024
+```
+
+If USB cannot drain as fast as capture produces completed blocks, firmware must
+preserve data in PSRAM. When the PSRAM block ring approaches full, firmware must
+stop capture cleanly, report `bounded_full`, and continue uploading finalized
+blocks.
+
+### High-Entropy Path: Direct Raw Buffer
+
+Use when the probe indicates PRLE is not useful, or queue/encoder pressure makes
+PRLE unsuitable.
+
+Current path:
+
+```text
+PARLIO RX
+-> BitScrambler
+-> direct PSRAM raw-buffer capture
+-> stop by target bytes, trigger rule, or safe buffer limit
+-> optional readback/export after stop
+```
+
+The high-entropy path does not promise indefinite USB realtime streaming.
+Product behavior is bounded raw capture with explicit capture-depth reporting.
+
+## Default LA Capacity Model
+
+For 16-channel capture, raw byte rate is:
+
+```text
+raw_bytes_per_second = sample_rate_hz * 2
+```
+
+Raw-equivalent depth for 30 MiB:
+
+| Sample rate | Raw input rate | Raw-equivalent depth |
+| ---: | ---: | ---: |
+| 5 MHz | 10 MB/s | about 3.15 s |
+| 20 MHz | 40 MB/s | about 0.79 s |
+| 40 MHz | 80 MB/s | about 0.39 s |
+
+Useful PRLE compression extends practical depth. High-entropy input reduces to
+raw-buffer bounded depth.
+
+## Trigger Model
+
+Current direction:
+
+- Firmware may provide coarse GPIO trigger timestamp/byte snapshot.
+- D15/LA15 can be used as a trigger input in the current product test plan.
+- PC driver performs sample search/window extraction around the coarse trigger
+  point.
+- Final product should expose pre/post trigger window semantics at PC level.
+
+Do not require sample-accurate trigger in firmware before the PRLE/raw-buffer
+storage path is stable.
+
+## Data Export
+
+Product-facing PC tooling should support:
+
+- PRLE block stream readout.
+- Raw-buffer readback.
+- Block sequence sorting and duplicate/loss detection.
+- Conversion to sigrok `.sr`.
+- Conversion to DSView `.dsl` when useful for local inspection.
+- Later HBView integration.
+
+The current conversion helper `skill/sr_to_dsview_fast.py` is part of the local
+inspection workflow.
+
+## Memory Policy
+
+The LA product path may use almost all PSRAM while capture is active.
+
+Current default:
+
+```text
+PRLE product ring: 30 MiB
+```
+
+Implications:
+
+- Other large PSRAM features must either be inactive during LA capture or reuse
+  the LA storage model.
+- Firmware should report allocation failure clearly if a board/profile cannot
+  provide the requested contiguous PSRAM block.
+- DAP and bridge features should keep their internal buffers modest so LA can
+  reserve enough RAM for high-rate operation.
+
+## Current Constraints
+
+- Base HBPN is ESP32-P4 only; no FPGA front-end in the base path.
+- 16ch 40 MHz class capture is the active target on the current P4 board.
+- Legacy normal streaming is not a product-quality high-rate LA path.
+- USB HS bandwidth determines whether capture can continue indefinitely, not
+  whether a bounded capture is valid.
+- High entropy input may stop at bounded depth and report `bounded_full`.
+- The current PRLE path is optimized around the 16ch/4-sample BitScrambler
+  layout and 2-channel-pair word RLE.
+
+## Next Product Work
+
+Priority order:
+
+1. Add PRLE decoded sample-continuity validation, not only block sequence checks.
+2. Make PC-side trigger search/window extraction the default trigger behavior.
+3. Run longer 40 MHz PRLE captures until `bounded_full`, then verify upload-after-stop block ordering and completeness.
+4. Add a concise product summary for every capture:
+   - selected mode
+   - result class
+   - capture depth
+   - compression ratio
+   - PSRAM full/trigger/target stop reason
+   - recommended user action
+5. Continue optimizing PRLE only where measurements show product impact.
