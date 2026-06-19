@@ -156,6 +156,18 @@ All LA product paths should report one of these result classes:
 duration exceeded the available capture depth, but the saved sample window is
 valid.
 
+User-facing failure classification:
+
+| Class | Counters/events | User guidance |
+| --- | --- | --- |
+| Configuration exceeds realtime processing | `raw_overflow`, `encode_overflow`, direct block overwrite risk | Lower sample rate, disable channels/pairs, or force more pairs to RAW |
+| Normal bounded completion | target reached, post-trigger window reached, PSRAM capture storage full | Capture is valid up to saved depth; upload/readout continues after sampling stops |
+| Internal/device error | PARLIO/BitScrambler/DMA/cache/descriptor errors, `edata` out of expected range, USB control/readback error | Save logs and retry/report firmware version and error code |
+
+PSRAM full and USB backlog are not user-configuration failures in bounded
+capture mode. They stop or delay capture/readout without silently dropping
+already saved samples.
+
 ## LA Capture Governor
 
 The product governor chooses between two main LA storage paths.
@@ -191,6 +203,38 @@ If USB cannot drain as fast as capture produces completed blocks, firmware must
 preserve data in PSRAM. When the PSRAM block ring approaches full, firmware must
 stop capture cleanly, report `bounded_full`, and continue uploading finalized
 blocks.
+
+### PRLE Pair Policy
+
+The product-visible PRLE policy is configured per 2-channel pair. Each pair has
+two user modes:
+
+| Mode | Meaning | CPU behavior | Typical use |
+| --- | --- | --- | --- |
+| `MIX` | Entropy-guided RAW/RLE | Run the existing entropy precheck; low-entropy pairs use pair-u64 RLE, high-entropy or aborted pairs use RAW | Default |
+| `RAW` | Force raw for this pair | Skip entropy/RLE for the pair and emit RAW directly | High-entropy data, clocks, random buses, or when reducing encoder CPU load |
+
+There is no product-visible `RLE only` mode. RLE-only is not cheaper than
+`MIX`; it removes the high-entropy skip path and can increase worst-case CPU
+time. Existing force-RLE controls are benchmark/diagnostic only.
+
+Active channel count is interpreted at pair granularity:
+
+| Active channels | Active pairs | 40 MSps raw-equivalent input |
+| ---: | ---: | ---: |
+| 16 | 8 | 80 MB/s |
+| 14 | 7 | 70 MB/s |
+| 12 | 6 | 60 MB/s |
+| 10 | 5 | 50 MB/s |
+| 8 | 4 | 40 MB/s |
+
+Product expectation:
+
+- 16ch at 40 MSps defaults to bounded raw-buffer capture or RAW-heavy bounded
+  PRLE. It is not guaranteed as indefinite realtime mixed PRLE streaming.
+- 8/10/12/14ch at 40 MSps are the intended PRLE RAW/MIX configuration space.
+- PC UI/driver should expose pair-level RAW/MIX selection and explain that one
+  high-activity clock can make its pair more expensive or less compressible.
 
 ### High-Entropy Path: Direct Raw Buffer
 

@@ -219,7 +219,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 77)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 236) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 240) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -352,6 +352,8 @@ LA_PRLE_BENCH_KEYS = (
     "cache_group_raw_append_l1_miss", "cache_group_raw_append_l2_hit",
     "cache_group_raw_append_l2_miss", "cache_group_raw_append_l2_rd",
     "cache_group_raw_append_l2_wr",
+    "pair_policy_raw_mask", "pair_policy_mix_mask",
+    "last_entropy_raw_mask", "last_user_raw_mask",
     "target_bytes",
     "bytes_observed", "bytes_copied", "raw_bytes_encoded", "bytes_written",
     "observed_bytes_per_sec", "copied_bytes_per_sec",
@@ -1241,6 +1243,52 @@ def ctrl_la_prle_bench_read(dev, offset, length, timeout_ms=None):
         if len(raw) < chunk:
             break
     return bytes(out)
+
+
+def prle_active_pair_count(active_channels):
+    return max(1, min(8, (int(active_channels) + 1) // 2))
+
+
+def parse_prle_pair_policy(args, active_channels):
+    active_pairs = prle_active_pair_count(active_channels)
+    raw_mask = 0
+    policy = (getattr(args, "pair_policy", "") or "").strip()
+    raw_pairs = (getattr(args, "raw_pairs", "") or "").strip()
+    if policy:
+        tokens = [token.strip().lower() for token in policy.split(",")]
+        if len(tokens) > active_pairs:
+            raise SystemExit(
+                f"--pair-policy has {len(tokens)} entries, but only {active_pairs} pairs are active"
+            )
+        for pair, token in enumerate(tokens):
+            if token in ("raw", "r"):
+                raw_mask |= 1 << pair
+            elif token in ("mix", "m"):
+                raw_mask &= ~(1 << pair)
+            elif token:
+                raise SystemExit("--pair-policy entries must be mix or raw")
+    if raw_pairs:
+        for token in raw_pairs.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            try:
+                pair = int(token, 0)
+            except ValueError as exc:
+                raise SystemExit(f"invalid --raw-pairs entry: {token!r}") from exc
+            if pair < 0 or pair >= active_pairs:
+                raise SystemExit(f"--raw-pairs entry {pair} outside active pair range 0..{active_pairs - 1}")
+            raw_mask |= 1 << pair
+    all_mask = (1 << active_pairs) - 1
+    return raw_mask & all_mask
+
+
+def prle_pair_policy_text(raw_mask, active_channels):
+    active_pairs = prle_active_pair_count(active_channels)
+    parts = []
+    for pair in range(active_pairs):
+        parts.append(f"{pair}:{'raw' if raw_mask & (1 << pair) else 'mix'}")
+    return ",".join(parts)
 
 
 def ctrl_la_prle_stream_start(dev, ep_count, timeout_ms=None, fake_complete=False):
@@ -2280,14 +2328,18 @@ def la_raw_buffer_result_class(status, readback_safe, physical_overwritten,
 
 
 def la_prle_stream_result_class(status):
-    overflow = any(int(status.get(name) or 0) for name in
-                   ("raw_overflow", "encode_overflow", "psram_overflow",
-                    "psram_block_overflow_count",
-                    "psram_block_header_error_count",
-                    "usb_stream_xfer_fail_count"))
-    if overflow or not int(status.get("done") or 0):
+    realtime_overflow = any(int(status.get(name) or 0) for name in
+                            ("raw_overflow", "encode_overflow",
+                             "direct_overwrite_risk_count"))
+    internal_error = any(int(status.get(name) or 0) for name in
+                         ("psram_block_header_error_count",
+                          "usb_stream_xfer_fail_count"))
+    if realtime_overflow or internal_error or not int(status.get("done") or 0):
         return LA_RESULT_CAPTURE_OVERFLOW
-    if int(status.get("psram_full_stop_requested") or 0):
+    bounded_full = any(int(status.get(name) or 0) for name in
+                       ("psram_full_stop_requested", "psram_overflow",
+                        "psram_block_overflow_count"))
+    if bounded_full:
         return LA_RESULT_BOUNDED_FULL
     return LA_RESULT_STREAMING_LIVE
 
@@ -2407,8 +2459,8 @@ def la_capture_pattern(args):
 
 
 def la_parlio_rle_psram_bench(args):
-    if not 9 <= int(args.active_channels) <= 16:
-        raise SystemExit("--active-channels must be 9..16 for this benchmark")
+    if not 8 <= int(args.active_channels) <= 16:
+        raise SystemExit("--active-channels must be 8..16 for this benchmark")
     mode_name = args.mode
     if mode_name == "dedicated":
         mode_name = "copy"
@@ -2453,6 +2505,7 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--validate-prle-continuity requires --stream-usb")
     if args.infer_gray_map and not args.stream_usb:
         raise SystemExit("--infer-gray-map requires --stream-usb")
+    pair_raw_mask = parse_prle_pair_policy(args, args.active_channels)
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
@@ -2467,6 +2520,7 @@ def la_parlio_rle_psram_bench(args):
     ctrl_la_prle_bench_config(dev, 6, 1 if args.cache_counters else 0)
     ctrl_la_prle_bench_config(dev, 7, 1 if args.prle_force_rle else 0)
     ctrl_la_prle_bench_config(dev, 8, 1 if args.prle_force_group_raw else 0)
+    ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     stream_stats = None
@@ -2789,6 +2843,11 @@ def la_parlio_rle_psram_bench(args):
         "prle-entropy:",
         f"force_rle={int(args.prle_force_rle)}",
         f"force_group_raw={int(args.prle_force_group_raw)}",
+        f"pair_policy={prle_pair_policy_text(int(status.get('pair_policy_raw_mask') or pair_raw_mask), status.get('active_channels') or args.active_channels)}",
+        f"policy_raw_mask=0x{int(status.get('pair_policy_raw_mask') or 0):02x}",
+        f"policy_mix_mask=0x{int(status.get('pair_policy_mix_mask') or 0):02x}",
+        f"last_entropy_raw=0x{int(status.get('last_entropy_raw_mask') or 0):02x}",
+        f"last_user_raw=0x{int(status.get('last_user_raw_mask') or 0):02x}",
         f"sample_words={status.get('entropy_precheck_sample_words')}",
         f"threshold={status.get('entropy_precheck_ratio_num')}/"
         f"{status.get('entropy_precheck_ratio_den')}",
@@ -3042,7 +3101,7 @@ def la_parlio_rle_psram_bench(args):
 
 
 def la_prle_entropy_probe(args):
-    active_channels = max(9, min(int(args.active_channels), 16))
+    active_channels = max(8, min(int(args.active_channels), 16))
     target_bytes = int(args.entropy_probe_bytes)
     if target_bytes <= 0:
         raise SystemExit("--entropy-probe-bytes must be positive")
@@ -3052,6 +3111,7 @@ def la_prle_entropy_probe(args):
         raise SystemExit("--entropy-probe-bytes is too large for the current control encoding")
     psram_bytes = max(int(args.psram_buffer_bytes), LA_PRLE_PRODUCT_PSRAM_BYTES)
     direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
+    pair_raw_mask = parse_prle_pair_policy(args, active_channels)
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
@@ -3062,6 +3122,7 @@ def la_prle_entropy_probe(args):
     ctrl_la_prle_bench_config(dev, 4, LA_PRLE_MODES["direct-internal-block"])
     ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_config(dev, 7, 0)
+    ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     bytes_per_sec = max(1, la_estimated_raw_bytes_per_sec(args.sample_rate_hz))
@@ -3083,8 +3144,8 @@ def la_entropy_is_high(status, threshold_x1000):
     raw_frames = int(status.get("raw_frame_count") or 0)
     ratio = int(status.get("compression_ratio_x1000") or 0)
     overflow = any(int(status.get(name) or 0) for name in
-                   ("raw_overflow", "encode_overflow", "psram_overflow",
-                    "psram_block_overflow_count"))
+                   ("raw_overflow", "encode_overflow",
+                    "direct_overwrite_risk_count"))
     if overflow:
         return True, "probe-overflow"
     if frames == 0:
@@ -5286,6 +5347,10 @@ def la_capture_auto(args):
         f"rle_frames={probe_status.get('rle_frame_count')}",
         f"raw_frames={probe_status.get('raw_frame_count')}",
         f"ratio_x1000={probe_status.get('compression_ratio_x1000')}",
+        f"policy_raw_mask=0x{int(probe_status.get('pair_policy_raw_mask') or 0):02x}",
+        f"policy_mix_mask=0x{int(probe_status.get('pair_policy_mix_mask') or 0):02x}",
+        f"last_entropy_raw=0x{int(probe_status.get('last_entropy_raw_mask') or 0):02x}",
+        f"last_user_raw=0x{int(probe_status.get('last_user_raw_mask') or 0):02x}",
         f"raw_overflow={probe_status.get('raw_overflow')}",
         f"encode_overflow={probe_status.get('encode_overflow')}",
         f"psram_overflow={probe_status.get('psram_overflow')}",
@@ -6781,6 +6846,10 @@ def main():
                         help="benchmark-only: bypass PRLE entropy raw-force and attempt pair RLE")
     parser.add_argument("--prle-force-group-raw", action="store_true",
                         help="diagnostic: force PRLE direct-block group-raw frames")
+    parser.add_argument("--raw-pairs", default="",
+                        help="comma-separated PRLE pair indexes forced to RAW, e.g. 2,3")
+    parser.add_argument("--pair-policy", default="",
+                        help="comma-separated PRLE pair policy entries mix/raw, pair0 first")
     parser.add_argument("--validate-prle-continuity", action="store_true",
                         help="decode streamed PRLE blocks and validate counter/gray sample continuity")
     parser.add_argument("--infer-gray-map", action="store_true",

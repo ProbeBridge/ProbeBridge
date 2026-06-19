@@ -1104,6 +1104,10 @@ typedef struct __attribute__((packed)) {
     uint32_t cache_group_raw_append_l2_miss;
     uint32_t cache_group_raw_append_l2_rd;
     uint32_t cache_group_raw_append_l2_wr;
+    uint32_t pair_policy_raw_mask;
+    uint32_t pair_policy_mix_mask;
+    uint32_t last_entropy_raw_mask;
+    uint32_t last_user_raw_mask;
     uint64_t target_bytes;
     uint64_t bytes_observed;
     uint64_t bytes_copied;
