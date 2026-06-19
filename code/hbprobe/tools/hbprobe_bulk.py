@@ -383,6 +383,9 @@ LA_PRLE_ZC_PRE_NODE_ALIGN_PAYLOAD_BYTES = 32320 * 6
 LA_PRLE_MIX_SAFE_MAX_SAMPLE_RATE_HZ = 20_000_000
 LA_PRLE_MIX_SAFE_CHANNEL_RATE = 240_000_000
 LA_PRLE_MIX_SAFE_MARGIN_X1000 = 700
+LA_PRLE_40M_MIX_RECOMMENDED_PAIRS = 5
+LA_PRLE_40M_MIX_LOW_MARGIN_PAIRS = 6
+LA_PRLE_40M_REFERENCE_SAMPLE_RATE_HZ = 40_000_000
 LA_HW_PATTERN_KINDS = {
     "spi": 1,
     "uart": 2,
@@ -1302,6 +1305,52 @@ def prle_pair_policy_tokens(raw_mask, active_channels):
     return ",".join(
         "raw" if raw_mask & (1 << pair) else "mix"
         for pair in range(active_pairs)
+    )
+
+
+def prle_pair_policy_mix_pair_count(raw_mask, active_channels):
+    active_pairs = prle_active_pair_count(active_channels)
+    all_mask = (1 << active_pairs) - 1
+    return ((~raw_mask) & all_mask).bit_count()
+
+
+def prle_pair_policy_40m_tier(sample_rate_hz, raw_mask, active_channels):
+    if int(sample_rate_hz) < LA_PRLE_40M_REFERENCE_SAMPLE_RATE_HZ:
+        return None
+    mix_pairs = prle_pair_policy_mix_pair_count(raw_mask, active_channels)
+    if mix_pairs == 0:
+        tier = "raw-only"
+    elif mix_pairs <= LA_PRLE_40M_MIX_RECOMMENDED_PAIRS:
+        tier = "recommended"
+    elif mix_pairs <= LA_PRLE_40M_MIX_LOW_MARGIN_PAIRS:
+        tier = "low-margin"
+    else:
+        tier = "risky"
+    return {
+        "tier": tier,
+        "mix_pairs": mix_pairs,
+        "recommended_pairs": LA_PRLE_40M_MIX_RECOMMENDED_PAIRS,
+        "low_margin_pairs": LA_PRLE_40M_MIX_LOW_MARGIN_PAIRS,
+    }
+
+
+def print_prle_pair_policy_guidance(sample_rate_hz, raw_mask, active_channels,
+                                    *, context):
+    tier = prle_pair_policy_40m_tier(sample_rate_hz, raw_mask, active_channels)
+    if tier is None:
+        return
+    active_pairs = prle_active_pair_count(active_channels)
+    print(
+        "prle-policy-40m:",
+        f"context={context}",
+        f"tier={tier['tier']}",
+        f"active_channels={active_channels}",
+        f"active_pairs={active_pairs}",
+        f"mix_pairs={tier['mix_pairs']}",
+        f"raw_pairs={active_pairs - tier['mix_pairs']}",
+        f"recommended_mix_pairs<={tier['recommended_pairs']}",
+        f"low_margin_mix_pairs<={tier['low_margin_pairs']}",
+        "guidance='40MSps MIX: <=10ch/5pairs recommended, 12ch/6pairs low-margin, >=14ch/7pairs risky; force high-activity pairs RAW or lower sample rate.'",
     )
 
 
@@ -2775,6 +2824,10 @@ def la_product_capture(args):
         f"channel_rate={policy['channel_rate']}",
         f"trigger={args.trigger}",
     )
+    print_prle_pair_policy_guidance(
+        policy["sample_rate_hz"], policy["raw_mask"], policy["active_channels"],
+        context="product",
+    )
     return la_capture_auto(args)
 
 
@@ -2843,6 +2896,17 @@ def la_parlio_rle_psram_bench(args):
     if trigger_window_requested(args) and not args.stream_usb:
         raise SystemExit("--trigger pc/gpio sample search for PRLE requires --stream-usb")
     pair_raw_mask = parse_prle_pair_policy(args, args.active_channels)
+    print(
+        "prle-pair-policy:",
+        f"active_channels={args.active_channels}",
+        f"pair_policy={prle_pair_policy_text(pair_raw_mask, args.active_channels)}",
+        f"raw_mask=0x{pair_raw_mask:02x}",
+        f"mix_pairs={prle_pair_policy_mix_pair_count(pair_raw_mask, args.active_channels)}",
+    )
+    print_prle_pair_policy_guidance(
+        args.sample_rate_hz, pair_raw_mask, args.active_channels,
+        context="bench",
+    )
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
