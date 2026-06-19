@@ -36,16 +36,69 @@ use `High Bandwidth`.
 
 | Product | Positioning | Hardware direction |
 | --- | --- | --- |
-| HB Probe Node / HBPN | Base product | ESP32-P4 based debug probe, LA, and protocol bridge |
-| HBPN+ | Plus product | ESP32-P4 + Lattice iCE40 2K~3K class LA front-end; no external FPGA PSRAM in current plan |
+| HB Probe Node / HBPN Basic | Basic product | ESP32-P4 + RP2350 front-end connected over GP-SPI2 QSPI/OSPI |
+| HBPN+ | Plus product | ESP32-P4 + PH1P35MDG324/PH1P35MHG324 front-end with SiP DDR RAM |
 | HBPN Pro | Pro product | USB 3.0 data plane and/or stronger FPGA/deeper capture architecture |
 
-This document focuses on the current HBPN base product unless explicitly stated
+This document focuses on the current HBPN Basic product unless explicitly stated
 otherwise.
 
-## Base Product Goals
+## Basic Architecture
 
-HBPN base product should provide:
+HBPN Basic is no longer defined as a P4-only product. The target architecture is:
+
+```text
+ESP32-P4
+<-> GP-SPI2 QSPI/OSPI link
+<-> RP2350
+<-> PIO timing front-end
+```
+
+RP2350 responsibilities:
+
+- Implement QSPI/OSPI slave using PIO for the P4 data-plane link.
+- Implement high-speed SWD timing paths in the 30-75 MHz class where feasible.
+- Implement other variable-rate timing connections where PIO is a better fit
+  than P4 GPIO/SPI/RMT.
+- Offload tight edge/turnaround/timing generation from the ESP32-P4 when that
+  improves determinism or frees P4 CPU time for USB, LA, and bridge work.
+
+ESP32-P4 responsibilities:
+
+- USB HS device stack.
+- CMSIS-DAP command handling and host-facing protocol.
+- High-level bridge control.
+- LA capture governor, PSRAM storage, PRLE/raw-buffer management, and PC data
+  readout.
+- Coordination of the RP2350 front-end over GP-SPI2 QSPI/OSPI.
+
+The Basic product should still preserve the current P4 LA path as the active
+prototype path until the RP2350 front-end firmware and link protocol are ready.
+
+## Plus Architecture
+
+HBPN+ target front-end candidates:
+
+```text
+PH1P35MDG324
+PH1P35MHG324
+```
+
+HBPN+ uses the PH1P35M device as the SWD/LA/bridge front-end and uses its SiP
+DDR RAM for deeper capture and higher sampling frequency.
+
+Expected Plus responsibilities:
+
+- LA front-end sampling and buffering.
+- SWD/JTAG/bridge timing generation where hard real-time behavior is required.
+- Higher-rate or deeper LA capture than the Basic product.
+- Use SiP DDR RAM as the primary high-depth sample store before USB readout.
+
+ESP32-P4 remains the USB HS control/data bridge and product coordinator.
+
+## Basic Product Goals
+
+HBPN Basic should provide:
 
 - CMSIS-DAP compatible debug probe functions.
 - Fast SWD/JTAG/SWO support on the ESP32-P4 path.
@@ -224,7 +277,9 @@ Implications:
 
 ## Current Constraints
 
-- Base HBPN is ESP32-P4 only; no FPGA front-end in the base path.
+- HBPN Basic target is ESP32-P4 + RP2350. The current P4-only LA path remains
+  the active prototype path until RP2350 firmware/link work is ready.
+- HBPN+ target is ESP32-P4 + PH1P35MDG324/PH1P35MHG324 front-end with SiP DDR RAM.
 - 16ch 40 MHz class capture is the active target on the current P4 board.
 - Legacy normal streaming is not a product-quality high-rate LA path.
 - USB HS bandwidth determines whether capture can continue indefinitely, not

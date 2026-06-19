@@ -2412,6 +2412,8 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--fake-usb-stream and --stream-usb are mutually exclusive")
     if (args.prle_output or args.sr_output) and not args.stream_usb:
         raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
+    if args.validate_prle_continuity and not args.stream_usb:
+        raise SystemExit("--validate-prle-continuity requires --stream-usb")
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
@@ -2433,12 +2435,14 @@ def la_parlio_rle_psram_bench(args):
     stream_eps = [EP_LA_IN0]
     stream_started = False
     prle_decode_info = None
+    prle_continuity_info = None
     async_reader = None
     if args.stream_usb or args.fake_usb_stream:
         ep_count = max(1, min(int(args.stream_ep_count), 2))
         stream_eps = [EP_LA_IN0] if ep_count == 1 else [EP_LA_IN0, EP_LA_IN1]
         if args.stream_usb:
-            capture_blocks = bool(args.prle_output or args.sr_output)
+            capture_blocks = bool(args.prle_output or args.sr_output or
+                                  args.validate_prle_continuity)
             stream_stats = {
                 "bytes": 0,
                 "payload_bytes": 0,
@@ -2568,9 +2572,11 @@ def la_parlio_rle_psram_bench(args):
             if args.prle_output:
                 prle_output_path = write_prle_raw_blocks(
                     args.prle_output, stream_stats["blocks_by_sequence"])
-            if args.sr_output:
+            logic = None
+            if args.sr_output or args.validate_prle_continuity:
                 logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
                     stream_stats["blocks_by_sequence"])
+            if args.sr_output:
                 sample_rate = (prle_decode_info["sample_rate_hz"] or
                                int(args.sample_rate_hz))
                 sr_output_path = write_sigrok_sr(args.sr_output, logic,
@@ -2578,6 +2584,14 @@ def la_parlio_rle_psram_bench(args):
                 rc = run_sigrok_decoder(sr_output_path, args.sigrok_decode)
                 if rc:
                     raise SystemExit(rc)
+            if args.validate_prle_continuity:
+                if logic is None:
+                    raise RuntimeError("PRLE continuity validation has no decoded logic")
+                prle_continuity_info = validate_prle_continuity_words(
+                    iter_sigrok_logic_words(logic),
+                    args.counter_kind,
+                    discard_samples=max(0, int(args.discard_samples)),
+                )
 
     print("la-parlio-rle-psram-stop:", status)
     print(
@@ -2859,6 +2873,23 @@ def la_parlio_rle_psram_bench(args):
                 f"sr_output={sr_output_path}",
                 f"prle_output={prle_output_path}",
             )
+        if prle_continuity_info is not None:
+            print(
+                "prle-continuity:",
+                f"kind={prle_continuity_info['kind']}",
+                f"ok={int(prle_continuity_info['ok'])}",
+                f"samples={prle_continuity_info['total_samples']}",
+                f"checked={prle_continuity_info['checked_samples']}",
+                f"bad={prle_continuity_info['bad_count']}",
+                f"duplicates={prle_continuity_info['duplicate_count']}",
+                f"jumps={prle_continuity_info['jump_count']}",
+                f"gray_hamming_bad={prle_continuity_info['gray_hamming_bad_count']}",
+                f"binary_step_bad={prle_continuity_info.get('binary_step_bad_count', 0)}",
+                f"transition_mask=0x{prle_continuity_info['transition_mask']:04x}",
+                f"missing_required=0x{prle_continuity_info['missing_required_transition_mask']:04x}",
+                f"preview={','.join(prle_continuity_info['preview_hex'][:8])}",
+            )
+            status["host_prle_continuity"] = prle_continuity_info
     if int(status.get("psram_block_finalized_count") or 0) > 0:
         header_len = int(status.get("psram_block_header_bytes") or 64)
         header_len = min(max(header_len, struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)), 1024)
@@ -2893,6 +2924,9 @@ def la_parlio_rle_psram_bench(args):
         f"usb_completed={status.get('usb_stream_bytes_completed')}",
     )
     if result_class == LA_RESULT_CAPTURE_OVERFLOW:
+        raise SystemExit(2)
+    if prle_continuity_info is not None and not prle_continuity_info["ok"]:
+        print("prle-continuity-errors:", prle_continuity_info["errors"])
         raise SystemExit(2)
     if args.stream_usb:
         try:
@@ -3614,6 +3648,12 @@ def words_to_sigrok_logic(words):
     return bytes(logic)
 
 
+def iter_sigrok_logic_words(logic):
+    logic = logic[:len(logic) & ~1]
+    for off in range(0, len(logic), 2):
+        yield logic[off] | (logic[off + 1] << 8)
+
+
 def pack_16x4_words_to_group_major(words):
     out = bytearray(((len(words) + 3) // 4) * 8)
     for sample_index, word in enumerate(words):
@@ -3899,6 +3939,86 @@ def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=
         "preview_hex": [f"0x{value:04x}" for value in preview],
         "errors": errors,
         "ok": bad_count == 0 and missing_required_mask == 0 and checked > 0,
+    }
+
+
+def validate_prle_continuity_words(words, kind, discard_samples=16,
+                                   max_reported_errors=16):
+    if kind == "counter16":
+        return validate_counter_words(
+            words, kind, discard_samples=discard_samples,
+            max_reported_errors=max_reported_errors)
+    if kind != "gray16":
+        raise ValueError(f"unsupported PRLE continuity kind: {kind}")
+
+    prev_word = None
+    prev_binary = None
+    total_samples = 0
+    checked = 0
+    duplicate_count = 0
+    gray_hamming_bad_count = 0
+    binary_step_bad_count = 0
+    transition_mask = 0
+    errors = []
+    preview = []
+
+    for word in words:
+        word &= 0xFFFF
+        if len(preview) < 16:
+            preview.append(word)
+        binary = gray16_to_binary(word)
+        if total_samples < discard_samples:
+            total_samples += 1
+            prev_word = None
+            prev_binary = None
+            continue
+        if prev_word is not None:
+            diff = (word ^ prev_word) & 0xFFFF
+            gray_hamming = diff.bit_count()
+            binary_step = (binary - prev_binary) & 0xFFFF
+            transition_mask |= diff
+            checked += 1
+            bad = False
+            if gray_hamming != 1:
+                gray_hamming_bad_count += 1
+                bad = True
+                if gray_hamming == 0:
+                    duplicate_count += 1
+            if binary_step != 1:
+                binary_step_bad_count += 1
+            if bad and len(errors) < max_reported_errors:
+                errors.append({
+                    "sample_index": total_samples,
+                    "prev_word": prev_word,
+                    "word": word,
+                    "prev_binary": prev_binary,
+                    "binary": binary,
+                    "binary_step": binary_step,
+                    "gray_hamming": gray_hamming,
+                })
+        prev_word = word
+        prev_binary = binary
+        total_samples += 1
+
+    required_mask = required_counter_transition_mask(checked)
+    missing_required_mask = required_mask & ~transition_mask
+    return {
+        "kind": kind,
+        "discard_samples": int(discard_samples),
+        "total_samples": total_samples,
+        "checked_samples": checked,
+        "bad_count": gray_hamming_bad_count,
+        "duplicate_count": duplicate_count,
+        "jump_count": gray_hamming_bad_count - duplicate_count,
+        "gray_hamming_bad_count": gray_hamming_bad_count,
+        "binary_step_bad_count": binary_step_bad_count,
+        "transition_mask": transition_mask,
+        "required_transition_mask": required_mask,
+        "missing_required_transition_mask": missing_required_mask,
+        "all_16_channels_moved": (transition_mask & 0xFFFF) == 0xFFFF,
+        "preview_hex": [f"0x{value:04x}" for value in preview],
+        "errors": errors,
+        "ok": gray_hamming_bad_count == 0 and missing_required_mask == 0 and checked > 0,
     }
 
 
@@ -6329,6 +6449,8 @@ def main():
                         help="enable ESP32-P4 L1/L2 DBUS cache counters for PRLE hot scopes")
     parser.add_argument("--prle-force-rle", action="store_true",
                         help="benchmark-only: bypass PRLE entropy raw-force and attempt pair RLE")
+    parser.add_argument("--validate-prle-continuity", action="store_true",
+                        help="decode streamed PRLE blocks and validate counter/gray sample continuity")
     parser.add_argument("--prle-output",
                         help="write streamed fixed-size PRLE PSRAM blocks in sequence order")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
