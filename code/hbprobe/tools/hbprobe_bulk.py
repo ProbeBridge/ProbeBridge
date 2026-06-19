@@ -41,6 +41,7 @@ LA_RAW_DIRECT_DEFAULT_PAYLOAD_BYTES = 4 * 1024 * 1024
 LA_RAW_DIRECT_STOP_GUARD_BYTES = 3 * 1024 * 1024
 LA_RAW_PRODUCT_RX_BYTES = 32768
 LA_PRLE_PRODUCT_PSRAM_BYTES = 30 * 1024 * 1024
+LA_PRODUCT_DEFAULT_STORAGE_BYTES = LA_PRLE_PRODUCT_PSRAM_BYTES
 LA_RESULT_STREAMING_LIVE = "streaming_live"
 LA_RESULT_BOUNDED_COMPLETE = "bounded_complete"
 LA_RESULT_BOUNDED_FULL = "bounded_full"
@@ -1293,6 +1294,11 @@ def prle_pair_policy_text(raw_mask, active_channels):
     return ",".join(parts)
 
 
+def la_product_storage_bytes(args):
+    return max(8192, int(getattr(args, "product_storage_bytes",
+                                 LA_PRODUCT_DEFAULT_STORAGE_BYTES)))
+
+
 def ctrl_la_prle_stream_start(dev, ep_count, timeout_ms=None, fake_complete=False):
     value = int(ep_count) & 0x0003
     if fake_complete:
@@ -2528,6 +2534,15 @@ def la_product_summary(command, selected_mode, result_class, status,
         "readout_bytes": readout_bytes,
         "readback_safe": readback_safe,
         "validity": validity,
+        "pair_policy": {
+            "active_pairs": prle_active_pair_count(active_channels),
+            "raw_mask": int(status.get("pair_policy_raw_mask") or 0),
+            "mix_mask": int(status.get("pair_policy_mix_mask") or 0),
+            "text": prle_pair_policy_text(
+                int(status.get("pair_policy_raw_mask") or 0),
+                active_channels,
+            ) if selected_mode == "block-worker-prle-usb-stream" else "",
+        },
         "rates": {
             "raw_input_bytes_per_sec": raw_input_bps,
             "observed_bytes_per_sec": observed_bps,
@@ -2671,6 +2686,21 @@ def la_capture(args):
         print("la-capture-route: mode=legacy-normal-streaming")
         return la_capture_legacy_streaming(args)
     print("la-capture-route: mode=product-auto")
+    return la_capture_auto(args)
+
+
+def la_product_capture(args):
+    pair_policy = prle_pair_policy_text(
+        parse_prle_pair_policy(args, args.active_channels),
+        args.active_channels,
+    )
+    print(
+        "la-product-capture:",
+        f"storage_bytes={la_product_storage_bytes(args)}",
+        f"active_channels={args.active_channels}",
+        f"pair_policy={pair_policy}",
+        f"trigger={args.trigger}",
+    )
     return la_capture_auto(args)
 
 
@@ -3412,7 +3442,7 @@ def la_prle_entropy_probe(args):
     target_bytes = max(128, target_bytes)
     if target_bytes > 0x0FFFFFFF:
         raise SystemExit("--entropy-probe-bytes is too large for the current control encoding")
-    psram_bytes = max(int(args.psram_buffer_bytes), LA_PRLE_PRODUCT_PSRAM_BYTES)
+    psram_bytes = max(int(args.psram_buffer_bytes), la_product_storage_bytes(args))
     direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
     pair_raw_mask = parse_prle_pair_policy(args, active_channels)
 
@@ -5714,6 +5744,8 @@ def la_validate_counter(args):
 
 
 def la_capture_auto(args):
+    command_name = getattr(args, "direction", "la-capture-auto") or "la-capture-auto"
+    product_storage_bytes = la_product_storage_bytes(args)
     probe_status = la_prle_entropy_probe(args)
     high_entropy, reason = la_entropy_is_high(
         probe_status, args.entropy_threshold_x1000)
@@ -5752,7 +5784,8 @@ def la_capture_auto(args):
             requested_target = int(raw_args.seconds * raw_args.sample_rate_hz *
                                    raw_bytes_per_sample)
         requested_target &= ~63
-        raw_payload_bytes = int(raw_args.payload_bytes)
+        raw_payload_bytes = max(int(raw_args.payload_bytes), product_storage_bytes)
+        raw_args.payload_bytes = raw_payload_bytes
         raw_stop_guard_bytes = max(
             int(getattr(raw_args, "raw_stop_guard_bytes",
                         LA_RAW_DIRECT_STOP_GUARD_BYTES)),
@@ -5800,7 +5833,7 @@ def la_capture_auto(args):
             f"readback_safe={int(bool(result.get('readback_safe')) if result else 0)}",
         )
         product_summary = la_product_summary(
-            "la-capture-auto",
+            command_name,
             "direct-psram-raw-buffer",
             result_class,
             result.get("status") if result else {},
@@ -5817,12 +5850,13 @@ def la_capture_auto(args):
             extra={
                 "psram_full_overflow": bool(raw_psram_full_overflow),
                 "stop_guard_bytes": raw_stop_guard_bytes,
+                "product_storage_bytes": product_storage_bytes,
                 "probe_status": probe_status,
             },
         )
         summary = {
             **product_summary,
-            "command": "la-capture-auto",
+            "command": command_name,
             "selected_mode": "direct-psram-raw-buffer",
             "result_class": result_class,
             "high_entropy": True,
@@ -5860,7 +5894,7 @@ def la_capture_auto(args):
     prle_args.prle_force_rle = False
     prle_args.payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
     prle_args.psram_buffer_bytes = max(int(prle_args.psram_buffer_bytes),
-                                       LA_PRLE_PRODUCT_PSRAM_BYTES)
+                                       product_storage_bytes)
     if prle_args.target_bytes <= 0:
         prle_args.target_bytes = int(prle_args.seconds * prle_args.sample_rate_hz * 2)
     if prle_args.output and not prle_args.prle_output:
@@ -5894,7 +5928,7 @@ def la_capture_auto(args):
     )
     summary = {
         **la_product_summary(
-            "la-capture-auto",
+            command_name,
             "block-worker-prle-usb-stream",
             result_class,
             status,
@@ -5909,9 +5943,12 @@ def la_capture_auto(args):
             high_entropy=False,
             readback_safe=True,
             validity="prle-stream",
-            extra={"probe_status": probe_status},
+            extra={
+                "product_storage_bytes": product_storage_bytes,
+                "probe_status": probe_status,
+            },
         ),
-        "command": "la-capture-auto",
+        "command": command_name,
         "selected_mode": "block-worker-prle-usb-stream",
         "result_class": result_class,
         "high_entropy": False,
@@ -7154,7 +7191,7 @@ def main():
         "swd-trace-idcode", "swd-bench-transfer", "swd-bench-transfer-generic",
         "swd-mem-bench", "swd-mem-block", "swd-mem-raw-block",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
-        "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
+        "la-capture", "la-product-capture", "la-capture-pattern", "la-capture-raw-buffer",
         "la-capture-auto", "la-hbview-capture", "la-trigger-matrix-selftest",
         "la-validate-counter",
         "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
@@ -7336,6 +7373,9 @@ def main():
     parser.add_argument("--raw-stop-guard-bytes", type=lambda value: int(value, 0),
                         default=LA_RAW_DIRECT_STOP_GUARD_BYTES,
                         help="guard bytes left unused in high-entropy direct raw-buffer auto mode")
+    parser.add_argument("--product-storage-bytes", type=lambda value: int(value, 0),
+                        default=LA_PRODUCT_DEFAULT_STORAGE_BYTES,
+                        help="minimum bounded LA product storage for product capture paths")
     parser.add_argument("--max-error-pct", type=float, default=5.0,
                         help="maximum per-channel validation error percentage")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
@@ -7484,6 +7524,9 @@ def main():
         return
     if args.direction == "la-capture":
         la_capture(args)
+        return
+    if args.direction == "la-product-capture":
+        la_product_capture(args)
         return
     if args.direction == "la-capture-raw-buffer":
         la_capture_raw_buffer(args)
