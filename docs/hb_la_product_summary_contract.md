@@ -133,15 +133,19 @@ CLI text may also print decimal MB/s and MiB/s, but JSON stores raw B/s.
 HBView should not treat USB backlog in bounded mode as a capture failure if the
 result is `bounded_full` or `bounded_complete`.
 
-## Pair Policy
+## Channel And Pair Policy
 
-`pair_policy` describes PRLE policy at two-channel-pair granularity:
+Product UI is physical-channel based. `pair_policy` describes the fixed PRLE
+encoder two-channel pairs. The P4 encoder does not dynamically repack channels;
+PC/HBView is responsible for applying the fixed BitScrambler lane-to-D-channel
+display mapping before protocol decode.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `active_pairs` | integer | Number of active 2-channel pairs. |
-| `raw_mask` | integer | User/product raw-forced pair mask. |
+| `raw_mask` | integer | Raw-forced pair mask. |
 | `mix_mask` | integer | Mixed entropy/RLE pair mask. |
+| `raw_channel_mask` | integer | Product/user physical D-channel RAW request mask; firmware applies it at containing-pair granularity. |
 | `text` | string | Human-readable pair policy, e.g. `0:mix,1:raw`. |
 | `tier_40m` | object/null | 40MS/s guidance tier when applicable. |
 
@@ -151,6 +155,10 @@ Product-visible pair modes are:
 - `raw`: skip RLE for this pair and emit raw
 
 There is no product-visible RLE-only mode.
+
+HBView and protocol decoders must consume samples in physical D-channel order.
+The fixed BitScrambler lane mapping is a PC-side decode/display concern, not a
+dynamic firmware encoder policy.
 
 Known `tier_40m.tier` values:
 

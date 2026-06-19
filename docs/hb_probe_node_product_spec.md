@@ -204,10 +204,30 @@ preserve data in PSRAM. When the PSRAM block ring approaches full, firmware must
 stop capture cleanly, report `bounded_full`, and continue uploading finalized
 blocks.
 
-### PRLE Pair Policy
+### PRLE Physical Channel Policy And Fixed Encoder Pairs
 
-The product-visible PRLE policy is configured per 2-channel pair. Each pair has
-two user modes:
+The product UI and input connector are always physical-channel based. D0..D15 in
+HBView must correspond one-to-one to the LA input pins; users must not be asked
+to rewire signals or mentally remap channels to improve compression.
+
+The ESP32-P4 PRLE encoder algorithm is fixed around the current BitScrambler
+16ch/4s pair-lane output. It must not dynamically repack arbitrary physical
+channels into new encoder pairs. PC/HBView owns the fixed BitScrambler lane to
+physical D-channel mapping and must restore samples to D0..D15 before presenting
+data to protocol decoders.
+
+Product-visible PRLE policy is configured per physical channel:
+
+| Mode | Meaning | CPU behavior | Typical use |
+| --- | --- | --- | --- |
+| `MIX` | Entropy-guided RAW/RLE | The containing fixed pair may run the existing entropy precheck; low-entropy pairs use pair-u64 RLE, high-entropy or aborted pairs use RAW | Default |
+| `RAW` | Force raw for this physical channel | The host governor forces the containing fixed encoder pair to RAW. If one channel in a pair is forced RAW, its pair mate is also carried RAW. | High-entropy data, clocks, random buses, or when reducing encoder CPU load |
+
+For compatibility and diagnostics, CLI tools may still expose pair-level
+`RAW`/`MIX` controls, but product UI should prefer per-physical-channel RAW
+toggles. Pair policy in status/summary refers to the fixed encoder pairs.
+
+The current pair modes are:
 
 | Mode | Meaning | CPU behavior | Typical use |
 | --- | --- | --- | --- |
@@ -252,8 +272,9 @@ and sample_rate_hz * active_channels <= 240,000,000 channel-samples/s
   user opt-in/low-margin. 14ch / 7 MIX pairs and above should default to RAW
   unless the user explicitly accepts a bounded-capture failure risk or forces
   more pairs to RAW.
-- PC UI/driver should expose pair-level RAW/MIX selection and explain that one
-  high-activity clock can make its pair more expensive or less compressible.
+- PC UI/driver should expose physical-channel RAW toggles. It may show logical
+  fixed-pair diagnostics for developers, but protocol decoders must always receive
+  physical D-channel order.
 
 ### Explicit Diagnostic/Fallback Path: Direct Raw Buffer
 
