@@ -218,7 +218,7 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 77)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 228) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 236) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
@@ -263,6 +263,10 @@ LA_PRLE_BENCH_KEYS = (
     "psram_block_header_error_count", "psram_block_frame_split_count",
     "psram_block_padding_bytes", "psram_block_overflow_count",
     "psram_block_last_sequence_low", "psram_block_last_payload_bytes",
+    "psram_full_stop_requested", "psram_full_stop_reason",
+    "psram_full_stop_threshold_blocks", "psram_full_stop_free_count",
+    "psram_full_stop_ready_count", "psram_full_stop_inflight_count",
+    "psram_full_stop_sequence_low", "psram_full_stop_block_index",
     "usb_stream_active", "usb_stream_ep_count", "usb_stream_ready_count",
     "usb_stream_inflight_count", "usb_stream_submit_count",
     "usb_stream_complete_count", "usb_stream_claim_fail_count",
@@ -2242,9 +2246,13 @@ def la_raw_buffer_result_class(status, readback_safe, physical_overwritten,
 def la_prle_stream_result_class(status):
     overflow = any(int(status.get(name) or 0) for name in
                    ("raw_overflow", "encode_overflow", "psram_overflow",
-                    "psram_block_overflow_count", "usb_stream_overflow"))
+                    "psram_block_overflow_count",
+                    "psram_block_header_error_count",
+                    "usb_stream_xfer_fail_count"))
     if overflow or not int(status.get("done") or 0):
         return LA_RESULT_CAPTURE_OVERFLOW
+    if int(status.get("psram_full_stop_requested") or 0):
+        return LA_RESULT_BOUNDED_FULL
     return LA_RESULT_STREAMING_LIVE
 
 
@@ -2756,6 +2764,14 @@ def la_parlio_rle_psram_bench(args):
         f"splits={status.get('psram_block_frame_split_count')}",
         f"pad={status.get('psram_block_padding_bytes')}",
         f"block_overflow={status.get('psram_block_overflow_count')}",
+        f"full_stop={status.get('psram_full_stop_requested')}/"
+        f"{status.get('psram_full_stop_reason')}",
+        f"full_stop_threshold={status.get('psram_full_stop_threshold_blocks')}",
+        f"full_stop_free/ready/inflight={status.get('psram_full_stop_free_count')}/"
+        f"{status.get('psram_full_stop_ready_count')}/"
+        f"{status.get('psram_full_stop_inflight_count')}",
+        f"full_stop_seq/block={status.get('psram_full_stop_sequence_low')}/"
+        f"{status.get('psram_full_stop_block_index')}",
         f"header_writes/errors={status.get('psram_block_header_write_count')}/"
         f"{status.get('psram_block_header_error_count')}",
         f"last_seq={status.get('psram_block_last_sequence_low')}",
@@ -2855,9 +2871,18 @@ def la_parlio_rle_psram_bench(args):
             f"observed={header['bytes_observed']}",
             f"encoded={header['raw_bytes_encoded']}",
         )
-    if any(int(status.get(name) or 0) for name in
-           ("raw_overflow", "encode_overflow", "psram_overflow",
-            "psram_block_overflow_count", "psram_block_header_error_count")):
+    result_class = la_prle_stream_result_class(status)
+    print(
+        "prle-result:",
+        f"class={result_class}",
+        f"full_stop={status.get('psram_full_stop_requested')}",
+        f"reason={status.get('psram_full_stop_reason')}",
+        f"seq={status.get('psram_full_stop_sequence_low')}",
+        f"block={status.get('psram_full_stop_block_index')}",
+        f"frames={status.get('frame_count')}",
+        f"usb_completed={status.get('usb_stream_bytes_completed')}",
+    )
+    if result_class == LA_RESULT_CAPTURE_OVERFLOW:
         raise SystemExit(2)
     if args.stream_usb:
         try:
@@ -4924,6 +4949,7 @@ def la_capture_auto(args):
         f"frames={status.get('frame_count')}",
         f"rle_frames={status.get('rle_frame_count')}",
         f"raw_frames={status.get('raw_frame_count')}",
+        f"psram_full_stop={status.get('psram_full_stop_requested')}",
     )
     summary = {
         "command": "la-capture-auto",
@@ -4935,12 +4961,14 @@ def la_capture_auto(args):
         "capture_status": status,
         "requested_target_bytes": int(prle_args.target_bytes),
         "target_bytes": int(status.get("target_bytes") or prle_args.target_bytes),
-        "psram_full_overflow": False,
+        "psram_full_overflow": bool(int(status.get("psram_full_stop_requested") or 0)),
         "prle_output": prle_args.prle_output or "",
         "sr_output": prle_args.sr_output or "",
         "recommended_action": (
             "prle_capture_complete"
             if result_class == LA_RESULT_STREAMING_LIVE else
+            "capture_depth_exceeded_lower_sample_rate_or_improve_compression"
+            if result_class == LA_RESULT_BOUNDED_FULL else
             "investigate_capture_overflow"
         ),
     }

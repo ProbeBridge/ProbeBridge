@@ -949,6 +949,14 @@ typedef struct __attribute__((packed)) {
     uint32_t psram_block_overflow_count;
     uint32_t psram_block_last_sequence_low;
     uint32_t psram_block_last_payload_bytes;
+    uint32_t psram_full_stop_requested;
+    uint32_t psram_full_stop_reason;
+    uint32_t psram_full_stop_threshold_blocks;
+    uint32_t psram_full_stop_free_count;
+    uint32_t psram_full_stop_ready_count;
+    uint32_t psram_full_stop_inflight_count;
+    uint32_t psram_full_stop_sequence_low;
+    uint32_t psram_full_stop_block_index;
     uint32_t usb_stream_active;
     uint32_t usb_stream_ep_count;
     uint32_t usb_stream_ready_count;
