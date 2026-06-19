@@ -27,8 +27,10 @@ Serial commands:
 - `gray16 <freq_hz>`
 - `counter16 <freq_hz>`
 - `counter8 <freq_hz>`
+- `walking16 <freq_hz>`
 
 `freq_hz` is the PARLIO TX sample clock. For `gray16` and `counter16`, D0 toggles at `freq_hz / 2`.
+`walking16` repeats a one-hot 16-bit lane pattern for channel mapping checks.
 
 ## Pin Mapping
 
@@ -60,6 +62,7 @@ Serial commands:
   `MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT`.
 - `gray16` and `counter16` use 65536 16-bit samples, so the loop payload is 131072 bytes.
 - `counter8` uses 256 8-bit samples.
+- `walking16` uses a 64-byte cache-line-aligned payload: 32 samples, two repeated 16-sample one-hot cycles.
 - PARLIO loop transmission is enabled. The payload is cache-synced before TX start.
 
 ## Build Result

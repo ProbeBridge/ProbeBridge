@@ -25,6 +25,7 @@ typedef enum {
     TB_PATTERN_COUNTER8,
     TB_PATTERN_COUNTER16,
     TB_PATTERN_GRAY16,
+    TB_PATTERN_WALKING16,
 } tb_pattern_t;
 
 static const char *TAG = "esp32p4_tb";
@@ -52,6 +53,8 @@ static const char *tb_pattern_name(tb_pattern_t pattern)
         return "counter16";
     case TB_PATTERN_GRAY16:
         return "gray16";
+    case TB_PATTERN_WALKING16:
+        return "walking16";
     default:
         return "none";
     }
@@ -128,6 +131,18 @@ static esp_err_t tb_prepare_counter16(bool gray)
     return ESP_OK;
 }
 
+static esp_err_t tb_prepare_walking16(void)
+{
+    const size_t samples = 32U;
+    ESP_RETURN_ON_ERROR(tb_alloc_payload(samples * 2U), TAG, "alloc walking16 payload failed");
+    for (uint32_t i = 0; i < samples; i++) {
+        uint16_t value = (uint16_t)(1U << (i & 15U));
+        s_payload[2U * i] = (uint8_t)(value & 0xFFU);
+        s_payload[2U * i + 1U] = (uint8_t)(value >> 8U);
+    }
+    return ESP_OK;
+}
+
 static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
 {
     if (frequency_hz == 0U) {
@@ -150,6 +165,10 @@ static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
     case TB_PATTERN_GRAY16:
         data_width = 16U;
         ret = tb_prepare_counter16(true);
+        break;
+    case TB_PATTERN_WALKING16:
+        data_width = 16U;
+        ret = tb_prepare_walking16();
         break;
     default:
         ret = ESP_ERR_INVALID_ARG;
@@ -232,6 +251,7 @@ static void tb_print_help(void)
     printf("  gray16 <freq_hz>\n");
     printf("  counter16 <freq_hz>\n");
     printf("  counter8 <freq_hz>\n");
+    printf("  walking16 <freq_hz>\n");
     printf("notes:\n");
     printf("  freq_hz is PARLIO TX clock/sample rate; D0 toggles at freq_hz/2.\n");
     printf("  pins: D0..D15=GPIO26..33,20,21,22,6,13,14,15,12; CLK=GPIO17.\n");
@@ -268,7 +288,8 @@ static void tb_handle_line(char *line)
         printf("ok stopped\n");
     } else if (strcmp(cmd, "gray16") == 0 ||
                strcmp(cmd, "counter16") == 0 ||
-               strcmp(cmd, "counter8") == 0) {
+               strcmp(cmd, "counter8") == 0 ||
+               strcmp(cmd, "walking16") == 0) {
         char *end = NULL;
         uint32_t hz = (uint32_t)strtoul(arg, &end, 0);
         if (arg == end || hz == 0U) {
@@ -280,6 +301,8 @@ static void tb_handle_line(char *line)
             pattern = TB_PATTERN_GRAY16;
         } else if (strcmp(cmd, "counter16") == 0) {
             pattern = TB_PATTERN_COUNTER16;
+        } else if (strcmp(cmd, "walking16") == 0) {
+            pattern = TB_PATTERN_WALKING16;
         }
         esp_err_t ret = tb_start(pattern, hz);
         if (ret == ESP_OK) {

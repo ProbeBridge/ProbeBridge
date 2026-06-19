@@ -38,9 +38,11 @@ help
 gray16 20000000
 counter16 20000000
 counter8 40000000
+walking16 1000000
 status
 stop
 ```
 
 The frequency is the PARLIO TX sample/clock frequency. For `gray16` and
-`counter16`, D0 toggles at half of this frequency.
+`counter16`, D0 toggles at half of this frequency. `walking16` repeats a
+one-hot 16-bit lane pattern for channel mapping checks.
