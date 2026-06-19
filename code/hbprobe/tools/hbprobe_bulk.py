@@ -39,6 +39,7 @@ INTERFACE_LA = 4
 
 LA_RAW_DIRECT_DEFAULT_PAYLOAD_BYTES = 4 * 1024 * 1024
 LA_RAW_DIRECT_STOP_GUARD_BYTES = 3 * 1024 * 1024
+LA_PRLE_PRODUCT_PSRAM_BYTES = 8 * 1024 * 1024
 LA_RESULT_STREAMING_LIVE = "streaming_live"
 LA_RESULT_BOUNDED_COMPLETE = "bounded_complete"
 LA_RESULT_BOUNDED_FULL = "bounded_full"
@@ -2175,11 +2176,12 @@ def la_streaming_guard(args):
     if args.force_streaming or estimated <= LA_STREAM_SAFE_BYTES_PER_SEC:
         return
     print(
-        "Normal LA streaming is not enabled for this configuration: "
+        "Legacy normal LA streaming is not enabled for this configuration: "
         f"estimated raw payload is {rate3(estimated)}, above the current "
         f"streaming guard {rate3(LA_STREAM_SAFE_BYTES_PER_SEC)}. "
         "The streaming encode/queue path cannot sustain 40MHz x 16ch today. "
-        "Use direct raw-buffer mode for bounded high-rate capture:\n"
+        "Remove --legacy-streaming to use the product LA capture governor, "
+        "or use direct raw-buffer mode explicitly for bounded high-rate capture:\n"
         f"  {la_raw_buffer_example(args.sample_rate_hz)}\n"
         "Pass --force-streaming only for diagnostics.",
         file=sys.stderr,
@@ -2256,7 +2258,7 @@ def la_prle_stream_result_class(status):
     return LA_RESULT_STREAMING_LIVE
 
 
-def la_capture(args):
+def la_capture_legacy_streaming(args):
     la_streaming_guard(args)
     dev = find_device(INTERFACE_LA, claim=True, configure=False)
     ctrl_la_reset(dev)
@@ -2337,7 +2339,7 @@ def la_capture(args):
     print(
         "capture-result:",
         f"class={result_class}",
-        "mode=normal-streaming",
+        "mode=legacy-normal-streaming",
         f"frames={frames}",
         f"wire_bytes={total_wire}",
         f"raw_bytes={total_raw}",
@@ -2349,13 +2351,21 @@ def la_capture(args):
         raise SystemExit(2)
 
 
+def la_capture(args):
+    if args.legacy_streaming:
+        print("la-capture-route: mode=legacy-normal-streaming")
+        return la_capture_legacy_streaming(args)
+    print("la-capture-route: mode=product-auto")
+    return la_capture_auto(args)
+
+
 def la_capture_pattern(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     try:
         ctrl_la_pattern_start(dev, args.pattern_mode, args.pattern_frequency_hz)
         print("pattern-start:", ctrl_la_pattern_info(dev))
         time.sleep(args.pattern_settle_seconds)
-        la_capture(args)
+        la_capture_legacy_streaming(args)
     finally:
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         ctrl_la_pattern_stop(dev)
@@ -2901,14 +2911,16 @@ def la_prle_entropy_probe(args):
     target_bytes = max(128, target_bytes)
     if target_bytes > 0x0FFFFFFF:
         raise SystemExit("--entropy-probe-bytes is too large for the current control encoding")
-    psram_bytes = max(int(args.psram_buffer_bytes), 1024 * 1024)
+    psram_bytes = max(int(args.psram_buffer_bytes), LA_PRLE_PRODUCT_PSRAM_BYTES)
     direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
+    ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
+                              args.rx_sample_edge)
     ctrl_la_prle_bench_config(dev, 1, active_channels)
     ctrl_la_prle_bench_config(dev, 2, psram_bytes)
     ctrl_la_prle_bench_config(dev, 3, target_bytes)
-    ctrl_la_prle_bench_config(dev, 4, LA_PRLE_MODES["direct-internal-pair"])
+    ctrl_la_prle_bench_config(dev, 4, LA_PRLE_MODES["direct-internal-block"])
     ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_config(dev, 7, 0)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
@@ -4921,17 +4933,19 @@ def la_capture_auto(args):
         return result
 
     prle_args = argparse.Namespace(**vars(args))
-    prle_args.mode = "direct-internal-pair"
+    prle_args.mode = "direct-internal-block"
     prle_args.stream_usb = True
     prle_args.prle_force_rle = False
     prle_args.payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
+    prle_args.psram_buffer_bytes = max(int(prle_args.psram_buffer_bytes),
+                                       LA_PRLE_PRODUCT_PSRAM_BYTES)
     if prle_args.target_bytes <= 0:
         prle_args.target_bytes = int(prle_args.seconds * prle_args.sample_rate_hz * 2)
     if prle_args.output and not prle_args.prle_output:
         prle_args.prle_output = prle_args.output
     print(
         "entropy-decision:",
-        "mode=pair-u64-prle-usb-stream",
+        "mode=block-worker-prle-usb-stream",
         "reason=rle-useful",
         f"stream_ep_count={prle_args.stream_ep_count}",
         f"target_bytes={prle_args.target_bytes}",
@@ -4943,7 +4957,7 @@ def la_capture_auto(args):
     print(
         "capture-governor-result:",
         f"class={result_class}",
-        "selected_mode=pair-u64-prle-usb-stream",
+        "selected_mode=block-worker-prle-usb-stream",
         f"decision_reason={reason}",
         f"target_bytes={int(status.get('target_bytes') or prle_args.target_bytes)}",
         f"frames={status.get('frame_count')}",
@@ -4953,7 +4967,7 @@ def la_capture_auto(args):
     )
     summary = {
         "command": "la-capture-auto",
-        "selected_mode": "pair-u64-prle-usb-stream",
+        "selected_mode": "block-worker-prle-usb-stream",
         "result_class": result_class,
         "high_entropy": False,
         "decision_reason": reason,
@@ -6089,7 +6103,9 @@ def main():
     parser.add_argument("--quiet", action="store_true",
                         help="suppress per-frame LA capture logs")
     parser.add_argument("--force-streaming", action="store_true",
-                        help="allow normal LA streaming above the safe bandwidth guard for diagnostics")
+                        help="allow legacy normal LA streaming above the safe bandwidth guard for diagnostics")
+    parser.add_argument("--legacy-streaming", action="store_true",
+                        help="run the old normal LA streaming path instead of the product LA capture governor")
     parser.add_argument("--comp-policy", choices=sorted(LA_COMP_POLICIES), default="auto",
                         help="normal LA streaming compression policy")
     parser.add_argument("--async-depth", type=int, default=0,
