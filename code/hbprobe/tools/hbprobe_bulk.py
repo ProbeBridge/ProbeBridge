@@ -5798,6 +5798,11 @@ def la_capture_auto(args):
     )
     status = la_parlio_rle_psram_bench(prle_args)
     result_class = la_prle_stream_result_class(status)
+    child_product_summary = status.get("product_summary") or {}
+    child_artifacts = child_product_summary.get("artifacts") or {}
+    actual_prle_output = child_artifacts.get("prle_output") or prle_args.prle_output or ""
+    actual_sr_output = child_artifacts.get("sr_output") or prle_args.sr_output or ""
+    actual_trigger_info = status.get("host_trigger_info") if status else None
     print(
         "capture-governor-result:",
         f"class={result_class}",
@@ -5819,9 +5824,9 @@ def la_capture_auto(args):
             target_bytes=int(status.get("target_bytes") or prle_args.target_bytes),
             payload_bytes=int(prle_args.payload_bytes),
             psram_bytes=int(prle_args.psram_buffer_bytes),
-            sr_output=prle_args.sr_output or "",
-            prle_output=prle_args.prle_output or "",
-            trigger_info=status.get("host_trigger_info") if status else None,
+            sr_output=actual_sr_output,
+            prle_output=actual_prle_output,
+            trigger_info=actual_trigger_info,
             decision_reason=reason,
             high_entropy=False,
             readback_safe=True,
@@ -5838,13 +5843,14 @@ def la_capture_auto(args):
         "requested_target_bytes": int(prle_args.target_bytes),
         "target_bytes": int(status.get("target_bytes") or prle_args.target_bytes),
         "psram_full_overflow": bool(int(status.get("psram_full_stop_requested") or 0)),
-        "prle_output": prle_args.prle_output or "",
-        "sr_output": prle_args.sr_output or "",
-        "trigger_info": status.get("host_trigger_info") if status else None,
+        "prle_output": actual_prle_output,
+        "sr_output": actual_sr_output,
+        "trigger_info": actual_trigger_info,
         "hbview_artifacts": {
-            "prle_output": prle_args.prle_output or "",
-            "sr_output": prle_args.sr_output or "",
-            "trigger_info": status.get("host_trigger_info") if status else None,
+            "prle_output": actual_prle_output,
+            "sr_output": actual_sr_output,
+            "dsl_output": la_existing_dsl_path(actual_sr_output),
+            "trigger_info": actual_trigger_info,
         },
         "recommended_action": (
             "prle_capture_complete"
@@ -5856,6 +5862,54 @@ def la_capture_auto(args):
     }
     write_capture_summary_json(args.summary_json, summary)
     return status
+
+
+def la_hbview_capture(args):
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    name = args.capture_name or f"hbview_la_{int(args.sample_rate_hz) // 1000}k_{stamp}"
+    out_dir = args.hbview_output_dir or "capture"
+    os.makedirs(out_dir, exist_ok=True)
+    base = os.path.join(out_dir, name)
+
+    hb_args = argparse.Namespace(**vars(args))
+    hb_args.direction = "la-capture-auto"
+    hb_args.summary_json = hb_args.summary_json or f"{base}.json"
+    hb_args.output = hb_args.output or f"{base}.raw"
+    hb_args.prle_output = hb_args.prle_output or f"{base}.prle"
+    hb_args.sr_output = hb_args.sr_output or f"{base}.sr"
+    hb_args.read_window = "first"
+    hb_args.read_all = True
+
+    print(
+        "hbview-capture-start:",
+        f"name={name}",
+        f"summary={hb_args.summary_json}",
+        f"raw={hb_args.output}",
+        f"prle={hb_args.prle_output}",
+        f"sr={hb_args.sr_output}",
+        f"trigger={hb_args.trigger}",
+        f"trigger_channel={hb_args.trigger_channel}",
+    )
+    result = la_capture_auto(hb_args)
+    summary = {}
+    if hb_args.summary_json and os.path.exists(hb_args.summary_json):
+        with open(hb_args.summary_json, "r", encoding="utf-8") as f:
+            summary = json.load(f)
+    product = summary.get("product_summary") or summary
+    artifacts = product.get("artifacts", {})
+    print(
+        "hbview-capture-result:",
+        f"class={product.get('result_class')}",
+        f"mode={product.get('selected_mode')}",
+        f"overflow={product.get('overflow_class')}",
+        f"action={product.get('recommended_action')}",
+        f"summary={hb_args.summary_json}",
+        f"sr={artifacts.get('sr_output', '')}",
+        f"dsl={artifacts.get('dsl_output', '')}",
+        f"trigger_sr={artifacts.get('trigger_sr_output', '')}",
+        f"trigger_dsl={artifacts.get('trigger_dsl_output', '')}",
+    )
+    return result
 
 
 def la_bench_gpio_trigger(args):
@@ -6952,7 +7006,7 @@ def main():
         "swd-mem-bench", "swd-mem-block", "swd-mem-raw-block",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
-        "la-capture-auto", "la-validate-counter",
+        "la-capture-auto", "la-hbview-capture", "la-validate-counter",
         "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
@@ -7114,6 +7168,10 @@ def main():
                         help="write a sigrok .sr file from raw-buffer readback or la-raw-to-sr")
     parser.add_argument("--summary-json",
                         help="write structured capture result JSON for CLI/HBView integration")
+    parser.add_argument("--hbview-output-dir", default="capture",
+                        help="output directory for la-hbview-capture artifacts")
+    parser.add_argument("--capture-name",
+                        help="base artifact name for la-hbview-capture")
     parser.add_argument("--sigrok-decode",
                         help="optional sigrok-cli decoder spec, e.g. spi:wordsize=8:cs=D0:clk=D1:mosi=D2")
     parser.add_argument("--read-bytes", type=int, default=64 * 1024,
@@ -7280,6 +7338,9 @@ def main():
         return
     if args.direction == "la-capture-auto":
         la_capture_auto(args)
+        return
+    if args.direction == "la-hbview-capture":
+        la_hbview_capture(args)
         return
     if args.direction == "la-validate-counter":
         la_validate_counter(args)
