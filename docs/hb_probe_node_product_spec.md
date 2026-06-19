@@ -277,11 +277,15 @@ raw-buffer bounded depth.
 
 Current direction:
 
-- Firmware may provide coarse GPIO trigger timestamp/byte snapshot.
-- D15/LA15 can be used as a trigger input in the current product test plan.
-- PC driver performs sample search/window extraction around the coarse trigger
-  point.
-- Final product should expose pre/post trigger window semantics at PC level.
+- Product trigger is PC-side sample search over captured data. It must support
+  any LA channel without consuming ESP32-P4 CPU for waveform scanning.
+- Firmware may provide an optional coarse GPIO trigger timestamp/byte snapshot
+  for experiments or latency measurement, but this is not the primary product
+  trigger mechanism.
+- PC driver performs edge search and pre/post window extraction after raw-buffer
+  or PRLE readout.
+- Final product should expose pre/post trigger window semantics at PC/HBView
+  level.
 
 Do not require sample-accurate trigger in firmware before the PRLE/raw-buffer
 storage path is stable.
@@ -325,6 +329,9 @@ Implications:
   the active prototype path until RP2350 firmware/link work is ready.
 - HBPN+ target is ESP32-P4 + PH1P35MDG324/PH1P35MHG324 front-end with SiP DDR RAM.
 - 16ch 40 MHz class capture is the active target on the current P4 board.
+- 40 MHz input reliability must be re-qualified on the product PCB. Current
+  development-board jumper wiring is useful for software validation, but its
+  PI/SI margin is not a product acceptance criterion.
 - Legacy normal streaming is not a product-quality high-rate LA path.
 - USB HS bandwidth determines whether capture can continue indefinitely, not
   whether a bounded capture is valid.
@@ -337,7 +344,7 @@ Implications:
 Priority order:
 
 1. Add PRLE decoded sample-continuity validation, not only block sequence checks.
-2. Make PC-side trigger search/window extraction the default trigger behavior.
+2. Make PC-side any-channel trigger search/window extraction the default trigger behavior.
 3. Run longer 40 MHz PRLE captures until `bounded_full`, then verify upload-after-stop block ordering and completeness.
 4. Add a concise product summary for every capture:
    - selected mode
