@@ -1311,7 +1311,7 @@ def prle_user_pair_policy_requested(args):
 
 
 def prle_product_pair_policy_decision(args, active_channels=None):
-    active_channels = max(8, min(int(active_channels or args.active_channels), 16))
+    active_channels = max(2, min(int(active_channels or args.active_channels), 16))
     active_pairs = prle_active_pair_count(active_channels)
     all_mask = (1 << active_pairs) - 1
     sample_rate_hz = int(args.sample_rate_hz)
@@ -2792,8 +2792,8 @@ def la_capture_pattern(args):
 
 
 def la_parlio_rle_psram_bench(args):
-    if not 8 <= int(args.active_channels) <= 16:
-        raise SystemExit("--active-channels must be 8..16 for this benchmark")
+    if not 2 <= int(args.active_channels) <= 16:
+        raise SystemExit("--active-channels must be 2..16 for this benchmark")
     mode_name = args.mode
     if mode_name == "dedicated":
         mode_name = "copy"

@@ -245,6 +245,11 @@ and sample_rate_hz * active_channels <= 240,000,000 channel-samples/s
 - User/PC tooling may still allow per-pair `RAW`/`MIX` overrides for diagnostics
   or known sparse signals. If capture cannot keep up, the product guidance is to
   lower sample rate, disable channels/pairs, or force more pairs to `RAW`.
+- 40 MSps explicit-MIX testing with the current `counter16` source has shown
+  bounded capture can run up to 16ch without capture overflow, but margin is
+  pattern-dependent. Treat 12ch as the current conservative 40 MSps MIX
+  candidate, 14ch as user opt-in, and 16ch as experimental until adversarial
+  near-threshold patterns are validated.
 - PC UI/driver should expose pair-level RAW/MIX selection and explain that one
   high-activity clock can make its pair more expensive or less compressible.
 
