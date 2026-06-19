@@ -2404,6 +2404,58 @@ def la_recommended_action(selected_mode, result_class, overflow_class):
     return "investigate_capture_overflow"
 
 
+def la_user_message(selected_mode, result_class, overflow_class):
+    if result_class in (LA_RESULT_STREAMING_LIVE, LA_RESULT_BOUNDED_COMPLETE):
+        return "Capture completed. Saved artifacts are ready for PC/HBView."
+    if result_class == LA_RESULT_BOUNDED_FULL:
+        return (
+            "Capture storage reached its configured depth and stopped cleanly. "
+            "Saved data is valid; upload/readout can continue. For a longer "
+            "window, lower sample rate, reduce active channels, improve "
+            "compression, or increase capture storage."
+        )
+    if selected_mode == "block-worker-prle-usb-stream":
+        if overflow_class in ("encoder_overflow", "front_end_or_queue_overflow"):
+            return (
+                "PRLE realtime path did not keep up. Lower sample rate, reduce "
+                "active channel pairs, or force high-activity pairs to RAW. For "
+                "high-entropy signals, use direct raw-buffer bounded capture."
+            )
+        if overflow_class == "capture_storage_overflow":
+            return (
+                "PRLE storage filled before a clean bounded stop. Treat the "
+                "capture as incomplete; lower sample rate, reduce duration, or "
+                "increase PSRAM ring size."
+            )
+        if overflow_class == "usb_transfer_error":
+            return (
+                "USB readout failed. Saved data may still exist on device if "
+                "capture stopped cleanly; retry readout or rerun with shorter "
+                "capture."
+            )
+    if selected_mode == "direct-psram-raw-buffer":
+        if overflow_class == "front_end_overflow":
+            return (
+                "Raw front-end capture did not keep up. Lower sample rate or "
+                "check external clock/input signal integrity."
+            )
+        if overflow_class == "capture_storage_overflow":
+            return (
+                "Raw capture buffer filled before the requested target. Use a "
+                "larger payload, shorter duration, fewer channels, or lower "
+                "sample rate."
+            )
+        if overflow_class == "internal_device_error":
+            return (
+                "Device reported an internal DMA/PARLIO address error. Retry "
+                "after LA reset and report firmware logs if reproducible."
+            )
+    return (
+        "Capture failed with an internal or unclassified error. Save the summary "
+        "JSON and retry after LA reset; if reproducible, report the error fields."
+    )
+
+
 def la_product_summary(command, selected_mode, result_class, status,
                        requested_target_bytes=0, target_bytes=0,
                        payload_bytes=0, psram_bytes=0,
@@ -2462,6 +2514,7 @@ def la_product_summary(command, selected_mode, result_class, status,
         "overflow_class": overflow_class,
         "recommended_action": la_recommended_action(
             selected_mode, result_class, overflow_class),
+        "user_message": la_user_message(selected_mode, result_class, overflow_class),
         "decision_reason": decision_reason,
         "high_entropy": high_entropy,
         "sample_rate_hz": sample_rate_hz,
@@ -2506,6 +2559,18 @@ def la_product_summary(command, selected_mode, result_class, status,
     if extra:
         summary.update(extra)
     return summary
+
+
+def print_la_product_guidance(product_summary):
+    if not product_summary:
+        return
+    print(
+        "capture-guidance:",
+        f"class={product_summary.get('result_class')}",
+        f"overflow={product_summary.get('overflow_class')}",
+        f"action={product_summary.get('recommended_action')}",
+        f"message='{product_summary.get('user_message')}'",
+    )
 
 
 def la_capture_legacy_streaming(args):
@@ -3316,6 +3381,7 @@ def la_parlio_rle_psram_bench(args):
         f"frames={status.get('frame_count')}",
         f"usb_completed={status.get('usb_stream_bytes_completed')}",
     )
+    print_la_product_guidance(product_summary)
     if args.summary_json:
         write_capture_summary_json(args.summary_json, {
             "product_summary": product_summary,
@@ -5480,6 +5546,7 @@ def la_capture_raw_buffer(args):
             "trigger_info": trigger_info,
         },
     }
+    print_la_product_guidance(product_summary)
     write_capture_summary_json(args.summary_json, result)
     if start_error is not None:
         raise SystemExit(2)
@@ -5783,6 +5850,7 @@ def la_capture_auto(args):
                 "raw_buffer_capture_complete"
             ),
         }
+        print_la_product_guidance(product_summary)
         write_capture_summary_json(args.summary_json, summary)
         return result
 
@@ -5870,6 +5938,7 @@ def la_capture_auto(args):
             "investigate_capture_overflow"
         ),
     }
+    print_la_product_guidance(summary)
     write_capture_summary_json(args.summary_json, summary)
     return status
 
@@ -5919,6 +5988,7 @@ def la_hbview_capture(args):
         f"trigger_sr={artifacts.get('trigger_sr_output', '')}",
         f"trigger_dsl={artifacts.get('trigger_dsl_output', '')}",
     )
+    print_la_product_guidance(product)
     return result
 
 
