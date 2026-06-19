@@ -2663,6 +2663,8 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--psram-buffer-bytes must be at least 8192")
     if args.fake_usb_stream and args.stream_usb:
         raise SystemExit("--fake-usb-stream and --stream-usb are mutually exclusive")
+    if args.stream_after_stop and not args.stream_usb:
+        raise SystemExit("--stream-after-stop requires --stream-usb")
     if (args.prle_output or args.sr_output) and not args.stream_usb:
         raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
     if args.validate_prle_continuity and not args.stream_usb:
@@ -2702,7 +2704,8 @@ def la_parlio_rle_psram_bench(args):
     prle_output_path = args.prle_output or ""
     sr_output_path = args.sr_output or ""
     async_reader = None
-    if args.stream_usb or args.fake_usb_stream:
+    stream_requested = bool(args.stream_usb or args.fake_usb_stream)
+    if stream_requested:
         ep_count = max(1, min(int(args.stream_ep_count), 2))
         stream_eps = [EP_LA_IN0] if ep_count == 1 else [EP_LA_IN0, EP_LA_IN1]
         if args.stream_usb:
@@ -2740,10 +2743,11 @@ def la_parlio_rle_psram_bench(args):
                     stream_eps, int(args.stream_chunk_size),
                     int(args.stream_timeout_ms), async_depth, stream_stats)
                 async_reader.start()
-        ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
-                                  fake_complete=bool(args.fake_usb_stream))
-        stream_start = time.perf_counter()
-        stream_started = True
+        if not args.stream_after_stop:
+            ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
+                                      fake_complete=bool(args.fake_usb_stream))
+            stream_start = time.perf_counter()
+            stream_started = True
 
     deadline = time.monotonic() + max(args.seconds + 2.0, 3.0)
     status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
@@ -2753,7 +2757,7 @@ def la_parlio_rle_psram_bench(args):
         bytes_per_sec = max(1, int(args.sample_rate_hz) * 2)
         expected_seconds = target_bytes / bytes_per_sec
         no_poll_deadline = time.monotonic() + max(expected_seconds + 0.25, 0.25)
-        if stream_stats is None:
+        if stream_stats is None or (args.stream_after_stop and not stream_started):
             time.sleep(max(expected_seconds + 0.25, 0.25))
         elif async_reader is not None:
             async_reader.pump_until(no_poll_deadline)
@@ -2776,7 +2780,7 @@ def la_parlio_rle_psram_bench(args):
             stream_end = time.perf_counter()
             stream_started = False
     while not status.get("done") and time.monotonic() < deadline:
-        if stream_stats is None:
+        if stream_stats is None or (args.stream_after_stop and not stream_started):
             time.sleep(0.01)
         elif async_reader is not None:
             async_reader.pump_until(min(time.monotonic() + 0.02, deadline))
@@ -2793,6 +2797,12 @@ def la_parlio_rle_psram_bench(args):
         ctrl_la_prle_bench_stop(dev)
         time.sleep(0.05)
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+
+    if stream_requested and args.stream_after_stop and not stream_started:
+        ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
+                                  fake_complete=bool(args.fake_usb_stream))
+        stream_start = time.perf_counter()
+        stream_started = True
 
     if stream_started:
         drain_deadline = time.monotonic() + max(float(args.stream_drain_seconds), 0.1)
@@ -7239,6 +7249,8 @@ def main():
                         help="for la-parlio-rle-psram-bench, stream finalized PRLE PSRAM blocks over LA EP IN")
     parser.add_argument("--fake-usb-stream", action="store_true",
                         help="for la-parlio-rle-psram-bench, consume finalized PRLE PSRAM blocks without EP IN xfer")
+    parser.add_argument("--stream-after-stop", action="store_true",
+                        help="for PRLE bounded-full tests, start LA EP IN drain only after capture stops")
     parser.add_argument("--stream-ep-count", type=int, choices=(1, 2), default=2,
                         help="LA EP IN count used by PRLE USB stream")
     parser.add_argument("--stream-chunk-size", type=int, default=65024,
