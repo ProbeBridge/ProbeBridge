@@ -13,8 +13,11 @@
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_rom_gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/gpio_struct.h"
 
 #define TB_CACHE_LINE_SIZE 64U
 #define TB_TX_CLK_GPIO GPIO_NUM_17
@@ -43,6 +46,30 @@ static size_t s_payload_bytes;
 static tb_pattern_t s_pattern;
 static uint32_t s_frequency_hz;
 static uint32_t s_last_error;
+
+static void tb_force_gpio_output_enable(gpio_num_t gpio_num)
+{
+    if (gpio_num < 0) {
+        return;
+    }
+    if (gpio_num < 32) {
+        GPIO.enable_w1ts.val = BIT(gpio_num);
+    } else {
+        GPIO.enable1_w1ts.val = BIT(gpio_num - 32);
+    }
+}
+
+static void tb_force_tx_clk_output(void)
+{
+    gpio_reset_pin(TB_TX_CLK_GPIO);
+    gpio_set_pull_mode(TB_TX_CLK_GPIO, GPIO_FLOATING);
+    gpio_set_drive_capability(TB_TX_CLK_GPIO, GPIO_DRIVE_CAP_3);
+    esp_rom_gpio_connect_out_signal(TB_TX_CLK_GPIO,
+                                    PARLIO_TX_CLK_PAD_OUT_IDX,
+                                    false, false);
+    GPIO.func_out_sel_cfg[TB_TX_CLK_GPIO].oen_sel = 1;
+    tb_force_gpio_output_enable(TB_TX_CLK_GPIO);
+}
 
 static const char *tb_pattern_name(tb_pattern_t pattern)
 {
@@ -190,9 +217,10 @@ static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
         .valid_gpio_num = -1,
         .trans_queue_depth = 2,
         .max_transfer_size = s_payload_bytes,
-        .dma_burst_size = 16,
+        .dma_burst_size = 64,
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
         .shift_edge = PARLIO_SHIFT_EDGE_POS,
+        .flags.clk_gate_en = false,
     };
     for (uint32_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
         tx_cfg.data_gpio_nums[i] = -1;
@@ -235,6 +263,7 @@ static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
         tb_stop();
         return ret;
     }
+    tb_force_tx_clk_output();
 
     s_pattern = pattern;
     s_frequency_hz = frequency_hz;

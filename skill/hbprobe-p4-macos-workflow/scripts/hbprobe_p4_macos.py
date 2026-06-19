@@ -335,8 +335,11 @@ def flash_current_cmd(args: argparse.Namespace) -> int:
             "write-flash", "@flash_args",
         ])
         run_idf_shell(command, cwd=HBPROBE_DIR)
+    # USB Serial/JTAG can re-enumerate after write-flash. Do not pin reset-to-app
+    # to the stale ROM path unless the user explicitly requested a live path.
+    reset_port = args.port if args.port and Path(args.port).exists() else None
     reset_args = argparse.Namespace(
-        port=port,
+        port=reset_port,
         timeout_ms=args.timeout_ms,
         poll_seconds=args.poll_seconds,
     )

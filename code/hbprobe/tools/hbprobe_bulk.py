@@ -1635,7 +1635,7 @@ def iter_prle_frames_from_block(block):
             f"{frame_index}, header says {block_header['frame_count']}")
 
 
-def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence):
+def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence, strict=True):
     frames = []
     sample_rate_hz = 0
     sample_count = 0
@@ -1654,12 +1654,19 @@ def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence):
     logic = bytearray()
     frame_infos = []
     last_frame_sequence = None
+    frame_sequence_errors = []
     for frame_sequence, block_header, decoded_header, frame_logic in frames:
         if (last_frame_sequence is not None and
                 frame_sequence != last_frame_sequence + 1):
-            raise RuntimeError(
-                f"PRLE frame sequence jump: {last_frame_sequence} -> "
-                f"{frame_sequence}")
+            error = {
+                "previous": int(last_frame_sequence),
+                "current": int(frame_sequence),
+            }
+            if strict:
+                raise RuntimeError(
+                    f"PRLE frame sequence jump: {last_frame_sequence} -> "
+                    f"{frame_sequence}")
+            frame_sequence_errors.append(error)
         last_frame_sequence = frame_sequence
         sample_base = len(logic) // 2
         samples = int(decoded_header["sample_count"])
@@ -1691,6 +1698,7 @@ def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence):
         "samples": sample_count,
         "sample_rate_hz": sample_rate_hz,
         "frame_infos": frame_infos,
+        "frame_sequence_errors": frame_sequence_errors,
     }
 
 
@@ -2443,6 +2451,8 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
     if args.validate_prle_continuity and not args.stream_usb:
         raise SystemExit("--validate-prle-continuity requires --stream-usb")
+    if args.infer_gray_map and not args.stream_usb:
+        raise SystemExit("--infer-gray-map requires --stream-usb")
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
@@ -2467,6 +2477,7 @@ def la_parlio_rle_psram_bench(args):
     prle_decode_info = None
     prle_continuity_info = None
     prle_continuity_frame_errors = None
+    prle_gray_map_info = None
     async_reader = None
     if args.stream_usb or args.fake_usb_stream:
         ep_count = max(1, min(int(args.stream_ep_count), 2))
@@ -2604,9 +2615,10 @@ def la_parlio_rle_psram_bench(args):
                 prle_output_path = write_prle_raw_blocks(
                     args.prle_output, stream_stats["blocks_by_sequence"])
             logic = None
-            if args.sr_output or args.validate_prle_continuity:
+            if args.sr_output or args.validate_prle_continuity or args.infer_gray_map:
                 logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
-                    stream_stats["blocks_by_sequence"])
+                    stream_stats["blocks_by_sequence"],
+                    strict=not args.infer_gray_map)
             if args.sr_output:
                 sample_rate = (prle_decode_info["sample_rate_hz"] or
                                int(args.sample_rate_hz))
@@ -2615,17 +2627,27 @@ def la_parlio_rle_psram_bench(args):
                 rc = run_sigrok_decoder(sr_output_path, args.sigrok_decode)
                 if rc:
                     raise SystemExit(rc)
-            if args.validate_prle_continuity:
+            if args.validate_prle_continuity or args.infer_gray_map:
                 if logic is None:
-                    raise RuntimeError("PRLE continuity validation has no decoded logic")
+                    raise RuntimeError("PRLE host validation has no decoded logic")
+                words = list(iter_sigrok_logic_words(logic))
+            if args.validate_prle_continuity:
                 prle_continuity_info = validate_prle_continuity_words(
-                    iter_sigrok_logic_words(logic),
+                    words,
                     args.counter_kind,
                     discard_samples=max(0, int(args.discard_samples)),
                 )
                 prle_continuity_frame_errors = annotate_prle_continuity_errors(
                     prle_continuity_info,
                     prle_decode_info.get("frame_infos", []) if prle_decode_info else [],
+                )
+            if args.infer_gray_map:
+                if args.counter_kind != "gray16":
+                    raise SystemExit("--infer-gray-map currently requires --counter-kind gray16")
+                prle_gray_map_info = infer_gray16_bit_map(
+                    words,
+                    discard_samples=max(0, int(args.discard_samples)),
+                    max_samples=max(64, int(args.infer_gray_map_samples)),
                 )
 
     print("la-parlio-rle-psram-stop:", status)
@@ -2906,9 +2928,13 @@ def la_parlio_rle_psram_bench(args):
                 f"frames={prle_decode_info['frames']}",
                 f"samples={prle_decode_info['samples']}",
                 f"sample_rate={prle_decode_info['sample_rate_hz']}",
+                f"frame_seq_errors={len(prle_decode_info.get('frame_sequence_errors', []))}",
                 f"sr_output={sr_output_path}",
                 f"prle_output={prle_output_path}",
             )
+            if prle_decode_info.get("frame_sequence_errors"):
+                print("prle-decode-frame-sequence-errors:",
+                      prle_decode_info["frame_sequence_errors"][:8])
             frame_infos = prle_decode_info.get("frame_infos", [])
             if frame_infos:
                 preview_frames = frame_infos[:8]
@@ -2942,6 +2968,30 @@ def la_parlio_rle_psram_bench(args):
                 print("prle-continuity-frame-errors:",
                       prle_continuity_frame_errors[:8])
             status["host_prle_continuity"] = prle_continuity_info
+        if prle_gray_map_info is not None:
+            expected_to_observed = ",".join(
+                str(bit) if bit >= 0 else "-"
+                for bit in prle_gray_map_info["expected_to_observed"])
+            observed_to_expected = ",".join(
+                str(bit) if bit >= 0 else "-"
+                for bit in prle_gray_map_info["observed_to_expected"])
+            print(
+                "prle-gray-map:",
+                f"ok={int(prle_gray_map_info['ok'])}",
+                f"samples={prle_gray_map_info['sample_count']}",
+                f"base={prle_gray_map_info['base']}",
+                f"base_gray=0x{prle_gray_map_info['base_gray']:04x}",
+                f"xor_mask=0x{prle_gray_map_info['xor_mask']:04x}",
+                f"mapped={prle_gray_map_info['mapped_bit_count']}/16",
+                f"exact={prle_gray_map_info['exact_match_count']}/"
+                f"{prle_gray_map_info['sample_count']}",
+                f"exact_x1000={prle_gray_map_info['exact_match_x1000']}",
+                f"transition_conflicts={prle_gray_map_info['transition_conflict_count']}",
+                f"non_onehot={prle_gray_map_info['transition_non_onehot_count']}",
+                f"expected_to_observed={expected_to_observed}",
+                f"observed_to_expected={observed_to_expected}",
+            )
+            status["host_prle_gray_map"] = prle_gray_map_info
     if int(status.get("psram_block_finalized_count") or 0) > 0:
         header_len = int(status.get("psram_block_header_bytes") or 64)
         header_len = min(max(header_len, struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)), 1024)
@@ -3912,6 +3962,200 @@ def gray16_to_binary(value):
     value ^= value >> 2
     value ^= value >> 1
     return value & 0xFFFF
+
+
+def binary_to_gray16(value):
+    value &= 0xFFFF
+    return (value ^ (value >> 1)) & 0xFFFF
+
+
+def onehot_bit_index(value):
+    value &= 0xFFFF
+    if value == 0 or (value & (value - 1)) != 0:
+        return -1
+    return value.bit_length() - 1
+
+
+def remap_observed_to_expected(word, observed_to_expected):
+    remapped = 0
+    for observed_bit, expected_bit in enumerate(observed_to_expected):
+        if expected_bit >= 0 and (word & (1 << observed_bit)):
+            remapped |= 1 << expected_bit
+    return remapped & 0xFFFF
+
+
+def infer_gray16_bit_map(words, discard_samples=0, max_samples=65536):
+    window = []
+    for sample_index, word in enumerate(words):
+        if sample_index < discard_samples:
+            continue
+        window.append(word & 0xFFFF)
+        if len(window) >= max_samples:
+            break
+    if len(window) < 2:
+        return {
+            "ok": False,
+            "discard_samples": int(discard_samples),
+            "sample_count": len(window),
+            "base": 0,
+            "base_gray": 0,
+            "xor_mask": 0,
+            "mapped_bit_count": 0,
+            "transition_conflict_count": 0,
+            "transition_non_onehot_count": 0,
+            "exact_match_count": 0,
+            "exact_match_x1000": 0,
+            "expected_to_observed": [-1] * 16,
+            "observed_to_expected": [-1] * 16,
+        }
+
+    observed_transition_bits = []
+    for idx in range(len(window) - 1):
+        observed_transition_bits.append(
+            onehot_bit_index((window[idx] ^ window[idx + 1]) & 0xFFFF))
+
+    # Brute-force the Gray phase using only the first short window, then apply
+    # that phase to the full requested sample window to discover high bits.
+    phase_probe_count = min(len(observed_transition_bits), 512)
+    best_score = None
+    candidate_bases = []
+    for base in range(65536):
+        expected_to_observed = [-1] * 16
+        conflicts = 0
+        non_onehot = 0
+        consistent = 0
+        for idx in range(phase_probe_count):
+            observed_bit = observed_transition_bits[idx]
+            if observed_bit < 0:
+                non_onehot += 1
+                continue
+            expected_diff = (
+                binary_to_gray16(base + idx) ^
+                binary_to_gray16(base + idx + 1)
+            ) & 0xFFFF
+            expected_bit = onehot_bit_index(expected_diff)
+            if expected_bit < 0:
+                conflicts += 1
+                continue
+            previous = expected_to_observed[expected_bit]
+            if previous < 0:
+                expected_to_observed[expected_bit] = observed_bit
+                consistent += 1
+            elif previous == observed_bit:
+                consistent += 1
+            else:
+                conflicts += 1
+        mapped = sum(1 for bit in expected_to_observed if bit >= 0)
+        score = (conflicts, non_onehot, -consistent, -mapped)
+        if best_score is None or score < best_score:
+            best_score = score
+            candidate_bases = [base]
+        elif score == best_score:
+            candidate_bases.append(base)
+
+    def map_score_for_base(candidate_base, transition_bits):
+        candidate_map = [-1] * 16
+        conflicts = 0
+        non_onehot = 0
+        consistent = 0
+        for idx, observed_bit in enumerate(transition_bits):
+            if observed_bit < 0:
+                non_onehot += 1
+                continue
+            expected_diff = (
+                binary_to_gray16(candidate_base + idx) ^
+                binary_to_gray16(candidate_base + idx + 1)
+            ) & 0xFFFF
+            expected_bit = onehot_bit_index(expected_diff)
+            if expected_bit < 0:
+                conflicts += 1
+                continue
+            previous = candidate_map[expected_bit]
+            if previous < 0:
+                candidate_map[expected_bit] = observed_bit
+                consistent += 1
+            elif previous == observed_bit:
+                consistent += 1
+            else:
+                conflicts += 1
+        mapped = sum(1 for bit in candidate_map if bit >= 0)
+        return (conflicts, non_onehot, -consistent, -mapped), candidate_map
+
+    full_best = None
+    for candidate_base in candidate_bases:
+        full_score, _ = map_score_for_base(candidate_base, observed_transition_bits)
+        if full_best is None or full_score < full_best[0]:
+            full_best = (full_score, candidate_base)
+
+    base = full_best[1] if full_best else (candidate_bases[0] if candidate_bases else 0)
+    expected_to_observed = [-1] * 16
+    transition_conflicts = 0
+    transition_non_onehot = 0
+    for idx, observed_bit in enumerate(observed_transition_bits):
+        if observed_bit < 0:
+            transition_non_onehot += 1
+            continue
+        expected_diff = (
+            binary_to_gray16(base + idx) ^
+            binary_to_gray16(base + idx + 1)
+        ) & 0xFFFF
+        expected_bit = onehot_bit_index(expected_diff)
+        if expected_bit < 0:
+            transition_conflicts += 1
+            continue
+        previous = expected_to_observed[expected_bit]
+        if previous < 0:
+            expected_to_observed[expected_bit] = observed_bit
+        elif previous != observed_bit:
+            transition_conflicts += 1
+
+    observed_to_expected = [-1] * 16
+    inverse_conflicts = 0
+    for expected_bit, observed_bit in enumerate(expected_to_observed):
+        if observed_bit < 0:
+            continue
+        previous = observed_to_expected[observed_bit]
+        if previous < 0:
+            observed_to_expected[observed_bit] = expected_bit
+        elif previous != expected_bit:
+            inverse_conflicts += 1
+
+    mapped_mask = 0
+    for expected_bit, observed_bit in enumerate(expected_to_observed):
+        if observed_bit >= 0:
+            mapped_mask |= 1 << expected_bit
+    first_remapped = remap_observed_to_expected(window[0], observed_to_expected)
+    base_gray = binary_to_gray16(base)
+    xor_mask = (first_remapped ^ base_gray) & mapped_mask
+
+    exact_match_count = 0
+    for idx, word in enumerate(window):
+        expected = binary_to_gray16(base + idx)
+        remapped = remap_observed_to_expected(word, observed_to_expected)
+        if ((remapped ^ xor_mask) & mapped_mask) == (expected & mapped_mask):
+            exact_match_count += 1
+
+    mapped_bit_count = sum(1 for bit in expected_to_observed if bit >= 0)
+    exact_match_x1000 = int((exact_match_count * 1000) / max(1, len(window)))
+    return {
+        "ok": (mapped_bit_count == 16 and inverse_conflicts == 0 and
+               transition_conflicts == 0 and transition_non_onehot == 0 and
+               exact_match_count == len(window)),
+        "discard_samples": int(discard_samples),
+        "sample_count": len(window),
+        "phase_probe_count": phase_probe_count,
+        "base": base & 0xFFFF,
+        "base_gray": base_gray,
+        "xor_mask": xor_mask,
+        "mapped_mask": mapped_mask,
+        "mapped_bit_count": mapped_bit_count,
+        "transition_conflict_count": transition_conflicts + inverse_conflicts,
+        "transition_non_onehot_count": transition_non_onehot,
+        "exact_match_count": exact_match_count,
+        "exact_match_x1000": exact_match_x1000,
+        "expected_to_observed": expected_to_observed,
+        "observed_to_expected": observed_to_expected,
+    }
 
 
 def required_counter_transition_mask(checked_samples):
@@ -6539,6 +6783,10 @@ def main():
                         help="diagnostic: force PRLE direct-block group-raw frames")
     parser.add_argument("--validate-prle-continuity", action="store_true",
                         help="decode streamed PRLE blocks and validate counter/gray sample continuity")
+    parser.add_argument("--infer-gray-map", action="store_true",
+                        help="decode streamed PRLE blocks and infer Gray16 channel permutation/XOR diagnostics")
+    parser.add_argument("--infer-gray-map-samples", type=int, default=65536,
+                        help="sample window used by --infer-gray-map")
     parser.add_argument("--prle-output",
                         help="write streamed fixed-size PRLE PSRAM blocks in sequence order")
     parser.add_argument("--pattern-settle-seconds", type=float, default=0.02,
