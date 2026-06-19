@@ -5922,6 +5922,75 @@ def la_hbview_capture(args):
     return result
 
 
+def la_trigger_matrix_selftest(args):
+    sample_count = 64
+    edge_sample = 17
+    entries = []
+
+    def check_words(source_name, words, channel, edge, expected):
+        found, selection = select_trigger_edge_sample(
+            words, channel, edge, 0, args.pre_samples,
+            args.trigger_search_margin_samples)
+        ok = found == expected
+        entries.append({
+            "source": source_name,
+            "channel": channel,
+            "edge": edge,
+            "expected": expected,
+            "found": found,
+            "ok": ok,
+            "selected_by": selection.get("selected_by"),
+        })
+        return ok
+
+    ok = True
+    for channel in range(16):
+        mask = 1 << channel
+        rising_words = [0 if i < edge_sample else mask
+                        for i in range(sample_count)]
+        falling_words = [mask if i < edge_sample else 0
+                         for i in range(sample_count)]
+
+        raw_rising = list(iter_16x4_group_major_words(
+            pack_16x4_words_to_group_major(rising_words)))
+        raw_falling = list(iter_16x4_group_major_words(
+            pack_16x4_words_to_group_major(falling_words)))
+
+        for source_name, rise, fall in (
+                ("raw-16x4-group-major", raw_rising, raw_falling),
+                ("prle-decoded-logic", rising_words, falling_words)):
+            ok &= check_words(source_name, rise, channel, "rising", edge_sample)
+            ok &= check_words(source_name, rise, channel, "either", edge_sample)
+            ok &= check_words(source_name, fall, channel, "falling", edge_sample)
+            ok &= check_words(source_name, fall, channel, "either", edge_sample)
+
+    passed = sum(1 for item in entries if item["ok"])
+    result = {
+        "command": "la-trigger-matrix-selftest",
+        "sample_count": sample_count,
+        "edge_sample": edge_sample,
+        "entry_count": len(entries),
+        "passed": passed,
+        "failed": len(entries) - passed,
+        "ok": ok,
+        "entries": entries,
+    }
+    write_capture_summary_json(args.summary_json, result)
+    print(
+        "la-trigger-matrix-selftest:",
+        f"ok={int(ok)}",
+        f"passed={passed}/{len(entries)}",
+        "sources=raw-16x4-group-major,prle-decoded-logic",
+        "channels=0..15",
+        "edges=rising,falling,either",
+    )
+    if not ok:
+        print("la-trigger-matrix-failures:",
+              [item for item in entries if not item["ok"]][:8])
+        raise SystemExit(2)
+    return result
+
+
 def la_bench_gpio_trigger(args):
     if args.mode not in ("idle", "capture"):
         raise SystemExit("la-bench-gpio-trigger requires --mode idle or capture")
@@ -7016,7 +7085,8 @@ def main():
         "swd-mem-bench", "swd-mem-block", "swd-mem-raw-block",
         "la-start", "la-stop", "la-status", "la-reset", "la-rx-start",
         "la-capture", "la-capture-pattern", "la-capture-raw-buffer",
-        "la-capture-auto", "la-hbview-capture", "la-validate-counter",
+        "la-capture-auto", "la-hbview-capture", "la-trigger-matrix-selftest",
+        "la-validate-counter",
         "la-parlio-rle-psram-bench", "la-pack-bench", "la-rle-bench",
         "la-word-rle-bench", "la-ep-in-bench",
         "la-bench-rx", "la-bench-raw-mem", "la-bench-gpio-trigger",
@@ -7353,6 +7423,9 @@ def main():
         return
     if args.direction == "la-hbview-capture":
         la_hbview_capture(args)
+        return
+    if args.direction == "la-trigger-matrix-selftest":
+        la_trigger_matrix_selftest(args)
         return
     if args.direction == "la-validate-counter":
         la_validate_counter(args)
