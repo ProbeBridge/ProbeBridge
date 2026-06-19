@@ -343,6 +343,28 @@ Implications:
 - DAP and bridge features should keep their internal buffers modest so LA can
   reserve enough RAM for high-rate operation.
 
+### Realtime Waveform Transfer Memory Policy
+
+Realtime waveform transfer must avoid allocator churn and memory fragmentation.
+The data plane should not pass samples through JSON, per-frame heap objects, or
+many variable-size short-lived allocations.
+
+Required direction:
+
+- Use fixed-size PRLE/raw sample blocks sized for USB/HBView throughput.
+- Allocate sample block pools, USB DMA buffers, and GUI ingest buffers up front.
+- Recycle blocks through explicit FREE/FILLING/READY/INFLIGHT states.
+- Include sequence headers so the PC/HBView side can sort, detect gaps, and
+  recover from out-of-order completion.
+- Batch GUI append/update work rather than appending one sample or one tiny
+  frame at a time.
+- Keep RPC/MCP/HBView local control sockets as control-plane only: start
+  capture, stop capture, open summary, open artifact, query status.
+
+If a future live HBView data plane needs lower latency than artifact import,
+use a bounded fixed-block transport such as a local socket with reusable slabs
+or shared-memory/ring slots. Do not stream waveform payloads as JSON messages.
+
 ## Current Constraints
 
 - HBPN Basic target is ESP32-P4 + RP2350. The current P4-only LA path remains
