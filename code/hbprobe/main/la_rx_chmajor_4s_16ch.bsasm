@@ -2,10 +2,10 @@
 #
 # PARLIO RX 16-bit sample-major to channel-block-major reorder.
 #
-# The ESP32-P4 PARLIO/BitScrambler RX lane order observed on the current
-# HB Probe wiring is mostly physical-lane order. GPIO one-hot loopback tests
-# found only LA CH2/CH3 swapped in the raw lanes. Normalize that here so all
-# downstream RAW/PRLE frames expose channels in physical LA order.
+# The ESP32-P4 PARLIO/BitScrambler RX lane order is expected to follow the LA
+# physical lane order. Keep this program as a pure 16-bit sample-major to 4-sample
+# channel-block-major transform; wiring or board-profile remapping must not be
+# hidden here.
 #
 # Input block:
 #   sample0[15:0], sample1[15:0], sample2[15:0], sample3[15:0]
@@ -29,14 +29,14 @@ loop:
     set 5 17,
     set 6 33,
     set 7 49,
-    set 8 3,
-    set 9 19,
-    set 10 35,
-    set 11 51,
-    set 12 2,
-    set 13 18,
-    set 14 34,
-    set 15 50,
+    set 8 2,
+    set 9 18,
+    set 10 34,
+    set 11 50,
+    set 12 3,
+    set 13 19,
+    set 14 35,
+    set 15 51,
     set 16 4,
     set 17 20,
     set 18 36,
