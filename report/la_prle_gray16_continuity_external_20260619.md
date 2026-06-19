@@ -156,15 +156,64 @@ expected_to_observed=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 Lower GPIO drive did not make 40MHz Gray16 reliable on the current jumper-wire
 setup.
 
+## 40MHz Positive-Edge Retest
+
+TX:
+
+```text
+gray16 40000000 1 1
+```
+
+HB RX edge:
+
+```text
+rx_sample_edge=pos
+```
+
+Result: FAIL continuity.
+
+Transport/capture counters were still clean:
+
+```text
+raw_overflow=0
+encode_overflow=0
+psram_overflow=0
+sorted_sequence_errors=0
+```
+
+Continuity:
+
+```text
+prle-continuity ok=0
+bad=76
+duplicates=4
+jumps=72
+gray_hamming_bad=76
+```
+
+Gray-map:
+
+```text
+ok=0
+exact=21503/65536
+transition_conflicts=1
+non_onehot=76
+expected_to_observed=0,1,2,3,4,5,6,7,8,9,10,11,12,14,13,13
+```
+
+Positive-edge sampling does not fix 40MHz reliability and makes channel
+inference less stable than the 20MHz baseline.
+
 ## Conclusion
 
 The PRLE host decode and continuity validator are functional: 20MHz Gray16
 passes with perfect channel mapping and no sample continuity errors.
 
 40MHz Gray16 fails continuity while the device-side capture, encode, PSRAM, and
-USB block transport counters remain clean. Current evidence points to external
-40MHz timing margin or signal integrity, not PRLE block sequencing or decode
-logic.
+USB block transport counters remain clean. Negative edge, positive edge, and
+lower TX drive all fail at 40MHz on the current jumper-wire setup. Current
+evidence points to external 40MHz timing margin or signal integrity, not PRLE
+block sequencing or decode logic.
 
 ## Next Step
 
