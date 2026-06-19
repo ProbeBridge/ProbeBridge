@@ -5746,6 +5746,10 @@ def la_validate_counter(args):
 def la_capture_auto(args):
     command_name = getattr(args, "direction", "la-capture-auto") or "la-capture-auto"
     product_storage_bytes = la_product_storage_bytes(args)
+    if not getattr(args, "no_la_soft_cleanup", False):
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        ctrl_la_reset(dev)
+        time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
     probe_status = la_prle_entropy_probe(args)
     high_entropy, reason = la_entropy_is_high(
         probe_status, args.entropy_threshold_x1000)
@@ -5784,8 +5788,7 @@ def la_capture_auto(args):
             requested_target = int(raw_args.seconds * raw_args.sample_rate_hz *
                                    raw_bytes_per_sample)
         requested_target &= ~63
-        raw_payload_bytes = max(int(raw_args.payload_bytes), product_storage_bytes)
-        raw_args.payload_bytes = raw_payload_bytes
+        raw_payload_bytes = int(raw_args.payload_bytes)
         raw_stop_guard_bytes = max(
             int(getattr(raw_args, "raw_stop_guard_bytes",
                         LA_RAW_DIRECT_STOP_GUARD_BYTES)),
@@ -5851,6 +5854,7 @@ def la_capture_auto(args):
                 "psram_full_overflow": bool(raw_psram_full_overflow),
                 "stop_guard_bytes": raw_stop_guard_bytes,
                 "product_storage_bytes": product_storage_bytes,
+                "raw_payload_bytes": raw_payload_bytes,
                 "probe_status": probe_status,
             },
         )

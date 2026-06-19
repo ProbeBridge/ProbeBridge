@@ -25,9 +25,13 @@ LA_PRODUCT_DEFAULT_STORAGE_BYTES = 30 * 1024 * 1024
 Added `--product-storage-bytes`, defaulting to 30 MiB. It is used by product
 capture paths to raise:
 
-- direct raw-buffer payload size for high-entropy bounded capture
 - PRLE PSRAM ring size for low-entropy PRLE capture
 - PRLE entropy probe PSRAM ring size
+
+Direct raw-buffer payload size remains controlled by `--payload-bytes`. The
+current direct raw-buffer implementation mounts one app-owned DMA payload, so it
+must not silently become a 30 MiB monolithic DMA transaction until segmented
+direct DMA is implemented.
 
 Benchmark commands keep their existing explicit buffer controls.
 
