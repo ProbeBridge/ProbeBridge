@@ -5771,8 +5771,15 @@ def la_capture_auto(args):
         f"encode_overflow={probe_status.get('encode_overflow')}",
         f"psram_overflow={probe_status.get('psram_overflow')}",
     )
+    if not getattr(args, "no_la_soft_cleanup", False):
+        dev = find_device(INTERFACE_LA, claim=False, configure=False)
+        ctrl_la_reset(dev)
+        time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
 
-    if high_entropy:
+    # Product capture stays on PRLE raw/mix. Direct raw-buffer remains available
+    # as an explicit diagnostic command, but the governor must not bypass PRLE.
+    use_direct_raw_buffer = False
+    if use_direct_raw_buffer:
         raw_args = argparse.Namespace(**vars(args))
         if int(raw_args.rx_bytes) == 4096:
             raw_args.rx_bytes = LA_RAW_PRODUCT_RX_BYTES
@@ -5906,7 +5913,7 @@ def la_capture_auto(args):
     print(
         "entropy-decision:",
         "mode=block-worker-prle-usb-stream",
-        "reason=rle-useful",
+        f"reason={'prle-product-path-high-entropy' if high_entropy else 'rle-useful'}",
         f"stream_ep_count={prle_args.stream_ep_count}",
         f"target_bytes={prle_args.target_bytes}",
         f"prle_output={prle_args.prle_output or ''}",
@@ -5944,7 +5951,7 @@ def la_capture_auto(args):
             prle_output=actual_prle_output,
             trigger_info=actual_trigger_info,
             decision_reason=reason,
-            high_entropy=False,
+            high_entropy=high_entropy,
             readback_safe=True,
             validity="prle-stream",
             extra={
@@ -5955,7 +5962,7 @@ def la_capture_auto(args):
         "command": command_name,
         "selected_mode": "block-worker-prle-usb-stream",
         "result_class": result_class,
-        "high_entropy": False,
+        "high_entropy": high_entropy,
         "decision_reason": reason,
         "probe_status": probe_status,
         "capture_status": status,
