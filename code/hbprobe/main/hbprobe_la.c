@@ -171,7 +171,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_BENCH_RAW_BLOCK_COUNT 8U
 #define HBPROBE_LA_PRLE_BENCH_FRAME_BYTES 8192U
 #define HBPROBE_LA_PRLE_ZC_FRAME_BYTES (32U * 1024U)
-#define HBPROBE_LA_PRLE_ZC_BLOCK_BYTES 32320U
+#define HBPROBE_LA_PRLE_ZC_BLOCK_BYTES 32256U
 #define HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT 6U
 #define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_TARGET_COUNT 5U
 #define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_MIN_COUNT 2U
@@ -1003,6 +1003,7 @@ typedef struct {
     uint32_t requested_target_bytes;
     uint32_t requested_cache_counters;
     uint32_t requested_force_rle_validation;
+    uint32_t requested_force_group_raw_validation;
     volatile bool stop_requested;
     volatile bool stop_completed;
     volatile bool encode_task_stop;
@@ -1113,6 +1114,7 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_requested_target_bytes (s_prle_state.requested_target_bytes)
 #define s_prle_requested_cache_counters (s_prle_state.requested_cache_counters)
 #define s_prle_requested_force_rle_validation (s_prle_state.requested_force_rle_validation)
+#define s_prle_requested_force_group_raw_validation (s_prle_state.requested_force_group_raw_validation)
 #define s_prle_stop_requested (s_prle_state.stop_requested)
 #define s_prle_stop_completed (s_prle_state.stop_completed)
 #define s_prle_encode_task_stop (s_prle_state.encode_task_stop)
@@ -6368,7 +6370,9 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame_with_capacity(
 
     const uint32_t pair_encode_start = esp_cpu_get_cycle_count();
     const uint32_t entropy_checked_mask = all_pairs_mask;
-    if (!entropy_valid) {
+    if (s_prle_requested_force_group_raw_validation != 0U) {
+        entropy_raw_force_mask = all_pairs_mask;
+    } else if (!entropy_valid) {
         entropy_raw_force_mask =
             hbprobe_la_prle_entropy_force_mask(raw, group_count, active_pairs);
     }
@@ -6571,7 +6575,9 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_encode_pair_word_rle_frame_
         return false;
     }
 
-    if (!entropy_valid) {
+    if (s_prle_requested_force_group_raw_validation != 0U) {
+        entropy_raw_force_mask = all_pairs_mask;
+    } else if (!entropy_valid) {
         entropy_raw_force_mask =
             hbprobe_la_prle_entropy_force_mask(raw, group_count, active_pairs);
     }
@@ -6751,7 +6757,9 @@ static bool hbprobe_la_prle_encode_pair_word_rle_frame_exact(
     uint32_t payload_len = 0U;
     const uint32_t plan_start = esp_cpu_get_cycle_count();
 
-    if (!entropy_valid) {
+    if (s_prle_requested_force_group_raw_validation != 0U) {
+        entropy_raw_force_mask = all_pairs_mask;
+    } else if (!entropy_valid) {
         entropy_raw_force_mask =
             hbprobe_la_prle_entropy_force_mask(raw, group_count, active_pairs);
     }
@@ -14199,6 +14207,7 @@ static esp_err_t hbprobe_la_session_soft_reset(void)
     s_capture_start_us = esp_timer_get_time();
     s_comp_policy = HBPROBE_LA_COMP_AUTO;
     s_prle_requested_force_rle_validation = 0U;
+    s_prle_requested_force_group_raw_validation = 0U;
     s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
     s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
     s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
@@ -14416,6 +14425,9 @@ static esp_err_t hbprobe_la_prle_bench_config(uint32_t selector, uint32_t value)
     case 7:
         s_prle_requested_force_rle_validation = value ? 1U : 0U;
         return ESP_OK;
+    case 8:
+        s_prle_requested_force_group_raw_validation = value ? 1U : 0U;
+        return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -14447,7 +14459,7 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
                         ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
         ESP_RETURN_ON_FALSE(hbprobe_la_prle_direct_payload_bytes_valid(payload_bytes),
                             ESP_ERR_INVALID_ARG, TAG,
-                            "direct PRLE payload must be a 32320-byte multiple up to 193920 bytes");
+                            "direct PRLE payload must be a 32256-byte multiple up to 193536 bytes");
         s_prle_direct_block_bytes = HBPROBE_LA_PRLE_ZC_BLOCK_BYTES;
         uint32_t requested_blocks = payload_bytes / s_prle_direct_block_bytes;
         if (block_worker_mode) {

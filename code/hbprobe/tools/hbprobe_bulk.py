@@ -370,10 +370,11 @@ LA_PRLE_MODES = {
     "direct-internal-pair": 1,
     "direct-internal-block": 2,
 }
-LA_PRLE_ZC_BLOCK_BYTES = 32320
+LA_PRLE_ZC_BLOCK_BYTES = 32256
 LA_PRLE_ZC_BLOCK_COUNT = 6
 LA_PRLE_ZC_PAYLOAD_BYTES = LA_PRLE_ZC_BLOCK_BYTES * LA_PRLE_ZC_BLOCK_COUNT
 LA_PRLE_ZC_OLD_PAYLOAD_BYTES = 192 * 1024
+LA_PRLE_ZC_PRE_NODE_ALIGN_PAYLOAD_BYTES = 32320 * 6
 LA_HW_PATTERN_KINDS = {
     "spi": 1,
     "uart": 2,
@@ -1640,31 +1641,56 @@ def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence):
     sample_count = 0
     for sequence in sorted(blocks_by_sequence):
         block = blocks_by_sequence[sequence]
-        for _block_header, frame_header, frame in iter_prle_frames_from_block(block):
+        for block_header, frame_header, frame in iter_prle_frames_from_block(block):
             frame_logic, decoded_header = decode_prle_pair_frame_to_sigrok_logic(frame)
             if sample_rate_hz == 0:
                 sample_rate_hz = int(decoded_header["sample_rate_hz"])
             elif sample_rate_hz != int(decoded_header["sample_rate_hz"]):
                 raise RuntimeError("PRLE sample rate changed inside stream")
             frame_sequence = int(decoded_header["sequence"])
-            frames.append((frame_sequence, frame_logic))
+            frames.append((frame_sequence, block_header, decoded_header, frame_logic))
             sample_count += int(decoded_header["sample_count"])
     frames.sort(key=lambda item: item[0])
     logic = bytearray()
+    frame_infos = []
     last_frame_sequence = None
-    for frame_sequence, frame_logic in frames:
+    for frame_sequence, block_header, decoded_header, frame_logic in frames:
         if (last_frame_sequence is not None and
                 frame_sequence != last_frame_sequence + 1):
             raise RuntimeError(
                 f"PRLE frame sequence jump: {last_frame_sequence} -> "
                 f"{frame_sequence}")
         last_frame_sequence = frame_sequence
+        sample_base = len(logic) // 2
+        samples = int(decoded_header["sample_count"])
+        first_word = frame_logic[0] | (frame_logic[1] << 8) if len(frame_logic) >= 2 else None
+        last_word = (frame_logic[-2] | (frame_logic[-1] << 8)
+                     if len(frame_logic) >= 2 else None)
+        frame_infos.append({
+            "sample_base": sample_base,
+            "sample_end": sample_base + samples,
+            "sample_count": samples,
+            "frame_sequence": int(decoded_header["sequence"]),
+            "block_sequence": int(block_header["sequence"]),
+            "block_idx": int(block_header["block_idx"]),
+            "block_bytes": int(block_header["block_bytes"]),
+            "block_payload_bytes": int(block_header["payload_bytes"]),
+            "block_frame_count": int(block_header["frame_count"]),
+            "bytes_observed": int(block_header["bytes_observed"]),
+            "raw_bytes_encoded": int(block_header["raw_bytes_encoded"]),
+            "frame_payload_len": int(decoded_header["payload_len"]),
+            "frame_flags": int(decoded_header["flags"]),
+            "frame_raw_len": int(decoded_header["raw_len"]),
+            "first_word": first_word,
+            "last_word": last_word,
+        })
         logic += frame_logic
     return bytes(logic), {
         "blocks": len(blocks_by_sequence),
         "frames": len(frames),
         "samples": sample_count,
         "sample_rate_hz": sample_rate_hz,
+        "frame_infos": frame_infos,
     }
 
 
@@ -2387,7 +2413,10 @@ def la_parlio_rle_psram_bench(args):
     direct_payload_bytes = int(args.payload_bytes)
     if mode_value in (LA_PRLE_MODES["direct-internal-pair"],
                       LA_PRLE_MODES["direct-internal-block"]):
-        if direct_payload_bytes in (8 * 1024 * 1024, LA_PRLE_ZC_OLD_PAYLOAD_BYTES):
+        if direct_payload_bytes in (
+                8 * 1024 * 1024,
+                LA_PRLE_ZC_OLD_PAYLOAD_BYTES,
+                LA_PRLE_ZC_PRE_NODE_ALIGN_PAYLOAD_BYTES):
             direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
         if (direct_payload_bytes < LA_PRLE_ZC_BLOCK_BYTES or
                 direct_payload_bytes > LA_PRLE_ZC_PAYLOAD_BYTES or
@@ -2427,6 +2456,7 @@ def la_parlio_rle_psram_bench(args):
         ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_config(dev, 6, 1 if args.cache_counters else 0)
     ctrl_la_prle_bench_config(dev, 7, 1 if args.prle_force_rle else 0)
+    ctrl_la_prle_bench_config(dev, 8, 1 if args.prle_force_group_raw else 0)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     stream_stats = None
@@ -2436,6 +2466,7 @@ def la_parlio_rle_psram_bench(args):
     stream_started = False
     prle_decode_info = None
     prle_continuity_info = None
+    prle_continuity_frame_errors = None
     async_reader = None
     if args.stream_usb or args.fake_usb_stream:
         ep_count = max(1, min(int(args.stream_ep_count), 2))
@@ -2592,6 +2623,10 @@ def la_parlio_rle_psram_bench(args):
                     args.counter_kind,
                     discard_samples=max(0, int(args.discard_samples)),
                 )
+                prle_continuity_frame_errors = annotate_prle_continuity_errors(
+                    prle_continuity_info,
+                    prle_decode_info.get("frame_infos", []) if prle_decode_info else [],
+                )
 
     print("la-parlio-rle-psram-stop:", status)
     print(
@@ -2731,6 +2766,7 @@ def la_parlio_rle_psram_bench(args):
     print(
         "prle-entropy:",
         f"force_rle={int(args.prle_force_rle)}",
+        f"force_group_raw={int(args.prle_force_group_raw)}",
         f"sample_words={status.get('entropy_precheck_sample_words')}",
         f"threshold={status.get('entropy_precheck_ratio_num')}/"
         f"{status.get('entropy_precheck_ratio_den')}",
@@ -2873,6 +2909,19 @@ def la_parlio_rle_psram_bench(args):
                 f"sr_output={sr_output_path}",
                 f"prle_output={prle_output_path}",
             )
+            frame_infos = prle_decode_info.get("frame_infos", [])
+            if frame_infos:
+                preview_frames = frame_infos[:8]
+                frame_text = ";".join(
+                    "seq={frame_sequence} block={block_sequence}:{block_idx} "
+                    "samples={sample_base}-{sample_end} count={sample_count} "
+                    "obs={bytes_observed} raw={raw_bytes_encoded} "
+                    "first=0x{first_word:04x} last=0x{last_word:04x}".format(
+                        **dict(info,
+                               first_word=int(info.get("first_word") or 0),
+                               last_word=int(info.get("last_word") or 0)))
+                    for info in preview_frames)
+                print("prle-frame-map:", frame_text)
         if prle_continuity_info is not None:
             print(
                 "prle-continuity:",
@@ -2889,6 +2938,9 @@ def la_parlio_rle_psram_bench(args):
                 f"missing_required=0x{prle_continuity_info['missing_required_transition_mask']:04x}",
                 f"preview={','.join(prle_continuity_info['preview_hex'][:8])}",
             )
+            if prle_continuity_frame_errors:
+                print("prle-continuity-frame-errors:",
+                      prle_continuity_frame_errors[:8])
             status["host_prle_continuity"] = prle_continuity_info
     if int(status.get("psram_block_finalized_count") or 0) > 0:
         header_len = int(status.get("psram_block_header_bytes") or 64)
@@ -2927,6 +2979,9 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit(2)
     if prle_continuity_info is not None and not prle_continuity_info["ok"]:
         print("prle-continuity-errors:", prle_continuity_info["errors"])
+        if prle_continuity_frame_errors:
+            print("prle-continuity-frame-errors:",
+                  prle_continuity_frame_errors[:8])
         raise SystemExit(2)
     if args.stream_usb:
         try:
@@ -4020,6 +4075,37 @@ def validate_prle_continuity_words(words, kind, discard_samples=16,
         "errors": errors,
         "ok": gray_hamming_bad_count == 0 and missing_required_mask == 0 and checked > 0,
     }
+
+
+def annotate_prle_continuity_errors(continuity_info, frame_infos):
+    if not continuity_info or not frame_infos:
+        return []
+    annotated = []
+    frame_index = 0
+    for error in continuity_info.get("errors", []):
+        sample_index = int(error.get("sample_index", -1))
+        while (frame_index + 1 < len(frame_infos) and
+               int(frame_infos[frame_index]["sample_end"]) <= sample_index):
+            frame_index += 1
+        info = frame_infos[frame_index]
+        if not (int(info["sample_base"]) <= sample_index < int(info["sample_end"])):
+            annotated.append(dict(error, frame_match=False))
+            continue
+        frame_sample = sample_index - int(info["sample_base"])
+        annotated.append(dict(
+            error,
+            frame_match=True,
+            frame_sequence=int(info["frame_sequence"]),
+            block_sequence=int(info["block_sequence"]),
+            block_idx=int(info["block_idx"]),
+            frame_sample=frame_sample,
+            frame_sample_count=int(info["sample_count"]),
+            sample_base=int(info["sample_base"]),
+            sample_end=int(info["sample_end"]),
+            first_word=info.get("first_word"),
+            last_word=info.get("last_word"),
+        ))
+    return annotated
 
 
 def sr_to_dsview_converter_path():
@@ -6449,6 +6535,8 @@ def main():
                         help="enable ESP32-P4 L1/L2 DBUS cache counters for PRLE hot scopes")
     parser.add_argument("--prle-force-rle", action="store_true",
                         help="benchmark-only: bypass PRLE entropy raw-force and attempt pair RLE")
+    parser.add_argument("--prle-force-group-raw", action="store_true",
+                        help="diagnostic: force PRLE direct-block group-raw frames")
     parser.add_argument("--validate-prle-continuity", action="store_true",
                         help="decode streamed PRLE blocks and validate counter/gray sample continuity")
     parser.add_argument("--prle-output",
