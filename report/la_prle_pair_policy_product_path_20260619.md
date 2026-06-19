@@ -4,6 +4,8 @@ Date: 2026-06-19
 
 Base commit: `b8fd8ba la: add pc prle entropy diagnostics`
 
+Validated commit: `656895b la: add prle pair raw policy`
+
 ## Scope
 
 This change records the LA product direction and adds the first product-facing
@@ -143,41 +145,67 @@ Startup log through USB Serial/JTAG showed the new app booted and installed
 TinyUSB:
 
 ```text
-App version: b8fd8ba-dirty
+App version: 656895b
 TinyUSB Driver installed on port 1
 HBProbe ESP32-P4 USB HS vendor bulk ready
 ```
 
-Hardware PRLE smoke was not completed because macOS did not enumerate the
-`0d28:0205` HBProbe HS device after startup, even though the firmware boot log
-reached TinyUSB initialization. Current visible USB devices were only the two
-ESP32-P4 USB Serial/JTAG devices.
+Local macOS bench has two ESP32-P4 USB Serial/JTAG ports. The final flash and
+validation used serial-bound targeting:
 
-## Remaining Issue
+- HBProbe main board: `30:ED:A0:E3:49:09`
+- PARLIO TX testbench: `30:ED:A0:E3:10:EF`
 
-Resolve why the HS device does not enumerate after this flash on the local
-setup. The firmware reaches `TinyUSB Driver installed on port 1`, so the next
-debug step is USB DWC/TinyUSB enumeration state rather than PRLE policy logic.
+After serial-bound flashing, the HBProbe HS device `0d28:0205` enumerated and
+vendor control status reads succeeded.
 
-## Next Step
-
-After HS enumeration is restored, run:
+Hardware PRLE smoke:
 
 ```text
 code/hbprobe/tools/hbprobe_bulk.py la-parlio-rle-psram-bench \
   --mode direct-internal-block \
-  --sample-rate-hz 40000000 \
+  --sample-rate 40000000 \
   --active-channels 12 \
   --target-bytes 1048576 \
+  --payload-bytes 193536 \
   --raw-pairs 2 \
   --no-active-status-poll \
   --quiet
 ```
 
-Verify:
+Result: PASS.
 
-- `pair_policy_raw_mask` reports the requested mask.
-- `last_user_raw_mask` matches the policy.
-- `last_entropy_raw_mask` remains entropy-only.
-- `last_raw_mask` equals entropy RAW OR user RAW.
-- bounded-full is reported separately from encode/raw overflow.
+Key fields:
+
+```text
+pair_policy_raw_mask = 0x04
+pair_policy_mix_mask = 0x3b
+last_user_raw_mask   = 0x04
+last_entropy_raw_mask = 0x00
+last_raw_mask        = 0x04
+raw_overflow         = 0
+encode_overflow      = 0
+psram_overflow       = 0
+direct_overwrite_risk_count = 0
+direct_block_worker_count = 2
+direct_block_worker0_blocks = 16
+direct_block_worker1_blocks = 16
+```
+
+This confirms selector 9 reaches firmware and that user-selected RAW pair policy
+is ORed into the effective PRLE policy.
+
+## Remaining Issue
+
+The 12-channel 40 MHz smoke passed without overflow, but timing margin is still
+small on this pattern:
+
+```text
+hot_block_interval_us = 403
+encode_avg_us/max_us  = 421/1005
+hot_total_over_interval_x1000 = 1253
+```
+
+For product use the next work should keep the bounded-capture failure reporting
+clean and continue optimizing/validating per-pair RAW/MIX policy on real
+high-density inputs.

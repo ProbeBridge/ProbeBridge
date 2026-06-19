@@ -16,6 +16,7 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py <command>
 ## Hard Rules
 
 - Do not ask for manual reset while USB Serial/JTAG is available. Use the script reset/recovery commands first.
+- When more than one ESP32-P4 USB Serial/JTAG port is present, never infer the target from `/dev/cu.usbmodem*` numbering. The script binds roles by USB serial: HBProbe main board `30:ED:A0:E3:49:09`, PARLIO TX testbench `30:ED:A0:E3:10:EF`. Run `python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py ports` to inspect. Override with `HB_P4_ROM_SERIAL` / `HB_P4_TB_SERIAL` if the boards change.
 - Do not clear all of `LP_SYSTEM_REG_SYS_CTRL_REG`. Only clear `LP_SYSTEM_REG_FORCE_DOWNLOAD_BOOT` bit 2 with mask `0x00000004`.
 - Use `--before no-reset --after no-reset --no-stub` for ROM register diagnostics.
 - Do not run parallel esptool operations on the same `/dev/cu.usbmodem*` port.
@@ -142,8 +143,9 @@ python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern g
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern stop
 ```
 
-On this macOS bench the default TX testbench USB Serial/JTAG port is
-`/dev/cu.usbmodem11401`. The TX testbench shifts PARLIO data on the rising edge
+On this macOS bench the TX testbench USB Serial/JTAG suffix can change after
+reset or reconnect. The workflow resolves it by serial `30:ED:A0:E3:10:EF`
+unless `HB_P4_TB_SERIAL` or `HB_P4_TB_PORT` is set. The TX testbench shifts PARLIO data on the rising edge
 (`PARLIO_SHIFT_EDGE_POS`), so HB LA external-clock captures from this board
 should use `--rx-clock external --rx-clk-gpio 16 --rx-sample-edge neg`.
 

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import os
 import platform
@@ -18,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 import serial
+from serial.tools import list_ports
 
 
 REPO = Path(__file__).resolve().parents[3]
@@ -30,7 +30,8 @@ SDKCONFIG = HBPROBE_DIR / "sdkconfig"
 GPIO_STRAP_REG = 0x500E0038
 LP_SYSTEM_REG_SYS_CTRL_REG = 0x50110008
 LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK = 0x00000004
-DEFAULT_TB_PORT = "/dev/cu.usbmodem11401"
+DEFAULT_HBPROBE_JTAG_SERIAL = "30:ED:A0:E3:49:09"
+DEFAULT_TB_JTAG_SERIAL = "30:ED:A0:E3:10:EF"
 
 
 def fail(message: str, code: int = 2) -> None:
@@ -96,6 +97,49 @@ def bulk_cmd(args: list[str], *, check: bool = True) -> subprocess.CompletedProc
     return run_print([sys.executable, str(BULK), *args], cwd=REPO, check=check)
 
 
+def usbmodem_ports() -> list[object]:
+    return [
+        port for port in list_ports.comports()
+        if port.device and "usbmodem" in port.device
+    ]
+
+
+def esp_jtag_ports() -> list[object]:
+    return [
+        port for port in usbmodem_ports()
+        if (port.vid == 0x303A and port.pid == 0x1001)
+    ]
+
+
+def find_esp_jtag_port_by_serial(serial_number: str) -> str:
+    matches = [
+        port.device for port in esp_jtag_ports()
+        if (port.serial_number or "").upper() == serial_number.upper()
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        ports_cmd(argparse.Namespace())
+        fail(f"ESP32-P4 USB Serial/JTAG serial {serial_number} not found")
+    fail(f"ESP32-P4 USB Serial/JTAG serial {serial_number} is ambiguous: {matches}")
+
+
+def ports_cmd(args: argparse.Namespace) -> int:
+    _ = args
+    for port in usbmodem_ports():
+        role = "-"
+        if (port.serial_number or "").upper() == DEFAULT_HBPROBE_JTAG_SERIAL.upper():
+            role = "hbprobe"
+        elif (port.serial_number or "").upper() == DEFAULT_TB_JTAG_SERIAL.upper():
+            role = "tx-testbench"
+        print(
+            f"{port.device} serial={port.serial_number or '-'} "
+            f"vid=0x{(port.vid or 0):04x} pid=0x{(port.pid or 0):04x} "
+            f"location={port.location or '-'} role={role} product={port.product or '-'}"
+        )
+    return 0
+
+
 def tb_serial_command(port: str, command: str, read_seconds: float = 0.4,
                       baud: int = 115200) -> str:
     print(f"+ tb-serial {port} {command!r}", flush=True)
@@ -125,8 +169,19 @@ def tb_serial_command(port: str, command: str, read_seconds: float = 0.4,
     return text
 
 
+def resolve_tb_port(requested: str | None) -> str:
+    if requested:
+        return requested
+    env_port = os.environ.get("HB_P4_TB_PORT")
+    if env_port:
+        return env_port
+    env_serial = os.environ.get("HB_P4_TB_SERIAL", DEFAULT_TB_JTAG_SERIAL)
+    return find_esp_jtag_port_by_serial(env_serial)
+
+
 def tb_send_cmd(args: argparse.Namespace) -> int:
-    tb_serial_command(args.tb_port, args.command, args.read_seconds, args.baud)
+    tb_serial_command(resolve_tb_port(args.tb_port), args.command,
+                      args.read_seconds, args.baud)
     return 0
 
 
@@ -138,7 +193,8 @@ def tb_pattern_cmd(args: argparse.Namespace) -> int:
         if args.data_drive is not None:
             clk_drive = args.clk_drive if args.clk_drive is not None else args.data_drive
             command += f" {int(args.data_drive)} {int(clk_drive)}"
-    tb_serial_command(args.tb_port, command, args.read_seconds, args.baud)
+    tb_serial_command(resolve_tb_port(args.tb_port), command,
+                      args.read_seconds, args.baud)
     return 0
 
 
@@ -153,14 +209,22 @@ def find_rom_port(requested: str | None) -> str:
     env_port = os.environ.get("HB_P4_ROM_PORT")
     if env_port:
         return env_port
-    ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+    env_serial = os.environ.get("HB_P4_ROM_SERIAL", DEFAULT_HBPROBE_JTAG_SERIAL)
+    if env_serial:
+        return find_esp_jtag_port_by_serial(env_serial)
+    ports = esp_jtag_ports()
     if not ports:
-        fail("no /dev/cu.usbmodem* ROM/JTAG serial port found")
-    # Prefer the ESP32-P4 USB Serial/JTAG style port over debug-console aliases.
-    for port in ports:
-        if "debug" not in port.lower():
-            return port
-    return ports[0]
+        fail("no ESP32-P4 USB Serial/JTAG port found; run `ports` to inspect")
+    if len(ports) == 1:
+        return ports[0].device
+    summary = ", ".join(
+        f"{port.device}(serial={port.serial_number or '-'}, location={port.location or '-'})"
+        for port in ports
+    )
+    fail(
+        "multiple ESP32-P4 USB Serial/JTAG ports found; refusing to auto-select. "
+        f"Run `ports` and pass --port explicitly or set HB_P4_ROM_PORT. Ports: {summary}"
+    )
 
 
 def wait_rom_port(requested: str | None, timeout_s: float) -> str:
@@ -994,6 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--poll-seconds", type=float, default=8.0)
 
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("ports", help="list local usbmodem ports with serial/location metadata").set_defaults(func=ports_cmd)
     sub.add_parser("status", help="check HBProbe app status").set_defaults(func=status_cmd)
     sub.add_parser("boot-rom", help="ask HBProbe app to enter ROM download mode").set_defaults(func=boot_rom_cmd)
     sub.add_parser("build", help="build current HBProbe firmware with the configured ESP-IDF").set_defaults(func=build_cmd)
@@ -1006,8 +1071,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     tb_send = sub.add_parser("tb-send", help="send one command to the ESP32-P4 PARLIO TX testbench board")
     tb_send.add_argument("command", help="testbench serial command, e.g. 'gray16 40000000'")
-    tb_send.add_argument("--tb-port", default=DEFAULT_TB_PORT,
-                         help=f"TX testbench USB Serial/JTAG port, default {DEFAULT_TB_PORT}")
+    tb_send.add_argument("--tb-port",
+                         help="TX testbench USB Serial/JTAG port; required unless HB_P4_TB_PORT is set")
     tb_send.add_argument("--baud", type=int, default=115200)
     tb_send.add_argument("--read-seconds", type=float, default=0.4)
     tb_send.set_defaults(func=tb_send_cmd)
@@ -1020,8 +1085,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="optional GPIO drive cap for TX data pins")
     tb_pattern.add_argument("--clk-drive", type=int, choices=(0, 1, 2, 3),
                             help="optional GPIO drive cap for TX clock pin; defaults to --data-drive")
-    tb_pattern.add_argument("--tb-port", default=DEFAULT_TB_PORT,
-                            help=f"TX testbench USB Serial/JTAG port, default {DEFAULT_TB_PORT}")
+    tb_pattern.add_argument("--tb-port",
+                            help="TX testbench USB Serial/JTAG port; required unless HB_P4_TB_PORT is set")
     tb_pattern.add_argument("--baud", type=int, default=115200)
     tb_pattern.add_argument("--read-seconds", type=float, default=0.4)
     tb_pattern.set_defaults(func=tb_pattern_cmd)
