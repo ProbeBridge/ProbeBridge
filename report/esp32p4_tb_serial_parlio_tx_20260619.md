@@ -89,22 +89,46 @@ Binary size:
 
 ## Flash/Test Status
 
-Not flashed yet in this step. The Mac currently sees multiple ESP32-P4 USB Serial/JTAG ports, and flashing without confirming which port belongs to the second TX board risks overwriting the HBProbe LA board firmware.
+The user confirmed that `/dev/cu.usbmodem11401` is the second ESP32-P4 PARLIO TX testbench board.
 
-Once the TX board serial port is identified, flash with:
+Flash command:
 
 ```bash
 cd code/esp32p4_tb
 . /Users/franklong/esp/esp-idf/export.sh
-idf.py -p /dev/cu.usbmodemXXXXX flash monitor
+idf.py -p /dev/cu.usbmodem11401 flash
 ```
 
-Then start a 20 MHz Gray counter source:
+Result: passed.
+
+Flashed chip:
 
 ```text
-gray16 20000000
+ESP32-P4 revision v1.3
+MAC 30:ed:a0:e3:10:ef
+USB mode USB-Serial/JTAG
 ```
+
+Serial smoke test:
+
+```bash
+status
+gray16 20000000
+status
+```
+
+Result:
+
+```text
+status pattern=none frequency_hz=0 payload_bytes=0 tx_clk_gpio=17 last_error=0x00000000 internal_free=609364 internal_largest=385024
+ok started pattern=gray16 frequency_hz=20000000 payload_bytes=131072
+status pattern=gray16 frequency_hz=20000000 payload_bytes=131072 tx_clk_gpio=17 last_error=0x00000000 internal_free=476120 internal_largest=385024
+```
+
+The testbench is currently running `gray16 20000000`.
+
+During the first serial smoke test, USB Serial/JTAG returned empty reads when no command was pending, so the original prompt logic repeatedly printed `tb>`. The prompt was changed to print once at boot and once after each received command.
 
 ## Next Step
 
-Identify the second P4 USB Serial/JTAG port, flash this testbench firmware to that board only, then validate the generated GPIO17 clock and GPIO26..33/20/21/22/6/13/14/15/12 data lanes with DSLogic and HBProbe LA.
+Validate the generated GPIO17 clock and GPIO26..33/20/21/22/6/13/14/15/12 data lanes with DSLogic and HBProbe LA.

@@ -301,11 +301,11 @@ void app_main(void)
 
     printf("\nESP32-P4 PARLIO TX testbench ready\n");
     tb_print_help();
+    printf("tb> ");
+    fflush(stdout);
 
     char line[128];
     while (true) {
-        printf("tb> ");
-        fflush(stdout);
         if (fgets(line, sizeof(line), stdin) == NULL) {
             vTaskDelay(pdMS_TO_TICKS(10));
             clearerr(stdin);
@@ -313,5 +313,7 @@ void app_main(void)
         }
         line[strcspn(line, "\r\n")] = '\0';
         tb_handle_line(line);
+        printf("tb> ");
+        fflush(stdout);
     }
 }
