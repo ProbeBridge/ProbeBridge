@@ -1329,6 +1329,7 @@ def prle_pair_policy_40m_tier(sample_rate_hz, raw_mask, active_channels):
     return {
         "tier": tier,
         "mix_pairs": mix_pairs,
+        "raw_pairs": prle_active_pair_count(active_channels) - mix_pairs,
         "recommended_pairs": LA_PRLE_40M_MIX_RECOMMENDED_PAIRS,
         "low_margin_pairs": LA_PRLE_40M_MIX_LOW_MARGIN_PAIRS,
     }
@@ -1420,6 +1421,83 @@ def apply_prle_product_pair_policy(args, active_channels=None):
 def la_product_storage_bytes(args):
     return max(8192, int(getattr(args, "product_storage_bytes",
                                  LA_PRODUCT_DEFAULT_STORAGE_BYTES)))
+
+
+def la_product_artifact_base(args):
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    name = getattr(args, "capture_name", None) or (
+        f"hb_la_{int(args.sample_rate_hz) // 1000}k_{stamp}")
+    out_dir = getattr(args, "hbview_output_dir", None) or "capture"
+    return os.path.join(out_dir, name)
+
+
+def ensure_la_product_artifacts(args):
+    if getattr(args, "no_product_artifacts", False):
+        return
+    base = la_product_artifact_base(args)
+    if not getattr(args, "summary_json", None):
+        args.summary_json = f"{base}.json"
+    if not getattr(args, "prle_output", None):
+        args.prle_output = f"{base}.prle"
+    if not getattr(args, "sr_output", None):
+        args.sr_output = f"{base}.sr"
+    print(
+        "product-artifacts:",
+        f"summary={args.summary_json}",
+        f"prle={args.prle_output}",
+        f"sr={args.sr_output}",
+        f"dsl={os.path.splitext(args.sr_output)[0] + '.dsl' if args.sr_output else ''}",
+    )
+
+
+def la_capture_config_summary(args, pair_policy=None):
+    active_channels = max(2, min(int(getattr(args, "active_channels", 16)), 16))
+    raw_mask = 0
+    mix_mask = 0
+    if pair_policy:
+        raw_mask = int(pair_policy.get("raw_mask") or 0)
+        mix_mask = int(pair_policy.get("mix_mask") or 0)
+    else:
+        raw_mask = parse_prle_pair_policy(args, active_channels)
+        all_mask = (1 << prle_active_pair_count(active_channels)) - 1
+        mix_mask = all_mask & ~raw_mask
+    return {
+        "sample_rate_hz": int(getattr(args, "sample_rate_hz", 0) or 0),
+        "seconds": float(getattr(args, "seconds", 0.0) or 0.0),
+        "active_channels": active_channels,
+        "active_pairs": prle_active_pair_count(active_channels),
+        "target_bytes": int(getattr(args, "target_bytes", 0) or 0),
+        "product_storage_bytes": la_product_storage_bytes(args),
+        "rx_clock": getattr(args, "rx_clock", "internal"),
+        "rx_clk_gpio": int(getattr(args, "rx_clk_gpio", 0) or 0),
+        "rx_sample_edge": getattr(args, "rx_sample_edge", ""),
+        "trigger": getattr(args, "trigger", "none"),
+        "trigger_channel": int(getattr(args, "trigger_channel", 0) or 0),
+        "edge": getattr(args, "edge", ""),
+        "pre_samples": int(getattr(args, "pre_samples", 0) or 0),
+        "post_samples": int(getattr(args, "post_samples", 0) or 0),
+        "pair_policy": {
+            "raw_mask": raw_mask,
+            "mix_mask": mix_mask,
+            "text": prle_pair_policy_text(raw_mask, active_channels),
+            "tokens": prle_pair_policy_tokens(raw_mask, active_channels),
+            "tier_40m": prle_pair_policy_40m_tier(
+                int(getattr(args, "sample_rate_hz", 0) or 0),
+                raw_mask,
+                active_channels,
+            ),
+        },
+        "outputs": {
+            "summary_json": getattr(args, "summary_json", "") or "",
+            "raw_output": getattr(args, "output", "") or "",
+            "prle_output": getattr(args, "prle_output", "") or "",
+            "sr_output": getattr(args, "sr_output", "") or "",
+            "dsl_output": (
+                os.path.splitext(getattr(args, "sr_output", "") or "")[0] + ".dsl"
+                if getattr(args, "sr_output", "") else ""
+            ),
+        },
+    }
 
 
 def ctrl_la_prle_stream_start(dev, ep_count, timeout_ms=None, fake_complete=False):
@@ -2591,7 +2669,7 @@ def la_product_summary(command, selected_mode, result_class, status,
                        raw_output="", sr_output="", prle_output="",
                        trigger_info=None, decision_reason="",
                        high_entropy=None, readback_safe=None,
-                       validity="", extra=None):
+                       validity="", capture_config=None, extra=None):
     status = status or {}
     overflow_class = la_overflow_class(selected_mode, result_class, status)
     sample_rate_hz = int(status.get("sample_rate_hz") or 0)
@@ -2634,6 +2712,21 @@ def la_product_summary(command, selected_mode, result_class, status,
                 if trigger_info.get("raw_output") else ""
             ),
         })
+    config_pair_policy = (capture_config or {}).get("pair_policy") or {}
+    pair_raw_mask = int(status.get("pair_policy_raw_mask") or
+                        config_pair_policy.get("raw_mask") or 0)
+    pair_mix_mask = int(status.get("pair_policy_mix_mask") or
+                        config_pair_policy.get("mix_mask") or 0)
+    pair_policy_text = config_pair_policy.get("text") or ""
+    if selected_mode == "block-worker-prle-usb-stream" and not pair_policy_text:
+        pair_policy_text = prle_pair_policy_text(pair_raw_mask, active_channels)
+    pair_tier_40m = config_pair_policy.get("tier_40m")
+    if selected_mode == "block-worker-prle-usb-stream" and pair_tier_40m is None:
+        pair_tier_40m = prle_pair_policy_40m_tier(
+            sample_rate_hz,
+            pair_raw_mask,
+            active_channels,
+        )
     summary = {
         "schema": "hb_la_product_summary",
         "schema_version": LA_PRODUCT_SUMMARY_SCHEMA_VERSION,
@@ -2657,14 +2750,13 @@ def la_product_summary(command, selected_mode, result_class, status,
         "readout_bytes": readout_bytes,
         "readback_safe": readback_safe,
         "validity": validity,
+        "capture_config": capture_config or {},
         "pair_policy": {
             "active_pairs": prle_active_pair_count(active_channels),
-            "raw_mask": int(status.get("pair_policy_raw_mask") or 0),
-            "mix_mask": int(status.get("pair_policy_mix_mask") or 0),
-            "text": prle_pair_policy_text(
-                int(status.get("pair_policy_raw_mask") or 0),
-                active_channels,
-            ) if selected_mode == "block-worker-prle-usb-stream" else "",
+            "raw_mask": pair_raw_mask,
+            "mix_mask": pair_mix_mask,
+            "text": pair_policy_text,
+            "tier_40m": pair_tier_40m,
         },
         "rates": {
             "raw_input_bytes_per_sec": raw_input_bps,
@@ -2813,6 +2905,7 @@ def la_capture(args):
 
 
 def la_product_capture(args):
+    ensure_la_product_artifacts(args)
     policy = prle_product_pair_policy_decision(args, args.active_channels)
     print(
         "la-product-capture:",
@@ -5887,6 +5980,7 @@ def la_capture_auto(args):
     product_policy_args = argparse.Namespace(**vars(args))
     product_pair_policy = apply_prle_product_pair_policy(
         product_policy_args, product_policy_args.active_channels)
+    capture_config = la_capture_config_summary(product_policy_args, product_pair_policy)
     if not getattr(args, "no_la_soft_cleanup", False):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         ctrl_la_reset(dev)
@@ -6004,6 +6098,7 @@ def la_capture_auto(args):
             high_entropy=True,
             readback_safe=bool(result.get("readback_safe")) if result else False,
             validity=result.get("validity") if result else "",
+            capture_config=capture_config,
             extra={
                 "psram_full_overflow": bool(raw_psram_full_overflow),
                 "stop_guard_bytes": raw_stop_guard_bytes,
@@ -6103,6 +6198,7 @@ def la_capture_auto(args):
             high_entropy=high_entropy,
             readback_safe=True,
             validity="prle-stream",
+            capture_config=la_capture_config_summary(prle_args, product_pair_policy),
             extra={
                 "product_storage_bytes": product_storage_bytes,
                 "probe_status": probe_status,
@@ -6150,7 +6246,7 @@ def la_hbview_capture(args):
     base = os.path.join(out_dir, name)
 
     hb_args = argparse.Namespace(**vars(args))
-    hb_args.direction = "la-capture-auto"
+    hb_args.direction = "la-hbview-capture"
     hb_args.summary_json = hb_args.summary_json or f"{base}.json"
     hb_args.output = hb_args.output or f"{base}.raw"
     hb_args.prle_output = hb_args.prle_output or f"{base}.prle"
@@ -7517,6 +7613,8 @@ def main():
                         help="write a sigrok .sr file from raw-buffer readback or la-raw-to-sr")
     parser.add_argument("--summary-json",
                         help="write structured capture result JSON for CLI/HBView integration")
+    parser.add_argument("--no-product-artifacts", action="store_true",
+                        help="for la-product-capture, do not auto-create summary/prle/sr/dsl artifact paths")
     parser.add_argument("--hbview-output-dir", default="capture",
                         help="output directory for la-hbview-capture artifacts")
     parser.add_argument("--capture-name",

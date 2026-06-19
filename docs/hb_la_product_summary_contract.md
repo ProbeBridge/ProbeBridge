@@ -31,6 +31,7 @@ Commands that may write this schema:
 | `selected_mode` | string | Capture backend selected by the governor. |
 | `decision_reason` | string | Why the product governor selected this mode. |
 | `high_entropy` | bool/null | Whether the entropy probe classified input as high entropy. |
+| `capture_config` | object | Normalized command/config snapshot used to start capture. |
 
 Known `selected_mode` values:
 
@@ -76,6 +77,33 @@ as valid and offer a shorter/lower-rate capture for a longer time span.
 | `readback_safe` | bool/null | Whether raw-buffer readback is a valid bounded burst. |
 | `validity` | string | Human-readable validity note. |
 
+## Capture Config
+
+`capture_config` is the normalized input configuration used by HBView/CLI to
+start capture. It intentionally duplicates some top-level output fields so GUI
+code can display "what was requested" separately from "what happened".
+
+Known fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `sample_rate_hz` | integer | Requested sample rate. |
+| `seconds` | number | Requested duration when target bytes were not explicit. |
+| `active_channels` | integer | Requested active channel count. |
+| `active_pairs` | integer | Active two-channel pairs. |
+| `target_bytes` | integer | Requested raw-equivalent target bytes, before firmware status correction. |
+| `product_storage_bytes` | integer | Product storage budget requested by host. |
+| `rx_clock` | string | `internal` or `external`. |
+| `rx_clk_gpio` | integer | External RX clock GPIO when used. |
+| `rx_sample_edge` | string | RX sample edge. |
+| `trigger` | string | `none`, `pc`, or `gpio`. |
+| `trigger_channel` | integer | Requested trigger channel. |
+| `edge` | string | Requested trigger edge. |
+| `pre_samples` | integer | Requested pre-trigger samples. |
+| `post_samples` | integer | Requested post-trigger samples. |
+| `pair_policy` | object | Requested per-pair RAW/MIX policy. |
+| `outputs` | object | Requested artifact paths. |
+
 ## Rates
 
 `rates` is an object:
@@ -115,6 +143,7 @@ result is `bounded_full` or `bounded_complete`.
 | `raw_mask` | integer | User/product raw-forced pair mask. |
 | `mix_mask` | integer | Mixed entropy/RLE pair mask. |
 | `text` | string | Human-readable pair policy, e.g. `0:mix,1:raw`. |
+| `tier_40m` | object/null | 40MS/s guidance tier when applicable. |
 
 Product-visible pair modes are:
 
@@ -122,6 +151,15 @@ Product-visible pair modes are:
 - `raw`: skip RLE for this pair and emit raw
 
 There is no product-visible RLE-only mode.
+
+Known `tier_40m.tier` values:
+
+| Value | Meaning |
+| --- | --- |
+| `raw-only` | All active pairs are RAW. |
+| `recommended` | 1-5 MIX pairs; current conservative 40MS/s recommendation. |
+| `low-margin` | 6 MIX pairs; user opt-in/low-margin. |
+| `risky` | 7-8 MIX pairs; default product UI should warn or reject. |
 
 ## Trigger
 
@@ -166,7 +204,8 @@ HBView should check file existence before enabling an import action.
   changes.
 - Adding fields is backward-compatible within version `1`.
 - GUI code should use `result_class`, `selected_mode`, `artifacts`, `trigger`,
-  and `user_message` first; detailed counters are for diagnostics.
+  `capture_config`, `pair_policy.tier_40m`, and `user_message` first; detailed
+  counters are for diagnostics.
 
 ## Minimal HBView Decision Flow
 
