@@ -230,16 +230,29 @@ Active channel count is interpreted at pair granularity:
 
 Product expectation:
 
-- 16ch at 40 MSps defaults to bounded raw-buffer capture or RAW-heavy bounded
-  PRLE. It is not guaranteed as indefinite realtime mixed PRLE streaming.
-- 8/10/12/14ch at 40 MSps are the intended PRLE RAW/MIX configuration space.
+- 16ch at 40 MSps defaults to PRLE RAW for all active pairs. It is not a
+  default mixed PRLE streaming configuration.
+- Default `MIX` is enabled only where the measured encoder path has margin.
+  Current P4-only product default allows MIX when:
+
+```text
+sample_rate_hz <= 20 MHz
+and sample_rate_hz * active_channels <= 240,000,000 channel-samples/s
+```
+
+- Outside that default-safe region, the host governor forces active pairs to
+  `RAW` unless the user explicitly overrides pair policy.
+- User/PC tooling may still allow per-pair `RAW`/`MIX` overrides for diagnostics
+  or known sparse signals. If capture cannot keep up, the product guidance is to
+  lower sample rate, disable channels/pairs, or force more pairs to `RAW`.
 - PC UI/driver should expose pair-level RAW/MIX selection and explain that one
   high-activity clock can make its pair more expensive or less compressible.
 
-### High-Entropy Path: Direct Raw Buffer
+### Explicit Diagnostic/Fallback Path: Direct Raw Buffer
 
-Use when the probe indicates PRLE is not useful, or queue/encoder pressure makes
-PRLE unsuitable.
+The direct raw-buffer path remains useful for diagnostics and bounded raw-burst
+experiments, but the default product governor should first keep high-entropy
+captures inside the PRLE raw/mix container by forcing RAW pairs.
 
 Current path:
 

@@ -380,6 +380,9 @@ LA_PRLE_ZC_BLOCK_COUNT = 6
 LA_PRLE_ZC_PAYLOAD_BYTES = LA_PRLE_ZC_BLOCK_BYTES * LA_PRLE_ZC_BLOCK_COUNT
 LA_PRLE_ZC_OLD_PAYLOAD_BYTES = 192 * 1024
 LA_PRLE_ZC_PRE_NODE_ALIGN_PAYLOAD_BYTES = 32320 * 6
+LA_PRLE_MIX_SAFE_MAX_SAMPLE_RATE_HZ = 20_000_000
+LA_PRLE_MIX_SAFE_CHANNEL_RATE = 240_000_000
+LA_PRLE_MIX_SAFE_MARGIN_X1000 = 700
 LA_HW_PATTERN_KINDS = {
     "spi": 1,
     "uart": 2,
@@ -1292,6 +1295,77 @@ def prle_pair_policy_text(raw_mask, active_channels):
     for pair in range(active_pairs):
         parts.append(f"{pair}:{'raw' if raw_mask & (1 << pair) else 'mix'}")
     return ",".join(parts)
+
+
+def prle_pair_policy_tokens(raw_mask, active_channels):
+    active_pairs = prle_active_pair_count(active_channels)
+    return ",".join(
+        "raw" if raw_mask & (1 << pair) else "mix"
+        for pair in range(active_pairs)
+    )
+
+
+def prle_user_pair_policy_requested(args):
+    return bool((getattr(args, "pair_policy", "") or "").strip() or
+                (getattr(args, "raw_pairs", "") or "").strip())
+
+
+def prle_product_pair_policy_decision(args, active_channels=None):
+    active_channels = max(8, min(int(active_channels or args.active_channels), 16))
+    active_pairs = prle_active_pair_count(active_channels)
+    all_mask = (1 << active_pairs) - 1
+    sample_rate_hz = int(args.sample_rate_hz)
+    channel_rate = sample_rate_hz * active_channels
+    user_policy = prle_user_pair_policy_requested(args)
+    if user_policy:
+        raw_mask = parse_prle_pair_policy(args, active_channels)
+        return {
+            "user_policy": True,
+            "mix_default_allowed": None,
+            "reason": "user-pair-policy",
+            "raw_mask": raw_mask,
+            "mix_mask": all_mask & ~raw_mask,
+            "active_channels": active_channels,
+            "active_pairs": active_pairs,
+            "sample_rate_hz": sample_rate_hz,
+            "channel_rate": channel_rate,
+            "safe_max_sample_rate_hz": LA_PRLE_MIX_SAFE_MAX_SAMPLE_RATE_HZ,
+            "safe_channel_rate": LA_PRLE_MIX_SAFE_CHANNEL_RATE,
+            "safe_margin_x1000": LA_PRLE_MIX_SAFE_MARGIN_X1000,
+        }
+
+    mix_allowed = (
+        sample_rate_hz <= LA_PRLE_MIX_SAFE_MAX_SAMPLE_RATE_HZ and
+        channel_rate <= LA_PRLE_MIX_SAFE_CHANNEL_RATE
+    )
+    raw_mask = 0 if mix_allowed else all_mask
+    return {
+        "user_policy": False,
+        "mix_default_allowed": mix_allowed,
+        "reason": (
+            "default-mix-with-margin"
+            if mix_allowed else
+            "default-raw-outside-mix-margin"
+        ),
+        "raw_mask": raw_mask,
+        "mix_mask": all_mask & ~raw_mask,
+        "active_channels": active_channels,
+        "active_pairs": active_pairs,
+        "sample_rate_hz": sample_rate_hz,
+        "channel_rate": channel_rate,
+        "safe_max_sample_rate_hz": LA_PRLE_MIX_SAFE_MAX_SAMPLE_RATE_HZ,
+        "safe_channel_rate": LA_PRLE_MIX_SAFE_CHANNEL_RATE,
+        "safe_margin_x1000": LA_PRLE_MIX_SAFE_MARGIN_X1000,
+    }
+
+
+def apply_prle_product_pair_policy(args, active_channels=None):
+    decision = prle_product_pair_policy_decision(args, active_channels)
+    if not decision["user_policy"]:
+        args.pair_policy = prle_pair_policy_tokens(
+            decision["raw_mask"], decision["active_channels"])
+        args.raw_pairs = ""
+    return decision
 
 
 def la_product_storage_bytes(args):
@@ -2690,15 +2764,15 @@ def la_capture(args):
 
 
 def la_product_capture(args):
-    pair_policy = prle_pair_policy_text(
-        parse_prle_pair_policy(args, args.active_channels),
-        args.active_channels,
-    )
+    policy = prle_product_pair_policy_decision(args, args.active_channels)
     print(
         "la-product-capture:",
         f"storage_bytes={la_product_storage_bytes(args)}",
         f"active_channels={args.active_channels}",
-        f"pair_policy={pair_policy}",
+        f"pair_policy={prle_pair_policy_text(policy['raw_mask'], args.active_channels)}",
+        f"policy_reason={policy['reason']}",
+        f"mix_default_allowed={policy['mix_default_allowed']}",
+        f"channel_rate={policy['channel_rate']}",
         f"trigger={args.trigger}",
     )
     return la_capture_auto(args)
@@ -5746,17 +5820,26 @@ def la_validate_counter(args):
 def la_capture_auto(args):
     command_name = getattr(args, "direction", "la-capture-auto") or "la-capture-auto"
     product_storage_bytes = la_product_storage_bytes(args)
+    product_policy_args = argparse.Namespace(**vars(args))
+    product_pair_policy = apply_prle_product_pair_policy(
+        product_policy_args, product_policy_args.active_channels)
     if not getattr(args, "no_la_soft_cleanup", False):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         ctrl_la_reset(dev)
         time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
-    probe_status = la_prle_entropy_probe(args)
+    probe_status = la_prle_entropy_probe(product_policy_args)
     high_entropy, reason = la_entropy_is_high(
-        probe_status, args.entropy_threshold_x1000)
+        probe_status, product_policy_args.entropy_threshold_x1000)
     print(
         "entropy-probe:",
         f"decision_reason={reason}",
         f"high_entropy={int(high_entropy)}",
+        f"product_policy_reason={product_pair_policy['reason']}",
+        f"mix_default_allowed={product_pair_policy['mix_default_allowed']}",
+        f"channel_rate={product_pair_policy['channel_rate']}",
+        f"mix_safe_channel_rate={product_pair_policy['safe_channel_rate']}",
+        f"mix_safe_max_sample_rate={product_pair_policy['safe_max_sample_rate_hz']}",
+        f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}",
         f"sample_rate={hz3(probe_status.get('sample_rate_hz'))}",
         f"target={probe_status.get('target_bytes')}",
         f"frames={probe_status.get('frame_count')}",
@@ -5899,7 +5982,7 @@ def la_capture_auto(args):
         write_capture_summary_json(args.summary_json, summary)
         return result
 
-    prle_args = argparse.Namespace(**vars(args))
+    prle_args = argparse.Namespace(**vars(product_policy_args))
     prle_args.mode = "direct-internal-block"
     prle_args.stream_usb = True
     prle_args.prle_force_rle = False
@@ -5916,6 +5999,8 @@ def la_capture_auto(args):
         f"reason={'prle-product-path-high-entropy' if high_entropy else 'rle-useful'}",
         f"stream_ep_count={prle_args.stream_ep_count}",
         f"target_bytes={prle_args.target_bytes}",
+        f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}",
+        f"policy_reason={product_pair_policy['reason']}",
         f"prle_output={prle_args.prle_output or ''}",
         f"sr_output={prle_args.sr_output or ''}",
     )
@@ -5957,6 +6042,7 @@ def la_capture_auto(args):
             extra={
                 "product_storage_bytes": product_storage_bytes,
                 "probe_status": probe_status,
+                "product_pair_policy": product_pair_policy,
             },
         ),
         "command": command_name,
@@ -5972,6 +6058,7 @@ def la_capture_auto(args):
         "prle_output": actual_prle_output,
         "sr_output": actual_sr_output,
         "trigger_info": actual_trigger_info,
+        "product_pair_policy": product_pair_policy,
         "hbview_artifacts": {
             "prle_output": actual_prle_output,
             "sr_output": actual_sr_output,
