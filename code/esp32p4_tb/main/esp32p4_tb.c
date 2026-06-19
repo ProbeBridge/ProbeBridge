@@ -46,6 +46,8 @@ static size_t s_payload_bytes;
 static tb_pattern_t s_pattern;
 static uint32_t s_frequency_hz;
 static uint32_t s_last_error;
+static gpio_drive_cap_t s_data_drive_cap = GPIO_DRIVE_CAP_1;
+static gpio_drive_cap_t s_clk_drive_cap = GPIO_DRIVE_CAP_1;
 
 static void tb_force_gpio_output_enable(gpio_num_t gpio_num)
 {
@@ -63,7 +65,7 @@ static void tb_force_tx_clk_output(void)
 {
     gpio_reset_pin(TB_TX_CLK_GPIO);
     gpio_set_pull_mode(TB_TX_CLK_GPIO, GPIO_FLOATING);
-    gpio_set_drive_capability(TB_TX_CLK_GPIO, GPIO_DRIVE_CAP_3);
+    gpio_set_drive_capability(TB_TX_CLK_GPIO, s_clk_drive_cap);
     esp_rom_gpio_connect_out_signal(TB_TX_CLK_GPIO,
                                     PARLIO_TX_CLK_PAD_OUT_IDX,
                                     false, false);
@@ -110,12 +112,15 @@ static void tb_print_status(void)
 {
     printf("status pattern=%s frequency_hz=%" PRIu32
            " payload_bytes=%u tx_clk_gpio=%d last_error=0x%08" PRIx32
+           " data_drive=%d clk_drive=%d"
            " internal_free=%u internal_largest=%u\n",
            tb_pattern_name(s_pattern),
            s_frequency_hz,
            (unsigned)s_payload_bytes,
            (int)TB_TX_CLK_GPIO,
            s_last_error,
+           (int)s_data_drive_cap,
+           (int)s_clk_drive_cap,
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
@@ -227,9 +232,9 @@ static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
     }
     for (uint32_t i = 0; i < data_width; i++) {
         tx_cfg.data_gpio_nums[i] = s_data_gpios[i];
-        (void)gpio_set_drive_capability(s_data_gpios[i], GPIO_DRIVE_CAP_3);
+        (void)gpio_set_drive_capability(s_data_gpios[i], s_data_drive_cap);
     }
-    (void)gpio_set_drive_capability(TB_TX_CLK_GPIO, GPIO_DRIVE_CAP_3);
+    (void)gpio_set_drive_capability(TB_TX_CLK_GPIO, s_clk_drive_cap);
 
     ret = parlio_new_tx_unit(&tx_cfg, &s_tx_unit);
     if (ret != ESP_OK) {
@@ -277,12 +282,13 @@ static void tb_print_help(void)
     printf("  help\n");
     printf("  status\n");
     printf("  stop\n");
-    printf("  gray16 <freq_hz>\n");
-    printf("  counter16 <freq_hz>\n");
-    printf("  counter8 <freq_hz>\n");
-    printf("  walking16 <freq_hz>\n");
+    printf("  gray16 <freq_hz> [data_drive] [clk_drive]\n");
+    printf("  counter16 <freq_hz> [data_drive] [clk_drive]\n");
+    printf("  counter8 <freq_hz> [data_drive] [clk_drive]\n");
+    printf("  walking16 <freq_hz> [data_drive] [clk_drive]\n");
     printf("notes:\n");
     printf("  freq_hz is PARLIO TX clock/sample rate; D0 toggles at freq_hz/2.\n");
+    printf("  drive caps are 0..3; default data=1 clk=1 to reduce jumper-wire ringing.\n");
     printf("  pins: D0..D15=GPIO26..33,20,21,22,6,13,14,15,12; CLK=GPIO17.\n");
 }
 
@@ -325,6 +331,28 @@ static void tb_handle_line(char *line)
             printf("error invalid frequency\n");
             return;
         }
+        arg = tb_skip_spaces(end);
+        gpio_drive_cap_t data_drive = s_data_drive_cap;
+        gpio_drive_cap_t clk_drive = s_clk_drive_cap;
+        if (*arg != '\0') {
+            uint32_t drive = (uint32_t)strtoul(arg, &end, 0);
+            if (arg == end || drive > 3U) {
+                printf("error invalid data_drive\n");
+                return;
+            }
+            data_drive = (gpio_drive_cap_t)drive;
+            arg = tb_skip_spaces(end);
+            if (*arg != '\0') {
+                drive = (uint32_t)strtoul(arg, &end, 0);
+                if (arg == end || drive > 3U) {
+                    printf("error invalid clk_drive\n");
+                    return;
+                }
+                clk_drive = (gpio_drive_cap_t)drive;
+            } else {
+                clk_drive = data_drive;
+            }
+        }
         tb_pattern_t pattern = TB_PATTERN_COUNTER8;
         if (strcmp(cmd, "gray16") == 0) {
             pattern = TB_PATTERN_GRAY16;
@@ -333,11 +361,14 @@ static void tb_handle_line(char *line)
         } else if (strcmp(cmd, "walking16") == 0) {
             pattern = TB_PATTERN_WALKING16;
         }
+        s_data_drive_cap = data_drive;
+        s_clk_drive_cap = clk_drive;
         esp_err_t ret = tb_start(pattern, hz);
         if (ret == ESP_OK) {
             printf("ok started pattern=%s frequency_hz=%" PRIu32
-                   " payload_bytes=%u\n",
-                   tb_pattern_name(pattern), hz, (unsigned)s_payload_bytes);
+                   " payload_bytes=%u data_drive=%d clk_drive=%d\n",
+                   tb_pattern_name(pattern), hz, (unsigned)s_payload_bytes,
+                   (int)s_data_drive_cap, (int)s_clk_drive_cap);
         } else {
             printf("error start_failed ret=0x%08" PRIx32 "\n", (uint32_t)ret);
         }

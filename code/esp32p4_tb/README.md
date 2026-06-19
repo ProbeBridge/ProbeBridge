@@ -39,6 +39,7 @@ gray16 20000000
 counter16 20000000
 counter8 40000000
 walking16 1000000
+walking16 40000000 0 0
 status
 stop
 ```
@@ -46,6 +47,17 @@ stop
 The frequency is the PARLIO TX sample/clock frequency. For `gray16` and
 `counter16`, D0 toggles at half of this frequency. `walking16` repeats a
 one-hot 16-bit lane pattern for channel mapping checks.
+
+Pattern commands accept optional drive caps:
+
+```text
+<pattern> <freq_hz> [data_drive] [clk_drive]
+```
+
+Drive caps are `0..3`. The default is `data_drive=1, clk_drive=1`; for the
+current short crossed jumper-wire setup, `0/0` and `1/1` have both validated
+40MHz walking16 raw-buffer capture without duplicate samples. Prefer the
+lowest clean drive setting to reduce ringing and crosstalk.
 
 ## Clock Edge Convention
 

@@ -135,6 +135,9 @@ def tb_pattern_cmd(args: argparse.Namespace) -> int:
         command = "stop"
     else:
         command = f"{args.pattern} {int(args.frequency_hz)}"
+        if args.data_drive is not None:
+            clk_drive = args.clk_drive if args.clk_drive is not None else args.data_drive
+            command += f" {int(args.data_drive)} {int(clk_drive)}"
     tb_serial_command(args.tb_port, command, args.read_seconds, args.baud)
     return 0
 
@@ -1013,6 +1016,10 @@ def build_parser() -> argparse.ArgumentParser:
     tb_pattern.add_argument("pattern", choices=("gray16", "counter16", "counter8", "walking16", "stop"))
     tb_pattern.add_argument("--frequency-hz", type=int, default=20_000_000,
                             help="PARLIO TX clock/sample frequency for non-stop patterns")
+    tb_pattern.add_argument("--data-drive", type=int, choices=(0, 1, 2, 3),
+                            help="optional GPIO drive cap for TX data pins")
+    tb_pattern.add_argument("--clk-drive", type=int, choices=(0, 1, 2, 3),
+                            help="optional GPIO drive cap for TX clock pin; defaults to --data-drive")
     tb_pattern.add_argument("--tb-port", default=DEFAULT_TB_PORT,
                             help=f"TX testbench USB Serial/JTAG port, default {DEFAULT_TB_PORT}")
     tb_pattern.add_argument("--baud", type=int, default=115200)
