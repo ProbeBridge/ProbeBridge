@@ -39,6 +39,7 @@ INTERFACE_LA = 4
 
 LA_RAW_DIRECT_DEFAULT_PAYLOAD_BYTES = 4 * 1024 * 1024
 LA_RAW_DIRECT_STOP_GUARD_BYTES = 3 * 1024 * 1024
+LA_RAW_PRODUCT_RX_BYTES = 32768
 LA_PRLE_PRODUCT_PSRAM_BYTES = 30 * 1024 * 1024
 LA_RESULT_STREAMING_LIVE = "streaming_live"
 LA_RESULT_BOUNDED_COMPLETE = "bounded_complete"
@@ -5358,6 +5359,8 @@ def la_capture_auto(args):
 
     if high_entropy:
         raw_args = argparse.Namespace(**vars(args))
+        if int(raw_args.rx_bytes) == 4096:
+            raw_args.rx_bytes = LA_RAW_PRODUCT_RX_BYTES
         if raw_args.read_window == "none" and (
                 raw_args.read_all or raw_args.output or raw_args.sr_output):
             raw_args.read_window = "first"
@@ -5398,6 +5401,7 @@ def la_capture_auto(args):
             f"requested_target_bytes={requested_target}",
             f"target_bytes={raw_args.target_bytes}",
             f"payload_bytes={raw_payload_bytes}",
+            f"rx_bytes={raw_args.rx_bytes}",
             f"stop_guard_bytes={raw_stop_guard_bytes}",
             f"psram_full_overflow={raw_psram_full_overflow}",
         )
