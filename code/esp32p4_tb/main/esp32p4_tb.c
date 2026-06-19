@@ -29,6 +29,7 @@ typedef enum {
     TB_PATTERN_COUNTER16,
     TB_PATTERN_GRAY16,
     TB_PATTERN_WALKING16,
+    TB_PATTERN_ADVMIX16,
 } tb_pattern_t;
 
 static const char *TAG = "esp32p4_tb";
@@ -84,6 +85,8 @@ static const char *tb_pattern_name(tb_pattern_t pattern)
         return "gray16";
     case TB_PATTERN_WALKING16:
         return "walking16";
+    case TB_PATTERN_ADVMIX16:
+        return "advmix16";
     default:
         return "none";
     }
@@ -175,6 +178,28 @@ static esp_err_t tb_prepare_walking16(void)
     return ESP_OK;
 }
 
+static esp_err_t tb_prepare_advmix16(void)
+{
+    static const uint16_t symbols[16] = {
+        0x0000, 0xFFFF, 0x00FF, 0xFF00, 0x3333, 0xCCCC, 0x5555, 0xAAAA,
+        0x3C3C, 0xC3C3, 0x6969, 0x9696, 0x5AA5, 0xA55A, 0x8778, 0x7887,
+    };
+    const size_t samples = 65536U;
+    ESP_RETURN_ON_ERROR(tb_alloc_payload(samples * 2U), TAG, "alloc advmix16 payload failed");
+    for (uint32_t i = 0; i < samples; i++) {
+        /*
+         * One PRLE u64 word covers 32 samples per 2-channel pair. Change the
+         * full 16-bit sample every 64 samples to create short 2-word RLE runs:
+         * low enough entropy to exercise RLE, still much denser than idle/SPI CS.
+         */
+        const uint32_t symbol = i / 64U;
+        const uint16_t value = symbols[symbol & 15U];
+        s_payload[2U * i] = (uint8_t)(value & 0xFFU);
+        s_payload[2U * i + 1U] = (uint8_t)(value >> 8U);
+    }
+    return ESP_OK;
+}
+
 static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
 {
     if (frequency_hz == 0U) {
@@ -201,6 +226,10 @@ static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
     case TB_PATTERN_WALKING16:
         data_width = 16U;
         ret = tb_prepare_walking16();
+        break;
+    case TB_PATTERN_ADVMIX16:
+        data_width = 16U;
+        ret = tb_prepare_advmix16();
         break;
     default:
         ret = ESP_ERR_INVALID_ARG;
@@ -286,6 +315,7 @@ static void tb_print_help(void)
     printf("  counter16 <freq_hz> [data_drive] [clk_drive]\n");
     printf("  counter8 <freq_hz> [data_drive] [clk_drive]\n");
     printf("  walking16 <freq_hz> [data_drive] [clk_drive]\n");
+    printf("  advmix16 <freq_hz> [data_drive] [clk_drive]\n");
     printf("notes:\n");
     printf("  freq_hz is PARLIO TX clock/sample rate; D0 toggles at freq_hz/2.\n");
     printf("  drive caps are 0..3; default data=1 clk=1 to reduce jumper-wire ringing.\n");
@@ -324,7 +354,8 @@ static void tb_handle_line(char *line)
     } else if (strcmp(cmd, "gray16") == 0 ||
                strcmp(cmd, "counter16") == 0 ||
                strcmp(cmd, "counter8") == 0 ||
-               strcmp(cmd, "walking16") == 0) {
+               strcmp(cmd, "walking16") == 0 ||
+               strcmp(cmd, "advmix16") == 0) {
         char *end = NULL;
         uint32_t hz = (uint32_t)strtoul(arg, &end, 0);
         if (arg == end || hz == 0U) {
@@ -360,6 +391,8 @@ static void tb_handle_line(char *line)
             pattern = TB_PATTERN_COUNTER16;
         } else if (strcmp(cmd, "walking16") == 0) {
             pattern = TB_PATTERN_WALKING16;
+        } else if (strcmp(cmd, "advmix16") == 0) {
+            pattern = TB_PATTERN_ADVMIX16;
         }
         s_data_drive_cap = data_drive;
         s_clk_drive_cap = clk_drive;

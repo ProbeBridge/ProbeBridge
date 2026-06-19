@@ -1078,7 +1078,7 @@ def build_parser() -> argparse.ArgumentParser:
     tb_send.set_defaults(func=tb_send_cmd)
 
     tb_pattern = sub.add_parser("tb-pattern", help="start/stop a known PARLIO TX testbench pattern")
-    tb_pattern.add_argument("pattern", choices=("gray16", "counter16", "counter8", "walking16", "stop"))
+    tb_pattern.add_argument("pattern", choices=("gray16", "counter16", "counter8", "walking16", "advmix16", "stop"))
     tb_pattern.add_argument("--frequency-hz", type=int, default=20_000_000,
                             help="PARLIO TX clock/sample frequency for non-stop patterns")
     tb_pattern.add_argument("--data-drive", type=int, choices=(0, 1, 2, 3),
