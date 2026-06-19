@@ -1,0 +1,317 @@
+#include <ctype.h>
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "driver/parlio_tx.h"
+#include "esp_cache.h"
+#include "esp_check.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#define TB_CACHE_LINE_SIZE 64U
+#define TB_TX_CLK_GPIO GPIO_NUM_17
+#define TB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
+
+typedef enum {
+    TB_PATTERN_NONE = 0,
+    TB_PATTERN_COUNTER8,
+    TB_PATTERN_COUNTER16,
+    TB_PATTERN_GRAY16,
+} tb_pattern_t;
+
+static const char *TAG = "esp32p4_tb";
+
+static const gpio_num_t s_data_gpios[16] = {
+    GPIO_NUM_26, GPIO_NUM_27, GPIO_NUM_28, GPIO_NUM_29,
+    GPIO_NUM_30, GPIO_NUM_31, GPIO_NUM_32, GPIO_NUM_33,
+    GPIO_NUM_20, GPIO_NUM_21, GPIO_NUM_22, GPIO_NUM_6,
+    GPIO_NUM_13, GPIO_NUM_14, GPIO_NUM_15, GPIO_NUM_12,
+};
+
+static parlio_tx_unit_handle_t s_tx_unit;
+static uint8_t *s_payload;
+static size_t s_payload_bytes;
+static tb_pattern_t s_pattern;
+static uint32_t s_frequency_hz;
+static uint32_t s_last_error;
+
+static const char *tb_pattern_name(tb_pattern_t pattern)
+{
+    switch (pattern) {
+    case TB_PATTERN_COUNTER8:
+        return "counter8";
+    case TB_PATTERN_COUNTER16:
+        return "counter16";
+    case TB_PATTERN_GRAY16:
+        return "gray16";
+    default:
+        return "none";
+    }
+}
+
+static void tb_release_payload(void)
+{
+    heap_caps_free(s_payload);
+    s_payload = NULL;
+    s_payload_bytes = 0;
+}
+
+static void tb_stop(void)
+{
+    if (s_tx_unit != NULL) {
+        (void)parlio_tx_unit_disable(s_tx_unit);
+        (void)parlio_del_tx_unit(s_tx_unit);
+        s_tx_unit = NULL;
+    }
+    tb_release_payload();
+    s_pattern = TB_PATTERN_NONE;
+    s_frequency_hz = 0;
+}
+
+static void tb_print_status(void)
+{
+    printf("status pattern=%s frequency_hz=%" PRIu32
+           " payload_bytes=%u tx_clk_gpio=%d last_error=0x%08" PRIx32
+           " internal_free=%u internal_largest=%u\n",
+           tb_pattern_name(s_pattern),
+           s_frequency_hz,
+           (unsigned)s_payload_bytes,
+           (int)TB_TX_CLK_GPIO,
+           s_last_error,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+}
+
+static esp_err_t tb_alloc_payload(size_t bytes)
+{
+    tb_release_payload();
+    s_payload = heap_caps_aligned_alloc(TB_CACHE_LINE_SIZE, bytes, TB_DMA_CAPS);
+    if (s_payload == NULL) {
+        s_payload_bytes = 0;
+        return ESP_ERR_NO_MEM;
+    }
+    s_payload_bytes = bytes;
+    memset(s_payload, 0, s_payload_bytes);
+    return ESP_OK;
+}
+
+static esp_err_t tb_prepare_counter8(void)
+{
+    const size_t samples = 256U;
+    ESP_RETURN_ON_ERROR(tb_alloc_payload(samples), TAG, "alloc counter8 payload failed");
+    for (size_t i = 0; i < samples; i++) {
+        s_payload[i] = (uint8_t)i;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t tb_prepare_counter16(bool gray)
+{
+    const size_t samples = 65536U;
+    ESP_RETURN_ON_ERROR(tb_alloc_payload(samples * 2U), TAG, "alloc counter16 payload failed");
+    for (uint32_t i = 0; i < samples; i++) {
+        uint16_t value = (uint16_t)i;
+        if (gray) {
+            value = (uint16_t)(value ^ (value >> 1U));
+        }
+        s_payload[2U * i] = (uint8_t)(value & 0xFFU);
+        s_payload[2U * i + 1U] = (uint8_t)(value >> 8U);
+    }
+    return ESP_OK;
+}
+
+static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
+{
+    if (frequency_hz == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    tb_stop();
+
+    uint32_t data_width = 16U;
+    esp_err_t ret = ESP_OK;
+    switch (pattern) {
+    case TB_PATTERN_COUNTER8:
+        data_width = 8U;
+        ret = tb_prepare_counter8();
+        break;
+    case TB_PATTERN_COUNTER16:
+        data_width = 16U;
+        ret = tb_prepare_counter16(false);
+        break;
+    case TB_PATTERN_GRAY16:
+        data_width = 16U;
+        ret = tb_prepare_counter16(true);
+        break;
+    default:
+        ret = ESP_ERR_INVALID_ARG;
+        break;
+    }
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        tb_stop();
+        return ret;
+    }
+
+    parlio_tx_unit_config_t tx_cfg = {
+        .clk_src = PARLIO_CLK_SRC_DEFAULT,
+        .clk_in_gpio_num = -1,
+        .input_clk_src_freq_hz = 0,
+        .output_clk_freq_hz = frequency_hz,
+        .data_width = data_width,
+        .clk_out_gpio_num = TB_TX_CLK_GPIO,
+        .valid_gpio_num = -1,
+        .trans_queue_depth = 2,
+        .max_transfer_size = s_payload_bytes,
+        .dma_burst_size = 16,
+        .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
+        .shift_edge = PARLIO_SHIFT_EDGE_POS,
+    };
+    for (uint32_t i = 0; i < PARLIO_TX_UNIT_MAX_DATA_WIDTH; i++) {
+        tx_cfg.data_gpio_nums[i] = -1;
+    }
+    for (uint32_t i = 0; i < data_width; i++) {
+        tx_cfg.data_gpio_nums[i] = s_data_gpios[i];
+        (void)gpio_set_drive_capability(s_data_gpios[i], GPIO_DRIVE_CAP_3);
+    }
+    (void)gpio_set_drive_capability(TB_TX_CLK_GPIO, GPIO_DRIVE_CAP_3);
+
+    ret = parlio_new_tx_unit(&tx_cfg, &s_tx_unit);
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        tb_stop();
+        return ret;
+    }
+    ret = parlio_tx_unit_enable(s_tx_unit);
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        tb_stop();
+        return ret;
+    }
+    ret = esp_cache_msync(s_payload, s_payload_bytes, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        tb_stop();
+        return ret;
+    }
+
+    const parlio_transmit_config_t trans_cfg = {
+        .idle_value = 0,
+        .flags = {
+            .loop_transmission = true,
+        },
+    };
+    ret = parlio_tx_unit_transmit(s_tx_unit, s_payload, s_payload_bytes * 8U,
+                                  &trans_cfg);
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        tb_stop();
+        return ret;
+    }
+
+    s_pattern = pattern;
+    s_frequency_hz = frequency_hz;
+    s_last_error = 0;
+    return ESP_OK;
+}
+
+static void tb_print_help(void)
+{
+    printf("commands:\n");
+    printf("  help\n");
+    printf("  status\n");
+    printf("  stop\n");
+    printf("  gray16 <freq_hz>\n");
+    printf("  counter16 <freq_hz>\n");
+    printf("  counter8 <freq_hz>\n");
+    printf("notes:\n");
+    printf("  freq_hz is PARLIO TX clock/sample rate; D0 toggles at freq_hz/2.\n");
+    printf("  pins: D0..D15=GPIO26..33,20,21,22,6,13,14,15,12; CLK=GPIO17.\n");
+}
+
+static char *tb_skip_spaces(char *p)
+{
+    while (*p != '\0' && isspace((unsigned char)*p)) {
+        p++;
+    }
+    return p;
+}
+
+static void tb_handle_line(char *line)
+{
+    char *cmd = tb_skip_spaces(line);
+    char *arg = cmd;
+    while (*arg != '\0' && !isspace((unsigned char)*arg)) {
+        arg++;
+    }
+    if (*arg != '\0') {
+        *arg++ = '\0';
+    }
+    arg = tb_skip_spaces(arg);
+
+    if (cmd[0] == '\0') {
+        return;
+    } else if (strcmp(cmd, "help") == 0 || strcmp(cmd, "?") == 0) {
+        tb_print_help();
+    } else if (strcmp(cmd, "status") == 0) {
+        tb_print_status();
+    } else if (strcmp(cmd, "stop") == 0) {
+        tb_stop();
+        printf("ok stopped\n");
+    } else if (strcmp(cmd, "gray16") == 0 ||
+               strcmp(cmd, "counter16") == 0 ||
+               strcmp(cmd, "counter8") == 0) {
+        char *end = NULL;
+        uint32_t hz = (uint32_t)strtoul(arg, &end, 0);
+        if (arg == end || hz == 0U) {
+            printf("error invalid frequency\n");
+            return;
+        }
+        tb_pattern_t pattern = TB_PATTERN_COUNTER8;
+        if (strcmp(cmd, "gray16") == 0) {
+            pattern = TB_PATTERN_GRAY16;
+        } else if (strcmp(cmd, "counter16") == 0) {
+            pattern = TB_PATTERN_COUNTER16;
+        }
+        esp_err_t ret = tb_start(pattern, hz);
+        if (ret == ESP_OK) {
+            printf("ok started pattern=%s frequency_hz=%" PRIu32
+                   " payload_bytes=%u\n",
+                   tb_pattern_name(pattern), hz, (unsigned)s_payload_bytes);
+        } else {
+            printf("error start_failed ret=0x%08" PRIx32 "\n", (uint32_t)ret);
+        }
+    } else {
+        printf("error unknown command: %s\n", cmd);
+    }
+}
+
+void app_main(void)
+{
+    setvbuf(stdin, NULL, _IONBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
+
+    printf("\nESP32-P4 PARLIO TX testbench ready\n");
+    tb_print_help();
+
+    char line[128];
+    while (true) {
+        printf("tb> ");
+        fflush(stdout);
+        if (fgets(line, sizeof(line), stdin) == NULL) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            clearerr(stdin);
+            continue;
+        }
+        line[strcspn(line, "\r\n")] = '\0';
+        tb_handle_line(line);
+    }
+}

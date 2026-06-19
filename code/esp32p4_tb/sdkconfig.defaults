@@ -1,0 +1,16 @@
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_0=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_FREERTOS_HZ=1000
+
+# Use the built-in USB Serial/JTAG console on GPIO24/25. This board does not
+# need the HBProbe high-speed USB device for testbench control.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Keep the testbench independent from external RAM. Large PARLIO TX loop
+# payloads are allocated from internal DMA RAM because PSRAM loop payloads have
+# previously repeated only the first few samples on ESP32-P4.
