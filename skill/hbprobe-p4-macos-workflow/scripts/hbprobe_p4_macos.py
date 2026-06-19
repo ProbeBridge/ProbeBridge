@@ -17,6 +17,8 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+import serial
+
 
 REPO = Path(__file__).resolve().parents[3]
 HBPROBE_DIR = REPO / "code" / "hbprobe"
@@ -28,6 +30,7 @@ SDKCONFIG = HBPROBE_DIR / "sdkconfig"
 GPIO_STRAP_REG = 0x500E0038
 LP_SYSTEM_REG_SYS_CTRL_REG = 0x50110008
 LP_SYSTEM_FORCE_DOWNLOAD_BOOT_MASK = 0x00000004
+DEFAULT_TB_PORT = "/dev/cu.usbmodem11401"
 
 
 def fail(message: str, code: int = 2) -> None:
@@ -91,6 +94,49 @@ def require_hbprobe_sdkconfig() -> None:
 
 def bulk_cmd(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
     return run_print([sys.executable, str(BULK), *args], cwd=REPO, check=check)
+
+
+def tb_serial_command(port: str, command: str, read_seconds: float = 0.4,
+                      baud: int = 115200) -> str:
+    print(f"+ tb-serial {port} {command!r}", flush=True)
+    with serial.Serial() as ser:
+        ser.port = port
+        ser.baudrate = baud
+        ser.timeout = 0.05
+        ser.write_timeout = 1.0
+        ser.dtr = False
+        ser.rts = False
+        ser.open()
+        time.sleep(0.05)
+        ser.reset_input_buffer()
+        ser.write((command.strip() + "\n").encode("ascii"))
+        ser.flush()
+        deadline = time.monotonic() + max(read_seconds, 0.0)
+        out = bytearray()
+        while time.monotonic() < deadline:
+            chunk = ser.read(4096)
+            if chunk:
+                out.extend(chunk)
+            else:
+                time.sleep(0.01)
+    text = out.decode("utf-8", errors="replace")
+    if text:
+        print(text, end="" if text.endswith("\n") else "\n")
+    return text
+
+
+def tb_send_cmd(args: argparse.Namespace) -> int:
+    tb_serial_command(args.tb_port, args.command, args.read_seconds, args.baud)
+    return 0
+
+
+def tb_pattern_cmd(args: argparse.Namespace) -> int:
+    if args.pattern == "stop":
+        command = "stop"
+    else:
+        command = f"{args.pattern} {int(args.frequency_hz)}"
+    tb_serial_command(args.tb_port, command, args.read_seconds, args.baud)
+    return 0
 
 
 def status_cmd(args: argparse.Namespace) -> int:
@@ -951,6 +997,24 @@ def build_parser() -> argparse.ArgumentParser:
     flash = sub.add_parser("flash-current", help="flash current firmware and recover to app")
     flash.add_argument("--baud", type=int, default=460800)
     flash.set_defaults(func=flash_current_cmd)
+
+    tb_send = sub.add_parser("tb-send", help="send one command to the ESP32-P4 PARLIO TX testbench board")
+    tb_send.add_argument("command", help="testbench serial command, e.g. 'gray16 40000000'")
+    tb_send.add_argument("--tb-port", default=DEFAULT_TB_PORT,
+                         help=f"TX testbench USB Serial/JTAG port, default {DEFAULT_TB_PORT}")
+    tb_send.add_argument("--baud", type=int, default=115200)
+    tb_send.add_argument("--read-seconds", type=float, default=0.4)
+    tb_send.set_defaults(func=tb_send_cmd)
+
+    tb_pattern = sub.add_parser("tb-pattern", help="start/stop a known PARLIO TX testbench pattern")
+    tb_pattern.add_argument("pattern", choices=("gray16", "counter16", "counter8", "walking16", "stop"))
+    tb_pattern.add_argument("--frequency-hz", type=int, default=20_000_000,
+                            help="PARLIO TX clock/sample frequency for non-stop patterns")
+    tb_pattern.add_argument("--tb-port", default=DEFAULT_TB_PORT,
+                            help=f"TX testbench USB Serial/JTAG port, default {DEFAULT_TB_PORT}")
+    tb_pattern.add_argument("--baud", type=int, default=115200)
+    tb_pattern.add_argument("--read-seconds", type=float, default=0.4)
+    tb_pattern.set_defaults(func=tb_pattern_cmd)
 
     counter = sub.add_parser("counter12-capture", help="run safe counter12 raw-buffer capture and gap analyzer")
     counter.add_argument("--counter-hz", type=int, default=1_000_000)

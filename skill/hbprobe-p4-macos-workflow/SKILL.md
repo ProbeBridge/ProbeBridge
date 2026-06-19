@@ -135,6 +135,18 @@ The PC-side trigger search scans decoded samples from the beginning of readback,
 but uses the firmware GPIO byte snapshot to ignore early pre-arm edges on
 periodic D15/Gray signals.
 
+Control the second ESP32-P4 PARLIO TX testbench board:
+
+```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern gray16 --frequency-hz 40000000
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern stop
+```
+
+On this macOS bench the default TX testbench USB Serial/JTAG port is
+`/dev/cu.usbmodem11401`. The TX testbench shifts PARLIO data on the rising edge
+(`PARLIO_SHIFT_EDGE_POS`), so HB LA external-clock captures from this board
+should use `--rx-clock external --rx-clk-gpio 16 --rx-sample-edge neg`.
+
 ## Interpretation Notes
 
 - `pwm-gap-check` analyzes D2/D3 rather than D0/D1 because D0 is at the 40MS/s Nyquist edge with a 20MHz source.

@@ -993,6 +993,9 @@ typedef struct {
     uint32_t direct_block_count;
     uint64_t direct_warmup_bytes;
     volatile uint64_t direct_next_block_byte;
+    uint32_t direct_next_block_idx;
+    uint32_t direct_origin_offset;
+    bool direct_origin_valid;
     volatile uint32_t direct_completed_blocks;
     volatile uint32_t direct_encoded_blocks;
     dma2d_pool_handle_t dma2d_pool;
@@ -1104,6 +1107,9 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_direct_block_count (s_prle_state.direct_block_count)
 #define s_prle_direct_warmup_bytes (s_prle_state.direct_warmup_bytes)
 #define s_prle_direct_next_block_byte (s_prle_state.direct_next_block_byte)
+#define s_prle_direct_next_block_idx (s_prle_state.direct_next_block_idx)
+#define s_prle_direct_origin_offset (s_prle_state.direct_origin_offset)
+#define s_prle_direct_origin_valid (s_prle_state.direct_origin_valid)
 #define s_prle_direct_completed_blocks (s_prle_state.direct_completed_blocks)
 #define s_prle_direct_encoded_blocks (s_prle_state.direct_encoded_blocks)
 #define s_prle_dma2d_pool (s_prle_state.dma2d_pool)
@@ -5919,11 +5925,9 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_measure_16x4_pair_u64(
 static inline uint32_t hbprobe_la_prle_direct_raw_pair(uint32_t logical_pair)
 {
     /*
-     * The direct-internal PRLE payload path currently observes the P4
-     * PARLIO/BitScrambler pair lanes rotated by one 16-bit word:
+     * Direct PARLIO payload pair lanes are observed rotated by one 16-bit word:
      * logical pair0 is in raw pair7, logical pair1 is in raw pair0, etc.
-     * Keep the frame header channel as the logical pair and only remap the
-     * source pair used by the encoder.
+     * Keep frame headers logical and remap only the source pair.
      */
     return (logical_pair + ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U)) &
            ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U);
@@ -10034,15 +10038,48 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
             s_prle_info.direct_edata_out_of_range_count++;
         }
 
+        if (!s_prle_direct_origin_valid &&
+            s_prle_direct_payload != NULL &&
+            s_prle_direct_payload_bytes != 0U &&
+            s_prle_direct_block_bytes != 0U &&
+            s_prle_direct_block_count != 0U &&
+            data_addr >= payload_addr && data_addr < payload_end) {
+            const uint32_t origin_offset =
+                (uint32_t)(data_addr - payload_addr);
+            const uint32_t block_bytes = s_prle_direct_block_bytes;
+            const uint32_t payload_bytes = s_prle_direct_payload_bytes;
+            uint32_t next_start = origin_offset;
+            if ((next_start % block_bytes) != 0U) {
+                next_start = ((next_start / block_bytes) + 1U) * block_bytes;
+                if (next_start >= payload_bytes) {
+                    next_start = 0U;
+                }
+            }
+            uint32_t next_end = next_start + block_bytes;
+            if (next_end >= payload_bytes) {
+                next_end -= payload_bytes;
+            }
+            uint32_t first_distance =
+                (next_end + payload_bytes - origin_offset) % payload_bytes;
+            if (first_distance == 0U) {
+                first_distance = payload_bytes;
+            }
+            s_prle_direct_origin_offset = origin_offset;
+            s_prle_direct_next_block_idx = next_start / block_bytes;
+            s_prle_direct_next_block_byte =
+                s_prle_direct_warmup_bytes + first_distance;
+            s_prle_direct_origin_valid = true;
+        }
+
         const uint32_t queue_start = esp_cpu_get_cycle_count();
         const uint32_t completed_before = s_prle_direct_completed_blocks;
         while (s_prle_direct_block_bytes != 0U &&
+               s_prle_direct_origin_valid &&
                s_prle_info.bytes_observed >= s_prle_direct_next_block_byte) {
-            const uint32_t block_seq =
-                (uint32_t)((s_prle_direct_next_block_byte /
-                            s_prle_direct_block_bytes) - 1ULL);
-            const uint32_t block_idx = s_prle_direct_block_count ?
-                block_seq % s_prle_direct_block_count : 0U;
+            const uint32_t block_seq = s_prle_direct_completed_blocks;
+            const uint32_t block_idx =
+                s_prle_direct_next_block_idx < s_prle_direct_block_count ?
+                s_prle_direct_next_block_idx : 0U;
             const uint32_t outstanding =
                 s_prle_direct_completed_blocks - s_prle_direct_encoded_blocks;
             if (outstanding >= s_prle_direct_block_count) {
@@ -10090,6 +10127,10 @@ static void IRAM_ATTR hbprobe_la_prle_partial_from_isr(const parlio_rx_event_dat
             uint32_t queue_depth = s_prle_direct_completed_blocks - s_prle_direct_encoded_blocks;
             if (queue_depth > s_prle_info.raw_queue_high_watermark) {
                 s_prle_info.raw_queue_high_watermark = queue_depth;
+            }
+            s_prle_direct_next_block_idx++;
+            if (s_prle_direct_next_block_idx >= s_prle_direct_block_count) {
+                s_prle_direct_next_block_idx = 0U;
             }
             s_prle_direct_next_block_byte += s_prle_direct_block_bytes;
         }
@@ -14447,6 +14488,9 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
     s_prle_direct_block_count = 0U;
     s_prle_direct_warmup_bytes = 0ULL;
     s_prle_direct_next_block_byte = 0ULL;
+    s_prle_direct_next_block_idx = 0U;
+    s_prle_direct_origin_offset = 0U;
+    s_prle_direct_origin_valid = false;
     s_prle_direct_completed_blocks = 0U;
     s_prle_direct_encoded_blocks = 0U;
 
@@ -14501,8 +14545,10 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
         s_prle_direct_warmup_bytes =
             (uint64_t)s_prle_direct_payload_bytes *
             HBPROBE_LA_PRLE_DIRECT_WARMUP_RINGS;
-        s_prle_direct_next_block_byte =
-            s_prle_direct_warmup_bytes + s_prle_direct_block_bytes;
+        s_prle_direct_next_block_byte = 0ULL;
+        s_prle_direct_next_block_idx = 0U;
+        s_prle_direct_origin_offset = 0U;
+        s_prle_direct_origin_valid = false;
         memset(s_prle_direct_payload, 0, s_prle_direct_payload_bytes);
         s_prle_frame = s_prle_static_frame;
         memset(s_prle_frame, 0, s_prle_frame_bytes);
@@ -14653,6 +14699,9 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
     s_prle_direct_block_count = 0U;
     s_prle_direct_warmup_bytes = 0ULL;
     s_prle_direct_next_block_byte = 0ULL;
+    s_prle_direct_next_block_idx = 0U;
+    s_prle_direct_origin_offset = 0U;
+    s_prle_direct_origin_valid = false;
     s_prle_direct_completed_blocks = 0U;
     s_prle_direct_encoded_blocks = 0U;
     s_prle_block_worker_stop = false;

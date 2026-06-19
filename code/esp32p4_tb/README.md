@@ -46,3 +46,20 @@ stop
 The frequency is the PARLIO TX sample/clock frequency. For `gray16` and
 `counter16`, D0 toggles at half of this frequency. `walking16` repeats a
 one-hot 16-bit lane pattern for channel mapping checks.
+
+## Clock Edge Convention
+
+The TX firmware configures PARLIO with `shift_edge = PARLIO_SHIFT_EDGE_POS`.
+ESP-IDF defines this as shifting data on the rising edge of the TX clock, so
+the LA board should sample this testbench with external RX clock negative edge.
+
+For the current two-board setup, use:
+
+```text
+TX GPIO17 -> LA GPIO16
+HB LA --rx-clock external --rx-clk-gpio 16 --rx-sample-edge neg
+```
+
+The opposite positive-edge sampling mode is useful only as a diagnostic; it
+has been observed to fail Gray16 continuity at 20MHz because it samples near
+the TX data transition.
