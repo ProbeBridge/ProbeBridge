@@ -204,16 +204,76 @@ expected_to_observed=0,1,2,3,4,5,6,7,8,9,10,11,12,14,13,13
 Positive-edge sampling does not fix 40MHz reliability and makes channel
 inference less stable than the 20MHz baseline.
 
+## 40MHz Clock-GND Twist Retest
+
+Hardware change:
+
+```text
+Added a GND wire twisted/wrapped with the TX GPIO17 -> HB GPIO16 external
+clock jumper.
+```
+
+TX:
+
+```text
+gray16 40000000 1 1
+```
+
+HB RX edge:
+
+```text
+rx_sample_edge=neg
+```
+
+Result: FAIL continuity.
+
+Capture/transport counters were clean:
+
+```text
+raw_overflow=0
+encode_overflow=0
+psram_overflow=0
+direct_overwrite_risk_count=0
+direct_edata_out_of_range_count=0
+usb_stream_submit/complete=16/16
+usb_stream_xfer_fail=0
+sorted_sequence_errors=0
+```
+
+Continuity:
+
+```text
+prle-continuity ok=0
+bad=369
+duplicates=13
+jumps=356
+gray_hamming_bad=369
+```
+
+Gray-map:
+
+```text
+ok=0
+exact=56032/65536
+transition_conflicts=17
+non_onehot=109
+expected_to_observed=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+```
+
+The added clock ground reference did not make the current 40MHz Gray16
+jumper-wire link pass. The logical channel map inferred in this run is stable,
+but sampled transitions still contain non-one-hot changes and continuity jumps.
+
 ## Conclusion
 
 The PRLE host decode and continuity validator are functional: 20MHz Gray16
 passes with perfect channel mapping and no sample continuity errors.
 
 40MHz Gray16 fails continuity while the device-side capture, encode, PSRAM, and
-USB block transport counters remain clean. Negative edge, positive edge, and
-lower TX drive all fail at 40MHz on the current jumper-wire setup. Current
-evidence points to external 40MHz timing margin or signal integrity, not PRLE
-block sequencing or decode logic.
+USB block transport counters remain clean. Negative edge, positive edge, lower
+TX drive, and a clock-GND twisted jumper all fail at 40MHz on the current
+jumper-wire setup. Current evidence points to external 40MHz timing margin or
+signal integrity, not PRLE block sequencing or decode logic.
 
 ## Next Step
 
