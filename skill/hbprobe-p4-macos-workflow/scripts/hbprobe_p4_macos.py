@@ -22,6 +22,7 @@ from serial.tools import list_ports
 
 REPO = Path(__file__).resolve().parents[3]
 HBPROBE_DIR = REPO / "code" / "hbprobe"
+TB_DIR = REPO / "code" / "esp32p4_tb"
 BULK = HBPROBE_DIR / "tools" / "hbprobe_bulk.py"
 COUNTER_ANALYZER = REPO / "skill" / "la_counter_gap_analyze.py"
 IDF_EXPORT = Path("/Users/franklong/esp/esp-idf/export.sh")
@@ -195,6 +196,14 @@ def tb_pattern_cmd(args: argparse.Namespace) -> int:
             command += f" {int(args.data_drive)} {int(clk_drive)}"
     tb_serial_command(resolve_tb_port(args.tb_port), command,
                       args.read_seconds, args.baud)
+    return 0
+
+
+def tb_flash_current_cmd(args: argparse.Namespace) -> int:
+    port = resolve_tb_port(args.tb_port)
+    run_idf_shell("idf.py build", cwd=TB_DIR)
+    run_idf_shell(f"idf.py -p {shlex.quote(port)} flash", cwd=TB_DIR)
+    tb_serial_command(port, "status", args.read_seconds, args.baud)
     return 0
 
 
@@ -1090,6 +1099,14 @@ def build_parser() -> argparse.ArgumentParser:
     tb_pattern.add_argument("--baud", type=int, default=115200)
     tb_pattern.add_argument("--read-seconds", type=float, default=0.4)
     tb_pattern.set_defaults(func=tb_pattern_cmd)
+
+    tb_flash = sub.add_parser("tb-flash-current",
+                              help="build and flash the ESP32-P4 PARLIO TX testbench board")
+    tb_flash.add_argument("--tb-port",
+                          help="TX testbench USB Serial/JTAG port; required unless HB_P4_TB_PORT is set")
+    tb_flash.add_argument("--baud", type=int, default=115200)
+    tb_flash.add_argument("--read-seconds", type=float, default=0.8)
+    tb_flash.set_defaults(func=tb_flash_current_cmd)
 
     counter = sub.add_parser("counter12-capture", help="run safe counter12 raw-buffer capture and gap analyzer")
     counter.add_argument("--counter-hz", type=int, default=1_000_000)

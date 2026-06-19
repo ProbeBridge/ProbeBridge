@@ -139,6 +139,7 @@ periodic D15/Gray signals.
 Control the second ESP32-P4 PARLIO TX testbench board:
 
 ```bash
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-flash-current
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern gray16 --frequency-hz 40000000
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern stop
 ```
@@ -148,6 +149,9 @@ reset or reconnect. The workflow resolves it by serial `30:ED:A0:E3:10:EF`
 unless `HB_P4_TB_SERIAL` or `HB_P4_TB_PORT` is set. The TX testbench shifts PARLIO data on the rising edge
 (`PARLIO_SHIFT_EDGE_POS`), so HB LA external-clock captures from this board
 should use `--rx-clock external --rx-clk-gpio 16 --rx-sample-edge neg`.
+The current testbench firmware starts `counter16 10000000` automatically on
+boot, so HBView/device-option checks have a stable low-speed 16-bit counter
+source without sending a separate serial command.
 
 ## Interpretation Notes
 

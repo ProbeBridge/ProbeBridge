@@ -31,7 +31,8 @@ Connect the TX board to the LA board:
 
 ## Serial Commands
 
-Open the TX board USB Serial/JTAG port and type:
+On boot the TX board starts a continuous 10MHz `counter16` stream by default.
+Open the TX board USB Serial/JTAG port to check status or override it:
 
 ```text
 help

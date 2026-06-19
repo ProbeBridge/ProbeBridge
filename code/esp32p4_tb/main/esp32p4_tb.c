@@ -22,6 +22,8 @@
 #define TB_CACHE_LINE_SIZE 64U
 #define TB_TX_CLK_GPIO GPIO_NUM_17
 #define TB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
+#define TB_DEFAULT_PATTERN TB_PATTERN_COUNTER16
+#define TB_DEFAULT_FREQUENCY_HZ 10000000U
 
 typedef enum {
     TB_PATTERN_NONE = 0,
@@ -417,6 +419,18 @@ void app_main(void)
 
     printf("\nESP32-P4 PARLIO TX testbench ready\n");
     tb_print_help();
+    esp_err_t ret = tb_start(TB_DEFAULT_PATTERN, TB_DEFAULT_FREQUENCY_HZ);
+    if (ret == ESP_OK) {
+        printf("default started pattern=%s frequency_hz=%" PRIu32
+               " payload_bytes=%u data_drive=%d clk_drive=%d\n",
+               tb_pattern_name(TB_DEFAULT_PATTERN),
+               (uint32_t)TB_DEFAULT_FREQUENCY_HZ,
+               (unsigned)s_payload_bytes,
+               (int)s_data_drive_cap,
+               (int)s_clk_drive_cap);
+    } else {
+        printf("default start_failed ret=0x%08" PRIx32 "\n", (uint32_t)ret);
+    }
     printf("tb> ");
     fflush(stdout);
 
