@@ -1666,10 +1666,7 @@ def read_prle_usb_stream_once(dev, endpoints, chunk_size, timeout_ms):
 
 def update_prle_stream_block_stats(stats, ep, data):
     stats["bytes"] += len(data)
-    stats["reads"] += 1
     stats["by_ep"][ep] = stats["by_ep"].get(ep, 0) + len(data)
-    if len(data) < stats["block_bytes"]:
-        stats["short_reads"] += 1
     header_size = struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)
     if len(data) < header_size:
         stats["bad_headers"] += 1
@@ -1679,20 +1676,46 @@ def update_prle_stream_block_stats(stats, ep, data):
     except RuntimeError:
         stats["bad_headers"] += 1
         return
+    header_bytes = int(header["header_bytes"])
+    block_bytes = int(header["block_bytes"])
+    payload_bytes = int(header["payload_bytes"])
+    logical_len = header_bytes + payload_bytes
+    if (header_bytes < header_size or block_bytes < header_bytes or
+            payload_bytes > block_bytes - header_bytes):
+        stats["invalid_payload_lengths"] += 1
+        return
+    if logical_len > len(data):
+        stats["payload_short_blocks"] += 1
+        return
+    if len(data) > logical_len:
+        stats["payload_extra_bytes"] += len(data) - logical_len
+    stats["payload_complete_blocks"] += 1
     sequence = header["sequence"]
+    if stats.get("require_sequence_zero") and not stats.get("sequence_started"):
+        if sequence != 0:
+            stats["stale_initial_sequences"] += 1
+            return
+        stats["sequence_started"] = True
+    elif not stats.get("sequence_started"):
+        stats["sequence_started"] = True
+    if (stats["last_sequence"] is not None and
+            sequence > stats["last_sequence"] + stats["stale_future_sequence_gap"]):
+        stats["stale_future_sequences"] += 1
+        return
     if stats["last_sequence"] is not None and sequence != stats["last_sequence"] + 1:
         stats["sequence_errors"] += 1
     stats["last_sequence"] = sequence
     stats["blocks"] += 1
-    stats["payload_bytes"] += int(header["payload_bytes"])
+    stats["payload_bytes"] += payload_bytes
     if stats.get("capture_blocks"):
         if sequence in stats["blocks_by_sequence"]:
             stats["duplicate_sequences"] += 1
-        stats["blocks_by_sequence"][sequence] = bytes(data)
+        stats["blocks_by_sequence"][sequence] = bytes(data[:logical_len])
 
 
 def update_prle_stream_stats(stats, ep, data):
     if not stats.get("reassemble_blocks"):
+        stats["reads"] += 1
         update_prle_stream_block_stats(stats, ep, data)
         return
     stats["chunk_reads"] = stats.get("chunk_reads", 0) + 1
@@ -1700,10 +1723,41 @@ def update_prle_stream_stats(stats, ep, data):
     buffers = stats.setdefault("reassembly_by_ep", {})
     buf = buffers.setdefault(ep, bytearray())
     buf.extend(data)
-    block_bytes = int(stats["block_bytes"])
-    while len(buf) >= block_bytes:
-        block = bytes(buf[:block_bytes])
-        del buf[:block_bytes]
+    header_size = struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)
+    magic = struct.pack("<I", LA_PRLE_BLOCK_HEADER_MAGIC)
+    while len(buf) >= header_size:
+        if buf[:4] != magic:
+            next_magic = buf.find(magic, 1)
+            if next_magic < 0:
+                drop = max(0, len(buf) - (len(magic) - 1))
+                if drop:
+                    del buf[:drop]
+                    stats["bad_headers"] += 1
+                break
+            del buf[:next_magic]
+            stats["bad_headers"] += 1
+            if len(buf) < header_size:
+                break
+        try:
+            header = decode_la_prle_block_header(buf[:header_size])
+        except RuntimeError:
+            del buf[0]
+            stats["bad_headers"] += 1
+            continue
+        header_bytes = int(header["header_bytes"])
+        block_bytes = int(header["block_bytes"])
+        payload_bytes = int(header["payload_bytes"])
+        logical_len = header_bytes + payload_bytes
+        if (header_bytes < header_size or block_bytes < header_bytes or
+                payload_bytes > block_bytes - header_bytes or logical_len <= 0):
+            del buf[0]
+            stats["invalid_payload_lengths"] += 1
+            continue
+        if len(buf) < logical_len:
+            break
+        block = bytes(buf[:logical_len])
+        del buf[:logical_len]
+        stats["reads"] += 1
         update_prle_stream_block_stats(stats, ep, block)
 
 
@@ -1716,7 +1770,7 @@ def finalize_prle_stream_stats(stats):
         stats["sorted_sequence_errors"] = 0
         return
     errors = 0
-    expected = sequences[0]
+    expected = 0 if stats.get("expect_sequence_zero") else sequences[0]
     for sequence in sequences:
         if sequence != expected:
             errors += 1
@@ -3254,6 +3308,16 @@ def la_parlio_rle_psram_bench(args):
                 "bad_headers": 0,
                 "sequence_errors": 0,
                 "short_reads": 0,
+                "payload_complete_blocks": 0,
+                "payload_short_blocks": 0,
+                "payload_extra_bytes": 0,
+                "invalid_payload_lengths": 0,
+                "stale_initial_sequences": 0,
+                "stale_future_sequences": 0,
+                "stale_future_sequence_gap": 1024,
+                "require_sequence_zero": False,
+                "expect_sequence_zero": True,
+                "sequence_started": False,
                 "last_sequence": None,
                 "block_bytes": int(args.stream_chunk_size),
                 "by_ep": {},
@@ -3261,7 +3325,7 @@ def la_parlio_rle_psram_bench(args):
                 "blocks_by_sequence": {},
                 "duplicate_sequences": 0,
                 "sorted_sequence_errors": 0,
-                "reassemble_blocks": False,
+                "reassemble_blocks": True,
                 "reassembly_by_ep": {},
                 "reassembly_pending_bytes": 0,
                 "chunk_reads": 0,
@@ -3270,7 +3334,7 @@ def la_parlio_rle_psram_bench(args):
                 "async_completed_by_ep": {},
                 "async_errors": {},
             }
-            if args.prle_async_stream:
+            if args.prle_async_stream and not args.stream_after_stop:
                 async_depth = args.async_depth if args.async_depth > 0 else 4
                 async_reader = PrleAsyncStreamReader(
                     stream_eps, int(args.stream_chunk_size),
@@ -3332,6 +3396,12 @@ def la_parlio_rle_psram_bench(args):
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
 
     if stream_requested and args.stream_after_stop and not stream_started:
+        if args.prle_async_stream and stream_stats is not None and async_reader is None:
+            async_depth = args.async_depth if args.async_depth > 0 else 4
+            async_reader = PrleAsyncStreamReader(
+                stream_eps, int(args.stream_chunk_size),
+                int(args.stream_timeout_ms), async_depth, stream_stats)
+            async_reader.start()
         ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
                                   fake_complete=bool(args.fake_usb_stream))
         stream_start = time.perf_counter()
@@ -3699,6 +3769,12 @@ def la_parlio_rle_psram_bench(args):
             f"payload_bytes={stream_stats['payload_bytes']}",
             f"short_reads={stream_stats['short_reads']}",
             f"bad_headers={stream_stats['bad_headers']}",
+            f"payload_complete={stream_stats['payload_complete_blocks']}",
+            f"payload_short={stream_stats['payload_short_blocks']}",
+            f"payload_extra_bytes={stream_stats['payload_extra_bytes']}",
+            f"invalid_lengths={stream_stats['invalid_payload_lengths']}",
+            f"stale_initial={stream_stats['stale_initial_sequences']}",
+            f"stale_future={stream_stats['stale_future_sequences']}",
             f"sequence_errors={stream_stats['sequence_errors']}",
             f"sorted_sequence_errors={stream_stats['sorted_sequence_errors']}",
             f"duplicates={stream_stats['duplicate_sequences']}",

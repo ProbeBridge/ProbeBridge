@@ -1327,6 +1327,7 @@ static void hbprobe_la_ep_in_bench_sync_task(void *arg);
 static void hbprobe_la_ep_in_bench_submit_next(void);
 static void hbprobe_la_ep_in_bench_release_buffers(void);
 static uint8_t hbprobe_la_ep_in_bench_ep_addr(uint32_t slot);
+static void hbprobe_la_reopen_la_in_endpoint(uint8_t ep_addr);
 static bool hbprobe_la_prle_usb_stream_submit_next(void);
 static void hbprobe_la_prle_usb_stream_kick(void);
 static void hbprobe_la_prle_usb_stream_task(void *arg);
@@ -2311,6 +2312,45 @@ static bool hbprobe_la_ep_in_bench_ring_source(void)
     return s_ep_in_bench_source_mode == HBPROBE_LA_EP_IN_BENCH_SOURCE_PSRAM_RING;
 }
 
+static void hbprobe_la_ep_in_bench_recover_stale_inflight(void)
+{
+    if (s_ep_in_bench_active || !s_ep_in_bench_in_flight) {
+        return;
+    }
+
+    uint32_t stale = 0U;
+    portENTER_CRITICAL(&s_la_state_lock);
+    for (uint32_t slot = 0; slot < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; slot++) {
+        if (!s_ep_in_bench_ep_in_flight[slot]) {
+            continue;
+        }
+        stale++;
+        const uint32_t block = s_ep_in_bench_inflight_block[slot];
+        if (hbprobe_la_ep_in_bench_ring_source() &&
+            s_ep_in_bench_block_state != NULL &&
+            block < s_ep_in_bench_block_count &&
+            s_ep_in_bench_block_state[block] ==
+            HBPROBE_LA_EP_IN_BENCH_BLOCK_IN_FLIGHT) {
+            s_ep_in_bench_block_state[block] = HBPROBE_LA_EP_IN_BENCH_BLOCK_FREE;
+            s_ep_in_bench_ring_free_blocks++;
+            if (s_ep_in_bench_ring_inflight_blocks > 0U) {
+                s_ep_in_bench_ring_inflight_blocks--;
+            }
+        }
+        s_ep_in_bench_ep_in_flight[slot] = false;
+        s_ep_in_bench_inflight_block[slot] = UINT32_MAX;
+    }
+    s_ep_in_bench_in_flight = false;
+    s_ep_in_bench_stale_complete_count += stale;
+    s_ep_in_bench_last_error = (uint32_t)ESP_ERR_INVALID_STATE;
+    portEXIT_CRITICAL(&s_la_state_lock);
+
+    for (uint32_t slot = 0; slot < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; slot++) {
+        hbprobe_la_reopen_la_in_endpoint(hbprobe_la_ep_in_bench_ep_addr(slot));
+    }
+    hbprobe_la_ep_in_bench_release_buffers();
+}
+
 static void hbprobe_la_ep_in_bench_reset_counters(void)
 {
     s_ep_in_bench_synced_blocks = 0;
@@ -2345,6 +2385,7 @@ static void hbprobe_la_ep_in_bench_reset_counters(void)
 
 static esp_err_t hbprobe_la_ep_in_bench_config(uint32_t selector, uint32_t value)
 {
+    hbprobe_la_ep_in_bench_recover_stale_inflight();
     if (s_ep_in_bench_active || s_ep_in_bench_in_flight || s_active) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -14682,6 +14723,7 @@ static esp_err_t hbprobe_la_session_start_prepare(bool stop_pattern_sources,
 
     hbprobe_la_gpio_trigger_disarm(true);
     hbprobe_la_ep_in_bench_stop();
+    hbprobe_la_ep_in_bench_recover_stale_inflight();
     ESP_RETURN_ON_ERROR(hbprobe_la_prle_usb_stream_stop_and_recover(100U),
                         TAG, "recover PRLE USB stream failed");
     if (stop_pattern_sources) {
