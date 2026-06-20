@@ -3833,10 +3833,13 @@ def la_parlio_rle_psram_bench(args):
                     sample_offset=0,
                 )
             if args.validate_prle_continuity:
+                counter_mask = resolve_counter_mask(args, prle_channel_map)
                 prle_continuity_info = validate_prle_continuity_words(
                     words,
                     args.counter_kind,
                     discard_samples=max(0, int(args.discard_samples)),
+                    bit_mask=counter_mask,
+                    max_repeat=max(1, int(args.counter_max_repeat)),
                 )
                 prle_continuity_frame_errors = annotate_prle_continuity_errors(
                     prle_continuity_info,
@@ -4213,6 +4216,10 @@ def la_parlio_rle_psram_bench(args):
                 "prle-continuity:",
                 f"kind={prle_continuity_info['kind']}",
                 f"ok={int(prle_continuity_info['ok'])}",
+                f"mask=0x{int(prle_continuity_info.get('bit_mask', 0xffff)):04x}",
+                f"low_contiguous={int(bool(prle_continuity_info.get('low_contiguous')))}",
+                f"width={int(prle_continuity_info.get('low_contiguous_width') or 0)}",
+                f"max_repeat={int(prle_continuity_info.get('max_repeat') or 1)}",
                 f"samples={prle_continuity_info['total_samples']}",
                 f"checked={prle_continuity_info['checked_samples']}",
                 f"bad={prle_continuity_info['bad_count']}",
@@ -4222,6 +4229,7 @@ def la_parlio_rle_psram_bench(args):
                 f"binary_step_bad={prle_continuity_info.get('binary_step_bad_count', 0)}",
                 f"transition_mask=0x{prle_continuity_info['transition_mask']:04x}",
                 f"missing_required=0x{prle_continuity_info['missing_required_transition_mask']:04x}",
+                f"masked_moved={int(bool(prle_continuity_info.get('all_masked_channels_moved')))}",
                 f"preview={','.join(prle_continuity_info['preview_hex'][:8])}",
             )
             if prle_continuity_frame_errors:
@@ -5514,9 +5522,30 @@ def required_counter_transition_mask(checked_samples):
     return required
 
 
-def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=16):
+def low_contiguous_mask_width(bit_mask):
+    bit_mask &= 0xFFFF
+    if bit_mask == 0:
+        return 0
+    if bit_mask & (bit_mask + 1):
+        return None
+    return bit_mask.bit_count()
+
+
+def counter_required_transition_mask(checked_samples, bit_mask=0xFFFF):
+    return required_counter_transition_mask(checked_samples) & (bit_mask & 0xFFFF)
+
+
+def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=16,
+                           bit_mask=0xFFFF, max_repeat=1):
     if kind not in ("counter16", "gray16"):
         raise ValueError(f"unsupported counter validation kind: {kind}")
+    bit_mask &= 0xFFFF
+    if bit_mask == 0:
+        bit_mask = 0xFFFF
+    low_width = low_contiguous_mask_width(bit_mask)
+    low_contiguous = low_width is not None
+    if kind == "gray16" and bit_mask != 0xFFFF:
+        raise ValueError("masked gray16 continuity validation is not supported")
     prev_word = None
     prev_binary = None
     total_samples = 0
@@ -5528,9 +5557,11 @@ def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=
     transition_mask = 0
     errors = []
     preview = []
+    repeat_count = 1
+    max_repeat = max(1, int(max_repeat))
 
     for word in words:
-        word &= 0xFFFF
+        word &= bit_mask
         if len(preview) < 16:
             preview.append(word)
         binary = gray16_to_binary(word) if kind == "gray16" else word
@@ -5540,20 +5571,28 @@ def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=
             prev_binary = None
             continue
         if prev_binary is not None:
-            step = (binary - prev_binary) & 0xFFFF
+            step_mask = bit_mask if low_contiguous else 0xFFFF
+            step = (binary - prev_binary) & step_mask
             gray_hamming = (word ^ prev_word).bit_count()
-            transition_mask |= (word ^ prev_word) & 0xFFFF
+            transition_mask |= (word ^ prev_word) & bit_mask
             checked += 1
-            bad = step != 1
+            bad = False
+            if low_contiguous:
+                if step == 0:
+                    duplicate_count += 1
+                    repeat_count += 1
+                    bad = repeat_count > max_repeat
+                elif step == 1:
+                    repeat_count = 1
+                else:
+                    jump_count += 1
+                    repeat_count = 1
+                    bad = True
             if kind == "gray16" and gray_hamming != 1:
                 gray_hamming_bad_count += 1
                 bad = True
             if bad:
                 bad_count += 1
-                if step == 0:
-                    duplicate_count += 1
-                else:
-                    jump_count += 1
                 if len(errors) < max_reported_errors:
                     errors.append({
                         "sample_index": total_samples,
@@ -5563,15 +5602,20 @@ def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=
                         "binary": binary,
                         "step": step,
                         "gray_hamming": gray_hamming,
+                        "repeat_count": repeat_count,
                     })
         prev_word = word
         prev_binary = binary
         total_samples += 1
 
-    required_mask = required_counter_transition_mask(checked)
+    required_mask = counter_required_transition_mask(checked, bit_mask)
     missing_required_mask = required_mask & ~transition_mask
     return {
         "kind": kind,
+        "bit_mask": bit_mask,
+        "low_contiguous": bool(low_contiguous),
+        "low_contiguous_width": int(low_width or 0),
+        "max_repeat": max_repeat,
         "discard_samples": int(discard_samples),
         "total_samples": total_samples,
         "checked_samples": checked,
@@ -5583,18 +5627,23 @@ def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=
         "required_transition_mask": required_mask,
         "missing_required_transition_mask": missing_required_mask,
         "all_16_channels_moved": (transition_mask & 0xFFFF) == 0xFFFF,
+        "all_masked_channels_moved": (transition_mask & bit_mask) == bit_mask,
         "preview_hex": [f"0x{value:04x}" for value in preview],
         "errors": errors,
-        "ok": bad_count == 0 and missing_required_mask == 0 and checked > 0,
+        "ok": bool(low_contiguous) and bad_count == 0 and
+              missing_required_mask == 0 and checked > 0,
     }
 
 
 def validate_prle_continuity_words(words, kind, discard_samples=16,
-                                   max_reported_errors=16):
+                                   max_reported_errors=16, bit_mask=0xFFFF,
+                                   max_repeat=1):
     if kind == "counter16":
         return validate_counter_words(
             words, kind, discard_samples=discard_samples,
-            max_reported_errors=max_reported_errors)
+            max_reported_errors=max_reported_errors,
+            bit_mask=bit_mask,
+            max_repeat=max_repeat)
     if kind != "gray16":
         raise ValueError(f"unsupported PRLE continuity kind: {kind}")
 
@@ -5667,6 +5716,33 @@ def validate_prle_continuity_words(words, kind, discard_samples=16,
         "errors": errors,
         "ok": gray_hamming_bad_count == 0 and missing_required_mask == 0 and checked > 0,
     }
+
+
+def parse_counter_mask(value):
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text or text == "auto":
+        return None
+    return int(text, 0) & 0xFFFF
+
+
+def prle_counter_mask_from_channel_map(channel_map):
+    if not channel_map:
+        return 0xFFFF
+    mask = int(channel_map.get("resolved_enabled_mask") or 0)
+    if mask == 0:
+        mask = int(channel_map.get("valid_logical_mask") or 0)
+    return (mask & 0xFFFF) or 0xFFFF
+
+
+def resolve_counter_mask(args, channel_map=None):
+    explicit = parse_counter_mask(getattr(args, "counter_mask", None))
+    if explicit is not None:
+        return explicit or 0xFFFF
+    if channel_map is not None:
+        return prle_counter_mask_from_channel_map(channel_map)
+    return 0xFFFF
 
 
 def annotate_prle_continuity_errors(continuity_info, frame_infos):
@@ -6577,6 +6653,8 @@ def la_validate_counter(args):
         iter_16x4_group_major_words(raw),
         kind,
         discard_samples=max(0, int(args.discard_samples)),
+        bit_mask=resolve_counter_mask(args),
+        max_repeat=max(1, int(args.counter_max_repeat)),
     )
     status = result.get("status", {})
     status_ok = (
@@ -6622,6 +6700,9 @@ def la_validate_counter(args):
         f"kind={kind}",
         f"sample_rate={sample_rate_hz}",
         f"counter_d0_hz={sample_rate_hz // 2}",
+        f"mask=0x{int(validation.get('bit_mask', 0xffff)):04x}",
+        f"low_contiguous={int(bool(validation.get('low_contiguous')))}",
+        f"max_repeat={int(validation.get('max_repeat') or 1)}",
         f"target_bytes={target_bytes}",
         f"raw_bytes={len(raw)}",
         f"samples={validation['total_samples']}",
@@ -8310,6 +8391,10 @@ def main():
                         help="hardware pattern source for GPIO26..29")
     parser.add_argument("--counter-kind", choices=("gray16", "counter16"), default="gray16",
                         help="counter source kind for la-validate-counter")
+    parser.add_argument("--counter-mask", default="auto",
+                        help="counter validation bit mask, e.g. 0x007f; auto uses PRLE enabled channel mask")
+    parser.add_argument("--counter-max-repeat", type=int, default=1,
+                        help="maximum allowed consecutive identical counter samples")
     parser.add_argument("--validate-rx-sample-edge", choices=("pos", "neg"), default="pos",
                         help="external RX sample edge used by la-validate-counter")
     parser.add_argument("--uart-baud", type=int, default=115200,
