@@ -122,6 +122,7 @@ REQ_LA_PRLE_BENCH_READ = 0x65
 REQ_LA_PRLE_STREAM_START = 0x66
 REQ_LA_PRLE_STREAM_STOP = 0x67
 REQ_LA_RAW_MEM_SET_CLOCK = 0x68
+REQ_LA_PRLE_CHANNEL_MAP = 0x69
 
 MODE_IDLE = 0
 MODE_SINK = 1
@@ -224,6 +225,8 @@ LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
 LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 240) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
+LA_PRLE_CHANNEL_MAP_FMT = "<IHH" + ("I" * 11) + "16B16B"
+LA_PRLE_CHANNEL_MAP_MAGIC = 0x504D414C
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
 LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
@@ -363,6 +366,14 @@ LA_PRLE_BENCH_KEYS = (
     "encoded_bytes_per_sec", "written_bytes_per_sec",
     "usb_stream_bytes_submitted", "usb_stream_bytes_completed",
     "usb_stream_bytes_per_sec",
+)
+
+LA_PRLE_CHANNEL_MAP_KEYS = (
+    "magic", "version", "size", "map_version", "flags", "error",
+    "requested_enabled_mask", "requested_raw_mask",
+    "resolved_enabled_mask", "resolved_raw_mask",
+    "valid_logical_mask", "padding_logical_mask",
+    "active_channels", "raw_pair_mask",
 )
 LA_EP_IN_BENCH_SOURCES = {
     "psram": 0,
@@ -1234,6 +1245,20 @@ def ctrl_la_prle_bench_status(dev, timeout_ms=None):
     return dict(zip(LA_PRLE_BENCH_KEYS, values))
 
 
+def ctrl_la_prle_channel_map(dev, timeout_ms=None):
+    size = struct.calcsize(LA_PRLE_CHANNEL_MAP_FMT)
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_PRLE_CHANNEL_MAP,
+                                  0, 0, size, timeout_ms))
+    values = struct.unpack(LA_PRLE_CHANNEL_MAP_FMT, raw)
+    if values[0] != LA_PRLE_CHANNEL_MAP_MAGIC:
+        raise RuntimeError("bad LA PRLE channel map magic")
+    base = len(LA_PRLE_CHANNEL_MAP_KEYS)
+    out = dict(zip(LA_PRLE_CHANNEL_MAP_KEYS, values[:base]))
+    out["logical_to_physical"] = list(values[base:base + 16])
+    out["physical_to_logical"] = list(values[base + 16:base + 32])
+    return out
+
+
 def ctrl_la_prle_bench_read(dev, offset, length, timeout_ms=None):
     out = bytearray()
     pos = int(offset)
@@ -1317,24 +1342,54 @@ def prle_parse_channel_mask(value, active_channels):
     return mask & active_mask
 
 
+def prle_parse_physical_channel_mask(value, *, name, default_mask=0):
+    value = (value or "").strip()
+    if not value:
+        return int(default_mask) & 0xFFFF
+    if value.lower().startswith("0x"):
+        return int(value, 0) & 0xFFFF
+    mask = 0
+    for token in value.split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            ch = int(token, 0)
+        except ValueError as exc:
+            raise SystemExit(f"invalid {name} entry: {token!r}") from exc
+        if ch < 0 or ch >= 16:
+            raise SystemExit(f"{name} entry {ch} outside physical D0..D15")
+        mask |= 1 << ch
+    return mask & 0xFFFF
+
+
+def prle_default_enabled_mask(active_channels):
+    active_channels = max(0, min(int(active_channels), 16))
+    return (1 << active_channels) - 1 if active_channels else 0
+
+
 def prle_channel_policy_requested(args):
-    return bool((getattr(args, "raw_channels", "") or "").strip())
+    return bool((getattr(args, "raw_channels", "") or "").strip() or
+                (getattr(args, "enabled_channels", "") or "").strip())
 
 
-def prle_pair_policy_from_raw_channels(args, active_channels):
+def prle_physical_channel_policy(args, active_channels):
     active_channels = max(2, min(int(active_channels), 16))
-    raw_channel_mask = prle_parse_channel_mask(
-        getattr(args, "raw_channels", ""), active_channels)
-    raw_pair_mask = 0
-    active_pairs = prle_active_pair_count(active_channels)
-    for ch in range(active_channels):
-        if raw_channel_mask & (1 << ch):
-            raw_pair_mask |= 1 << (ch // 2)
-    all_mask = (1 << active_pairs) - 1
+    enabled_mask = prle_parse_physical_channel_mask(
+        getattr(args, "enabled_channels", ""),
+        name="--enabled-channels",
+        default_mask=prle_default_enabled_mask(active_channels),
+    )
+    if enabled_mask == 0:
+        raise SystemExit("--enabled-channels resolved to an empty channel set")
+    raw_channel_mask = prle_parse_physical_channel_mask(
+        getattr(args, "raw_channels", ""),
+        name="--raw-channels",
+        default_mask=0,
+    ) & enabled_mask
     return {
+        "enabled_channel_mask": enabled_mask,
         "raw_channel_mask": raw_channel_mask,
-        "raw_mask": raw_pair_mask & all_mask,
-        "mix_mask": all_mask & ~raw_pair_mask,
     }
 
 
@@ -1416,13 +1471,15 @@ def prle_product_pair_policy_decision(args, active_channels=None):
     user_policy = prle_user_pair_policy_requested(args)
     if user_policy:
         if prle_channel_policy_requested(args):
-            channel_policy = prle_pair_policy_from_raw_channels(args, active_channels)
-            raw_mask = channel_policy["raw_mask"]
+            channel_policy = prle_physical_channel_policy(args, active_channels)
+            raw_mask = 0
             raw_channel_mask = channel_policy["raw_channel_mask"]
+            enabled_channel_mask = channel_policy["enabled_channel_mask"]
             reason = "user-physical-channel-policy"
         else:
             raw_mask = parse_prle_pair_policy(args, active_channels)
             raw_channel_mask = 0
+            enabled_channel_mask = prle_default_enabled_mask(active_channels)
             reason = "user-pair-policy"
         return {
             "user_policy": True,
@@ -1431,6 +1488,7 @@ def prle_product_pair_policy_decision(args, active_channels=None):
             "raw_mask": raw_mask,
             "mix_mask": all_mask & ~raw_mask,
             "raw_channel_mask": raw_channel_mask,
+            "enabled_channel_mask": enabled_channel_mask,
             "active_channels": active_channels,
             "active_pairs": active_pairs,
             "sample_rate_hz": sample_rate_hz,
@@ -1456,6 +1514,7 @@ def prle_product_pair_policy_decision(args, active_channels=None):
         "raw_mask": raw_mask,
         "mix_mask": all_mask & ~raw_mask,
         "raw_channel_mask": 0,
+        "enabled_channel_mask": prle_default_enabled_mask(active_channels),
         "active_channels": active_channels,
         "active_pairs": active_pairs,
         "sample_rate_hz": sample_rate_hz,
@@ -1512,15 +1571,16 @@ def la_capture_config_summary(args, pair_policy=None):
     active_channels = max(2, min(int(getattr(args, "active_channels", 16)), 16))
     raw_mask = 0
     mix_mask = 0
+    enabled_channel_mask = prle_default_enabled_mask(active_channels)
     if pair_policy:
         raw_mask = int(pair_policy.get("raw_mask") or 0)
         mix_mask = int(pair_policy.get("mix_mask") or 0)
         raw_channel_mask = int(pair_policy.get("raw_channel_mask") or 0)
+        enabled_channel_mask = int(pair_policy.get("enabled_channel_mask") or enabled_channel_mask)
     else:
         if prle_channel_policy_requested(args):
-            channel_policy = prle_pair_policy_from_raw_channels(args, active_channels)
-            raw_mask = channel_policy["raw_mask"]
-            mix_mask = channel_policy["mix_mask"]
+            channel_policy = prle_physical_channel_policy(args, active_channels)
+            enabled_channel_mask = channel_policy["enabled_channel_mask"]
             raw_channel_mask = channel_policy["raw_channel_mask"]
         else:
             raw_mask = parse_prle_pair_policy(args, active_channels)
@@ -1545,10 +1605,19 @@ def la_capture_config_summary(args, pair_policy=None):
         "pair_policy": {
             "raw_mask": raw_mask,
             "mix_mask": mix_mask,
+            "enabled_channel_mask": enabled_channel_mask,
             "raw_channel_mask": raw_channel_mask,
-            "text": prle_pair_policy_text(raw_mask, active_channels),
-            "tokens": prle_pair_policy_tokens(raw_mask, active_channels),
-            "tier_40m": prle_pair_policy_40m_tier(
+            "text": (
+                "pending-device-resolve"
+                if prle_channel_policy_requested(args) and not pair_policy
+                else prle_pair_policy_text(raw_mask, active_channels)
+            ),
+            "tokens": (
+                ""
+                if prle_channel_policy_requested(args) and not pair_policy
+                else prle_pair_policy_tokens(raw_mask, active_channels)
+            ),
+            "tier_40m": None if prle_channel_policy_requested(args) and not pair_policy else prle_pair_policy_40m_tier(
                 int(getattr(args, "sample_rate_hz", 0) or 0),
                 raw_mask,
                 active_channels,
@@ -1811,32 +1880,44 @@ def parse_la_prle_pair_frame_header(data, offset, end):
     return header, frame_end
 
 
-def apply_prle_pair_byte(logic, sample_base, sample_count, pair, pair_byte):
-    even_ch = pair * 2
-    odd_ch = even_ch + 1
-    even_byte = 0 if even_ch < 8 else 1
-    odd_byte = 0 if odd_ch < 8 else 1
-    even_mask = 1 << (even_ch & 7)
-    odd_mask = 1 << (odd_ch & 7)
+def prle_logical_to_physical(channel_map, logical_ch):
+    if channel_map and 0 <= logical_ch < len(channel_map.get("logical_to_physical", [])):
+        physical = int(channel_map["logical_to_physical"][logical_ch])
+        return physical if 0 <= physical < 16 else None
+    return logical_ch if 0 <= logical_ch < 16 else None
+
+
+def apply_prle_pair_byte(logic, sample_base, sample_count, pair, pair_byte,
+                         channel_map=None):
+    even_logical = pair * 2
+    odd_logical = even_logical + 1
+    even_ch = prle_logical_to_physical(channel_map, even_logical)
+    odd_ch = prle_logical_to_physical(channel_map, odd_logical)
+    even_byte = 0 if even_ch is not None and even_ch < 8 else 1
+    odd_byte = 0 if odd_ch is not None and odd_ch < 8 else 1
+    even_mask = 1 << (even_ch & 7) if even_ch is not None else 0
+    odd_mask = 1 << (odd_ch & 7) if odd_ch is not None else 0
     for phase in range(4):
         sample = sample_base + phase
         if sample >= sample_count:
             return
         out = sample * 2
-        if pair_byte & (1 << phase):
+        if even_mask and (pair_byte & (1 << phase)):
             logic[out + even_byte] |= even_mask
-        if pair_byte & (1 << (4 + phase)):
+        if odd_mask and (pair_byte & (1 << (4 + phase))):
             logic[out + odd_byte] |= odd_mask
 
 
-def apply_prle_pair_word(logic, sample_base, sample_count, pair, value):
+def apply_prle_pair_word(logic, sample_base, sample_count, pair, value,
+                         channel_map=None):
     for group in range(8):
         pair_byte = (value >> (group * 8)) & 0xFF
         apply_prle_pair_byte(logic, sample_base + group * 4,
-                             sample_count, pair, pair_byte)
+                             sample_count, pair, pair_byte, channel_map)
 
 
-def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header):
+def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header,
+                                      channel_map=None):
     if header["encoding"] == LA_ENCODING_RAW:
         if header["aux"] != 0:
             raise RuntimeError(f"unsupported PRLE raw aux: {header['aux']}")
@@ -1847,7 +1928,7 @@ def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header
                 f"expected {expected_groups}")
         for group, pair_byte in enumerate(payload):
             apply_prle_pair_byte(logic, group * 4, sample_count, pair,
-                                 pair_byte)
+                                 pair_byte, channel_map)
         return
 
     if header["encoding"] != LA_ENCODING_WORD_RLE:
@@ -1869,7 +1950,7 @@ def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header
         run_count += 1
         for _ in range(run):
             apply_prle_pair_word(logic, word_index * 32, sample_count,
-                                 pair, value)
+                                 pair, value, channel_map)
             word_index += 1
     expected_words = (sample_count + 31) // 32
     if word_index != expected_words:
@@ -1882,7 +1963,19 @@ def decode_prle_pair_channel_to_logic(logic, sample_count, pair, payload, header
             f"header says {header['run_count']}")
 
 
-def decode_prle_pair_frame_to_sigrok_logic(frame):
+def remap_prle_logical_word_to_physical(word, channel_map):
+    if not channel_map:
+        return word & 0xFFFF
+    out = 0
+    for logical_ch in range(16):
+        if word & (1 << logical_ch):
+            physical = prle_logical_to_physical(channel_map, logical_ch)
+            if physical is not None:
+                out |= 1 << physical
+    return out & 0xFFFF
+
+
+def decode_prle_pair_frame_to_sigrok_logic(frame, channel_map=None):
     header, frame_end = parse_la_prle_pair_frame_header(frame, 0, len(frame))
     if frame_end != len(frame):
         raise RuntimeError(
@@ -1902,6 +1995,7 @@ def decode_prle_pair_frame_to_sigrok_logic(frame):
                 f"expected {sample_count}")
         logic = bytearray(sample_count * 2)
         for index, word in enumerate(samples):
+            word = remap_prle_logical_word_to_physical(word, channel_map)
             out = index * 2
             logic[out] = word & 0xFF
             logic[out + 1] = (word >> 8) & 0xFF
@@ -1922,7 +2016,7 @@ def decode_prle_pair_frame_to_sigrok_logic(frame):
             raise RuntimeError(f"invalid PRLE pair index: {pair}")
         decode_prle_pair_channel_to_logic(
             logic, sample_count, pair, frame[offset:offset + encoded_len],
-            ch_header)
+            ch_header, channel_map)
         seen_pairs |= 1 << pair
         offset += encoded_len
     expected_pairs = int(header["pair_mask"]) & 0xFF
@@ -1960,14 +2054,16 @@ def iter_prle_frames_from_block(block):
             f"{frame_index}, header says {block_header['frame_count']}")
 
 
-def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence, strict=True):
+def decode_prle_blocks_to_sigrok_logic(blocks_by_sequence, strict=True,
+                                       channel_map=None):
     frames = []
     sample_rate_hz = 0
     sample_count = 0
     for sequence in sorted(blocks_by_sequence):
         block = blocks_by_sequence[sequence]
         for block_header, frame_header, frame in iter_prle_frames_from_block(block):
-            frame_logic, decoded_header = decode_prle_pair_frame_to_sigrok_logic(frame)
+            frame_logic, decoded_header = decode_prle_pair_frame_to_sigrok_logic(
+                frame, channel_map=channel_map)
             if sample_rate_hz == 0:
                 sample_rate_hz = int(decoded_header["sample_rate_hz"])
             elif sample_rate_hz != int(decoded_header["sample_rate_hz"]):
@@ -2981,17 +3077,20 @@ def la_product_capture(args):
         "la-product-capture:",
         f"storage_bytes={la_product_storage_bytes(args)}",
         f"active_channels={args.active_channels}",
-        f"pair_policy={prle_pair_policy_text(policy['raw_mask'], args.active_channels)}",
+        f"enabled_channel_mask=0x{int(policy.get('enabled_channel_mask') or 0):04x}",
         f"raw_channel_mask=0x{int(policy.get('raw_channel_mask') or 0):04x}",
+        ("pair_policy=pending-device-resolve" if prle_channel_policy_requested(args) else
+         f"pair_policy={prle_pair_policy_text(policy['raw_mask'], args.active_channels)}"),
         f"policy_reason={policy['reason']}",
         f"mix_default_allowed={policy['mix_default_allowed']}",
         f"channel_rate={policy['channel_rate']}",
         f"trigger={args.trigger}",
     )
-    print_prle_pair_policy_guidance(
-        policy["sample_rate_hz"], policy["raw_mask"], policy["active_channels"],
-        context="product",
-    )
+    if not prle_channel_policy_requested(args):
+        print_prle_pair_policy_guidance(
+            policy["sample_rate_hz"], policy["raw_mask"], policy["active_channels"],
+            context="product",
+        )
     return la_capture_auto(args)
 
 
@@ -3060,29 +3159,40 @@ def la_parlio_rle_psram_bench(args):
     if trigger_window_requested(args) and not args.stream_usb:
         raise SystemExit("--trigger pc/gpio sample search for PRLE requires --stream-usb")
     raw_channel_mask = 0
+    enabled_channel_mask = prle_default_enabled_mask(args.active_channels)
+    physical_channel_policy = prle_channel_policy_requested(args)
     if prle_channel_policy_requested(args):
-        channel_policy = prle_pair_policy_from_raw_channels(args, args.active_channels)
-        pair_raw_mask = channel_policy["raw_mask"]
+        channel_policy = prle_physical_channel_policy(args, args.active_channels)
+        enabled_channel_mask = channel_policy["enabled_channel_mask"]
         raw_channel_mask = channel_policy["raw_channel_mask"]
+        pair_raw_mask = 0
     else:
         pair_raw_mask = parse_prle_pair_policy(args, args.active_channels)
     print(
         "prle-pair-policy:",
         f"active_channels={args.active_channels}",
-        f"pair_policy={prle_pair_policy_text(pair_raw_mask, args.active_channels)}",
-        f"raw_mask=0x{pair_raw_mask:02x}",
+        f"enabled_channel_mask=0x{enabled_channel_mask:04x}",
         f"raw_channel_mask=0x{raw_channel_mask:04x}",
-        f"mix_pairs={prle_pair_policy_mix_pair_count(pair_raw_mask, args.active_channels)}",
+        ("pair_policy=pending-device-resolve" if physical_channel_policy else
+         f"pair_policy={prle_pair_policy_text(pair_raw_mask, args.active_channels)}"),
+        f"raw_mask=0x{pair_raw_mask:02x}",
+        ("mix_pairs=pending" if physical_channel_policy else
+         f"mix_pairs={prle_pair_policy_mix_pair_count(pair_raw_mask, args.active_channels)}"),
     )
-    print_prle_pair_policy_guidance(
-        args.sample_rate_hz, pair_raw_mask, args.active_channels,
-        context="bench",
-    )
+    if not physical_channel_policy:
+        print_prle_pair_policy_guidance(
+            args.sample_rate_hz, pair_raw_mask, args.active_channels,
+            context="bench",
+        )
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
                               args.rx_sample_edge)
-    ctrl_la_prle_bench_config(dev, 1, int(args.active_channels))
+    if physical_channel_policy:
+        ctrl_la_prle_bench_config(dev, 10, enabled_channel_mask)
+        ctrl_la_prle_bench_config(dev, 11, raw_channel_mask)
+    else:
+        ctrl_la_prle_bench_config(dev, 1, int(args.active_channels))
     ctrl_la_prle_bench_config(dev, 2, psram_bytes)
     ctrl_la_prle_bench_config(dev, 3, target_bytes)
     ctrl_la_prle_bench_config(dev, 4, mode_value)
@@ -3092,8 +3202,27 @@ def la_parlio_rle_psram_bench(args):
     ctrl_la_prle_bench_config(dev, 6, 1 if args.cache_counters else 0)
     ctrl_la_prle_bench_config(dev, 7, 1 if args.prle_force_rle else 0)
     ctrl_la_prle_bench_config(dev, 8, 1 if args.prle_force_group_raw else 0)
-    ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
+    if not physical_channel_policy:
+        ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
+    prle_channel_map = ctrl_la_prle_channel_map(dev, args.timeout_ms)
+    if int(prle_channel_map.get("error") or 0):
+        raise RuntimeError(f"PRLE channel map resolve failed: 0x{int(prle_channel_map['error']):08x}")
+    pair_raw_mask = int(prle_channel_map.get("raw_pair_mask") or pair_raw_mask)
+    active_channels = int(prle_channel_map.get("active_channels") or args.active_channels)
+    print(
+        "prle-channel-map:",
+        f"version={prle_channel_map.get('map_version')}",
+        f"active_channels={active_channels}",
+        f"valid_logical=0x{int(prle_channel_map.get('valid_logical_mask') or 0):04x}",
+        f"padding_logical=0x{int(prle_channel_map.get('padding_logical_mask') or 0):04x}",
+        f"raw_pairs=0x{pair_raw_mask:02x}",
+        f"logical_to_physical={prle_channel_map.get('logical_to_physical')}",
+    )
+    print_prle_pair_policy_guidance(
+        args.sample_rate_hz, pair_raw_mask, active_channels,
+        context="bench-resolved",
+    )
 
     stream_stats = None
     stream_start = None
@@ -3256,7 +3385,8 @@ def la_parlio_rle_psram_bench(args):
                     args.infer_gray_map or trigger_window_requested(args)):
                 logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
                     stream_stats["blocks_by_sequence"],
-                    strict=not args.infer_gray_map)
+                    strict=not args.infer_gray_map,
+                    channel_map=prle_channel_map)
             if args.sr_output:
                 sample_rate = (prle_decode_info["sample_rate_hz"] or
                                int(args.sample_rate_hz))
@@ -3303,6 +3433,7 @@ def la_parlio_rle_psram_bench(args):
                     max_samples=max(64, int(args.infer_gray_map_samples)),
                 )
 
+    status["host_prle_channel_map"] = prle_channel_map
     print("la-parlio-rle-psram-stop:", status)
     print(
         "prle-summary:",
@@ -3753,24 +3884,40 @@ def la_prle_entropy_probe(args):
         raise SystemExit("--entropy-probe-bytes is too large for the current control encoding")
     psram_bytes = max(int(args.psram_buffer_bytes), la_product_storage_bytes(args))
     direct_payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
-    pair_raw_mask = parse_prle_pair_policy(args, active_channels)
+    physical_channel_policy = prle_channel_policy_requested(args)
+    if physical_channel_policy:
+        channel_policy = prle_physical_channel_policy(args, active_channels)
+        enabled_channel_mask = channel_policy["enabled_channel_mask"]
+        raw_channel_mask = channel_policy["raw_channel_mask"]
+        pair_raw_mask = 0
+    else:
+        enabled_channel_mask = prle_default_enabled_mask(active_channels)
+        raw_channel_mask = 0
+        pair_raw_mask = parse_prle_pair_policy(args, active_channels)
 
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
                               args.rx_sample_edge)
-    ctrl_la_prle_bench_config(dev, 1, active_channels)
+    if physical_channel_policy:
+        ctrl_la_prle_bench_config(dev, 10, enabled_channel_mask)
+        ctrl_la_prle_bench_config(dev, 11, raw_channel_mask)
+    else:
+        ctrl_la_prle_bench_config(dev, 1, active_channels)
     ctrl_la_prle_bench_config(dev, 2, psram_bytes)
     ctrl_la_prle_bench_config(dev, 3, target_bytes)
     ctrl_la_prle_bench_config(dev, 4, LA_PRLE_MODES["direct-internal-block"])
     ctrl_la_prle_bench_config(dev, 5, direct_payload_bytes)
     ctrl_la_prle_bench_config(dev, 7, 0)
-    ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
+    if not physical_channel_policy:
+        ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
     ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
+    status_map = ctrl_la_prle_channel_map(dev, args.timeout_ms)
 
     bytes_per_sec = max(1, la_estimated_raw_bytes_per_sec(args.sample_rate_hz))
     expected_seconds = target_bytes / bytes_per_sec
     deadline = time.monotonic() + max(expected_seconds + 2.0, 3.0)
     status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    status["host_prle_channel_map"] = status_map
     while not status.get("done") and time.monotonic() < deadline:
         time.sleep(0.01)
         status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
@@ -6075,7 +6222,9 @@ def la_capture_auto(args):
         f"channel_rate={product_pair_policy['channel_rate']}",
         f"mix_safe_channel_rate={product_pair_policy['safe_channel_rate']}",
         f"mix_safe_max_sample_rate={product_pair_policy['safe_max_sample_rate_hz']}",
-        f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}",
+        ("pair_policy=pending-device-resolve" if prle_channel_policy_requested(product_policy_args) else
+         f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}"),
+        f"enabled_channel_mask=0x{int(product_pair_policy.get('enabled_channel_mask') or 0):04x}",
         f"raw_channel_mask=0x{int(product_pair_policy.get('raw_channel_mask') or 0):04x}",
         f"sample_rate={hz3(probe_status.get('sample_rate_hz'))}",
         f"target={probe_status.get('target_bytes')}",
@@ -6237,7 +6386,9 @@ def la_capture_auto(args):
         f"reason={'prle-product-path-high-entropy' if high_entropy else 'rle-useful'}",
         f"stream_ep_count={prle_args.stream_ep_count}",
         f"target_bytes={prle_args.target_bytes}",
-        f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}",
+        ("pair_policy=pending-device-resolve" if prle_channel_policy_requested(prle_args) else
+         f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}"),
+        f"enabled_channel_mask=0x{int(product_pair_policy.get('enabled_channel_mask') or 0):04x}",
         f"raw_channel_mask=0x{int(product_pair_policy.get('raw_channel_mask') or 0):04x}",
         f"policy_reason={product_pair_policy['reason']}",
         f"prle_output={prle_args.prle_output or ''}",
@@ -7793,8 +7944,10 @@ def main():
                         help="comma-separated PRLE pair indexes forced to RAW, e.g. 2,3")
     parser.add_argument("--pair-policy", default="",
                         help="comma-separated PRLE pair policy entries mix/raw, pair0 first")
+    parser.add_argument("--enabled-channels", default="",
+                        help="comma-separated physical D channels, or hex bitmask, enabled for PRLE product capture")
     parser.add_argument("--raw-channels", default="",
-                        help="comma-separated physical D channels, or hex bitmask, forced to RAW at existing encoder-pair granularity")
+                        help="comma-separated physical D channels, or hex bitmask, requested RAW; P4 resolves runtime lane packing")
     parser.add_argument("--validate-prle-continuity", action="store_true",
                         help="decode streamed PRLE blocks and validate counter/gray sample continuity")
     parser.add_argument("--infer-gray-map", action="store_true",

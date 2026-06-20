@@ -105,6 +105,7 @@
 #define HBPROBE_REQ_LA_PRLE_STREAM_START             0x66
 #define HBPROBE_REQ_LA_PRLE_STREAM_STOP              0x67
 #define HBPROBE_REQ_LA_RAW_MEM_SET_CLOCK             0x68
+#define HBPROBE_REQ_LA_PRLE_CHANNEL_MAP              0x69
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -1123,6 +1124,27 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_prle_bench_info_t;
 
 #define HBPROBE_LA_PRLE_BENCH_MAGIC 0x4C415052u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint32_t map_version;
+    uint32_t flags;
+    uint32_t error;
+    uint32_t requested_enabled_mask;
+    uint32_t requested_raw_mask;
+    uint32_t resolved_enabled_mask;
+    uint32_t resolved_raw_mask;
+    uint32_t valid_logical_mask;
+    uint32_t padding_logical_mask;
+    uint32_t active_channels;
+    uint32_t raw_pair_mask;
+    uint8_t logical_to_physical[16];
+    uint8_t physical_to_logical[16];
+} hbprobe_la_prle_channel_map_t;
+
+#define HBPROBE_LA_PRLE_CHANNEL_MAP_MAGIC 0x504D414Cu
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

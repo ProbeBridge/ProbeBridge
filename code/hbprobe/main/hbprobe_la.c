@@ -250,6 +250,14 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
 #define HBPROBE_LA_PRLE_ENTROPY_SAMPLE_WORDS 64U
 #define HBPROBE_LA_PRLE_ENTROPY_RAW_RATIO_NUM 3U
 #define HBPROBE_LA_PRLE_ENTROPY_RAW_RATIO_DEN 4U
+#define HBPROBE_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES 120U
+#define HBPROBE_LA_PRLE_BS_IN_LOW 94U
+#define HBPROBE_LA_PRLE_BS_READ_NONE 0U
+#define HBPROBE_LA_PRLE_BS_READ_32 3U
+#define HBPROBE_LA_PRLE_BS_WRITE_NONE 0U
+#define HBPROBE_LA_PRLE_BS_WRITE_32 3U
+#define HBPROBE_LA_PRLE_BS_OPCODE_NOP 0x00C00000UL
+#define HBPROBE_LA_PRLE_BS_OPCODE_JMP_LOOP 0x0001005FUL
 #define HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL 0U
 #define HBPROBE_LA_RAW_MEM_CLOCK_EXTERNAL 1U
 #if HBPROBE_LA_PIN_PROFILE == HBPROBE_LA_PIN_PROFILE_J1_LOOPBACK_8CH_DEBUG
@@ -1012,6 +1020,22 @@ typedef struct {
     uint32_t requested_force_rle_validation;
     uint32_t requested_force_group_raw_validation;
     uint32_t requested_pair_raw_mask;
+    uint32_t requested_physical_config_valid;
+    uint32_t requested_physical_enabled_mask;
+    uint32_t requested_physical_raw_mask;
+    uint32_t resolved_map_valid;
+    uint32_t resolved_map_version;
+    uint32_t resolved_map_error;
+    uint32_t resolved_physical_enabled_mask;
+    uint32_t resolved_physical_raw_mask;
+    uint32_t resolved_valid_logical_mask;
+    uint32_t resolved_padding_logical_mask;
+    uint32_t resolved_active_channels;
+    uint32_t resolved_pair_raw_mask;
+    uint8_t resolved_logical_to_physical[HBPROBE_LA_CHANNEL_COUNT];
+    uint8_t resolved_physical_to_logical[HBPROBE_LA_CHANNEL_COUNT];
+    uint8_t runtime_bs_program[HBPROBE_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES];
+    uint32_t runtime_bs_program_valid;
     volatile bool stop_requested;
     volatile bool stop_completed;
     volatile bool encode_task_stop;
@@ -1127,6 +1151,22 @@ static hbprobe_la_prle_pair_prod_ctx_t s_prle_pair_ctx1;
 #define s_prle_requested_force_rle_validation (s_prle_state.requested_force_rle_validation)
 #define s_prle_requested_force_group_raw_validation (s_prle_state.requested_force_group_raw_validation)
 #define s_prle_requested_pair_raw_mask (s_prle_state.requested_pair_raw_mask)
+#define s_prle_requested_physical_config_valid (s_prle_state.requested_physical_config_valid)
+#define s_prle_requested_physical_enabled_mask (s_prle_state.requested_physical_enabled_mask)
+#define s_prle_requested_physical_raw_mask (s_prle_state.requested_physical_raw_mask)
+#define s_prle_resolved_map_valid (s_prle_state.resolved_map_valid)
+#define s_prle_resolved_map_version (s_prle_state.resolved_map_version)
+#define s_prle_resolved_map_error (s_prle_state.resolved_map_error)
+#define s_prle_resolved_physical_enabled_mask (s_prle_state.resolved_physical_enabled_mask)
+#define s_prle_resolved_physical_raw_mask (s_prle_state.resolved_physical_raw_mask)
+#define s_prle_resolved_valid_logical_mask (s_prle_state.resolved_valid_logical_mask)
+#define s_prle_resolved_padding_logical_mask (s_prle_state.resolved_padding_logical_mask)
+#define s_prle_resolved_active_channels (s_prle_state.resolved_active_channels)
+#define s_prle_resolved_pair_raw_mask (s_prle_state.resolved_pair_raw_mask)
+#define s_prle_resolved_logical_to_physical (s_prle_state.resolved_logical_to_physical)
+#define s_prle_resolved_physical_to_logical (s_prle_state.resolved_physical_to_logical)
+#define s_prle_runtime_bs_program (s_prle_state.runtime_bs_program)
+#define s_prle_runtime_bs_program_valid (s_prle_state.runtime_bs_program_valid)
 #define s_prle_stop_requested (s_prle_state.stop_requested)
 #define s_prle_stop_completed (s_prle_state.stop_completed)
 #define s_prle_encode_task_stop (s_prle_state.encode_task_stop)
@@ -14205,6 +14245,304 @@ static void hbprobe_la_destroy_parlio(void)
     }
 }
 
+static uint32_t hbprobe_la_prle_active_channels(void);
+
+static void hbprobe_la_prle_map_clear(void)
+{
+    s_prle_resolved_map_valid = 0U;
+    s_prle_resolved_map_error = 0U;
+    s_prle_resolved_physical_enabled_mask = 0U;
+    s_prle_resolved_physical_raw_mask = 0U;
+    s_prle_resolved_valid_logical_mask = 0U;
+    s_prle_resolved_padding_logical_mask = 0U;
+    s_prle_resolved_active_channels = 0U;
+    s_prle_resolved_pair_raw_mask = 0U;
+    s_prle_runtime_bs_program_valid = 0U;
+    memset(s_prle_resolved_logical_to_physical, 0xFF,
+           sizeof(s_prle_resolved_logical_to_physical));
+    memset(s_prle_resolved_physical_to_logical, 0xFF,
+           sizeof(s_prle_resolved_physical_to_logical));
+}
+
+static bool hbprobe_la_prle_map_append(uint8_t physical,
+                                       uint32_t *logical_index,
+                                       uint32_t *valid_mask,
+                                       uint32_t *padding_mask)
+{
+    if (*logical_index >= HBPROBE_LA_CHANNEL_COUNT) {
+        return false;
+    }
+    const uint32_t lane = *logical_index;
+    s_prle_resolved_logical_to_physical[lane] = physical;
+    if (physical < HBPROBE_LA_CHANNEL_COUNT) {
+        s_prle_resolved_physical_to_logical[physical] = (uint8_t)lane;
+        *valid_mask |= 1UL << lane;
+    } else {
+        *padding_mask |= 1UL << lane;
+    }
+    *logical_index = lane + 1U;
+    return true;
+}
+
+static bool hbprobe_la_prle_first_mask_channel(uint32_t mask, uint32_t *channel)
+{
+    for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+        if (mask & (1UL << ch)) {
+            *channel = ch;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void hbprobe_la_bs_add_bits(uint8_t *program,
+                                   uint32_t *byte_pos,
+                                   uint8_t *cur_byte,
+                                   uint32_t *bit_pos,
+                                   uint32_t value,
+                                   uint32_t bits)
+{
+    for (uint32_t i = 0; i < bits; i++) {
+        *cur_byte >>= 1;
+        if (value & 1U) {
+            *cur_byte |= 0x80U;
+        }
+        value >>= 1;
+        (*bit_pos)++;
+        if (*bit_pos == 8U) {
+            program[(*byte_pos)++] = *cur_byte;
+            *cur_byte = 0U;
+            *bit_pos = 0U;
+        }
+    }
+}
+
+static bool hbprobe_la_bs_emit_instruction(uint8_t *program,
+                                           uint32_t *byte_pos,
+                                           const uint8_t mux[32],
+                                           uint32_t opcode,
+                                           uint32_t read_width,
+                                           uint32_t write_width)
+{
+    const uint32_t start = *byte_pos;
+    uint8_t cur_byte = 0U;
+    uint32_t bit_pos = 0U;
+    for (uint32_t i = 0; i < 32U; i++) {
+        hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos,
+                               mux[i], 7U);
+    }
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos,
+                           opcode, 26U);
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos,
+                           read_width, 2U);
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos,
+                           write_width, 2U);
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
+    hbprobe_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 31U);
+    return bit_pos == 0U && (*byte_pos - start) == 36U;
+}
+
+static esp_err_t hbprobe_la_prle_build_runtime_bitscrambler(void)
+{
+    uint8_t *program = s_prle_runtime_bs_program;
+    memset(program, 0, HBPROBE_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES);
+    program[0] = 1U;  /* version */
+    program[1] = 0U;  /* hw_rev */
+    program[2] = 3U;  /* header words */
+    program[3] = 3U;  /* instruction count */
+    program[4] = 0U;  /* LUT word count LSB */
+    program[5] = 0U;
+    program[6] = 2U;  /* 32-bit LUT width encoding */
+    program[7] = 1U;  /* prefetch */
+    program[8] = 0U;  /* trailing bits LSB */
+    program[9] = 0U;
+    program[10] = 0U; /* eof_on downstream */
+    program[11] = 0U;
+
+    uint32_t byte_pos = 12U;
+    for (uint32_t inst = 0; inst < 2U; inst++) {
+        uint8_t mux[32];
+        for (uint32_t out = 0; out < 32U; out++) {
+            const uint32_t global_bit = inst * 32U + out;
+            const uint32_t logical_ch = global_bit / 4U;
+            const uint32_t phase = global_bit & 3U;
+            uint8_t physical = s_prle_resolved_logical_to_physical[logical_ch];
+            mux[out] = physical < HBPROBE_LA_CHANNEL_COUNT ?
+                (uint8_t)(phase * HBPROBE_LA_CHANNEL_COUNT + physical) :
+                (uint8_t)HBPROBE_LA_PRLE_BS_IN_LOW;
+        }
+        if (!hbprobe_la_bs_emit_instruction(program, &byte_pos, mux,
+                                            HBPROBE_LA_PRLE_BS_OPCODE_NOP,
+                                            inst == 0U ?
+                                            HBPROBE_LA_PRLE_BS_READ_NONE :
+                                            HBPROBE_LA_PRLE_BS_READ_32,
+                                            HBPROBE_LA_PRLE_BS_WRITE_32)) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+    }
+
+    uint8_t mux_low[32];
+    memset(mux_low, HBPROBE_LA_PRLE_BS_IN_LOW, sizeof(mux_low));
+    if (!hbprobe_la_bs_emit_instruction(program, &byte_pos, mux_low,
+                                        HBPROBE_LA_PRLE_BS_OPCODE_JMP_LOOP,
+                                        HBPROBE_LA_PRLE_BS_READ_32,
+                                        HBPROBE_LA_PRLE_BS_WRITE_NONE)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (byte_pos != HBPROBE_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    s_prle_runtime_bs_program_valid = 1U;
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_la_prle_resolve_channel_map(void)
+{
+    hbprobe_la_prle_map_clear();
+    s_prle_resolved_map_version++;
+
+    if (!s_prle_requested_physical_config_valid ||
+        (s_prle_requested_physical_enabled_mask & HBPROBE_LA_DEFAULT_CHANNEL_MASK) == 0U) {
+        uint32_t active = hbprobe_la_prle_active_channels();
+        if (active < HBPROBE_LA_PRLE_BENCH_MIN_ACTIVE_CHANNELS ||
+            active > HBPROBE_LA_PRLE_BENCH_MAX_ACTIVE_CHANNELS) {
+            s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+            return ESP_ERR_INVALID_ARG;
+        }
+        uint32_t valid = 0U;
+        uint32_t padding = 0U;
+        uint32_t logical = 0U;
+        for (uint32_t ch = 0; ch < active; ch++) {
+            if (!hbprobe_la_prle_map_append((uint8_t)ch, &logical,
+                                            &valid, &padding)) {
+                s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+        s_prle_resolved_physical_enabled_mask =
+            active >= HBPROBE_LA_CHANNEL_COUNT ?
+            HBPROBE_LA_DEFAULT_CHANNEL_MASK : ((1UL << active) - 1UL);
+        s_prle_resolved_physical_raw_mask = 0U;
+        s_prle_resolved_valid_logical_mask = valid;
+        s_prle_resolved_padding_logical_mask = padding;
+        s_prle_resolved_active_channels = active;
+        uint32_t active_pairs = (active + 1U) / 2U;
+        uint32_t all_pairs = active_pairs >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
+            ((1UL << (HBPROBE_LA_CHANNEL_COUNT / 2U)) - 1UL) :
+            ((1UL << active_pairs) - 1UL);
+        s_prle_resolved_pair_raw_mask = s_prle_requested_pair_raw_mask & all_pairs;
+        s_prle_resolved_map_valid = 1U;
+        return ESP_OK;
+    }
+
+    const uint32_t enabled =
+        s_prle_requested_physical_enabled_mask & HBPROBE_LA_DEFAULT_CHANNEL_MASK;
+    uint32_t raw = s_prle_requested_physical_raw_mask & enabled;
+    uint32_t mix = enabled & ~raw;
+    const uint32_t real_count = __builtin_popcount(enabled);
+    if (real_count > HBPROBE_LA_CHANNEL_COUNT) {
+        s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t valid = 0U;
+    uint32_t padding = 0U;
+    uint32_t logical = 0U;
+    for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+        if (raw & (1UL << ch)) {
+            if (!hbprobe_la_prle_map_append((uint8_t)ch, &logical,
+                                            &valid, &padding)) {
+                s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+    }
+    if (logical & 1U) {
+        uint32_t stolen_mix_ch = 0U;
+        if (real_count >= HBPROBE_LA_CHANNEL_COUNT &&
+            hbprobe_la_prle_first_mask_channel(mix, &stolen_mix_ch)) {
+            mix &= ~(1UL << stolen_mix_ch);
+            if (!hbprobe_la_prle_map_append((uint8_t)stolen_mix_ch, &logical,
+                                            &valid, &padding)) {
+                s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+                return ESP_ERR_INVALID_ARG;
+            }
+            raw |= 1UL << stolen_mix_ch;
+        } else if (!hbprobe_la_prle_map_append(0xFFU, &logical,
+                                               &valid, &padding)) {
+            s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    const uint32_t raw_pairs = logical / 2U;
+
+    for (uint32_t ch = 0; ch < HBPROBE_LA_CHANNEL_COUNT; ch++) {
+        if (mix & (1UL << ch)) {
+            if (!hbprobe_la_prle_map_append((uint8_t)ch, &logical,
+                                            &valid, &padding)) {
+                s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+                return ESP_ERR_INVALID_ARG;
+            }
+        }
+    }
+    while (logical < HBPROBE_LA_PRLE_BENCH_MIN_ACTIVE_CHANNELS ||
+           (logical & 1U)) {
+        if (!hbprobe_la_prle_map_append(0xFFU, &logical, &valid, &padding)) {
+            s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    if (logical > HBPROBE_LA_CHANNEL_COUNT) {
+        s_prle_resolved_map_error = ESP_ERR_INVALID_ARG;
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    s_prle_resolved_physical_enabled_mask = enabled;
+    s_prle_resolved_physical_raw_mask = raw & enabled;
+    s_prle_resolved_valid_logical_mask = valid;
+    s_prle_resolved_padding_logical_mask = padding;
+    s_prle_resolved_active_channels = logical;
+    s_prle_resolved_pair_raw_mask =
+        raw_pairs >= HBPROBE_LA_CHANNEL_COUNT / 2U ?
+        ((1UL << (HBPROBE_LA_CHANNEL_COUNT / 2U)) - 1UL) :
+        ((1UL << raw_pairs) - 1UL);
+    s_prle_requested_pair_raw_mask = s_prle_resolved_pair_raw_mask;
+    s_prle_requested_active_channels = logical;
+
+    esp_err_t ret = hbprobe_la_prle_build_runtime_bitscrambler();
+    if (ret != ESP_OK) {
+        s_prle_resolved_map_error = (uint32_t)ret;
+        return ret;
+    }
+    s_prle_resolved_map_valid = 1U;
+    return ESP_OK;
+}
+
+static void hbprobe_la_prle_get_channel_map(hbprobe_la_prle_channel_map_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->magic = HBPROBE_LA_PRLE_CHANNEL_MAP_MAGIC;
+    out->version = HBPROBE_LA_VERSION;
+    out->size = sizeof(*out);
+    out->map_version = s_prle_resolved_map_version;
+    out->flags = s_prle_requested_physical_config_valid ? 1U : 0U;
+    out->error = s_prle_resolved_map_error;
+    out->requested_enabled_mask = s_prle_requested_physical_enabled_mask;
+    out->requested_raw_mask = s_prle_requested_physical_raw_mask;
+    out->resolved_enabled_mask = s_prle_resolved_physical_enabled_mask;
+    out->resolved_raw_mask = s_prle_resolved_physical_raw_mask;
+    out->valid_logical_mask = s_prle_resolved_valid_logical_mask;
+    out->padding_logical_mask = s_prle_resolved_padding_logical_mask;
+    out->active_channels = s_prle_resolved_active_channels;
+    out->raw_pair_mask = s_prle_resolved_pair_raw_mask;
+    memcpy(out->logical_to_physical, s_prle_resolved_logical_to_physical,
+           sizeof(out->logical_to_physical));
+    memcpy(out->physical_to_logical, s_prle_resolved_physical_to_logical,
+           sizeof(out->physical_to_logical));
+}
+
 static esp_err_t hbprobe_la_start_bitscrambler(uint32_t layout)
 {
     if (s_rx_bitscrambler != NULL) {
@@ -14215,6 +14553,9 @@ static esp_err_t hbprobe_la_start_bitscrambler(uint32_t layout)
         program = s_la_rx_chmajor_8s_8ch_program;
     } else if (layout != HBPROBE_LA_RLE_BENCH_LAYOUT_16CH_4S) {
         return ESP_ERR_INVALID_ARG;
+    } else if (s_bench_mode == HBPROBE_LA_BENCH_PARLIO_RLE_PSRAM &&
+               s_prle_runtime_bs_program_valid) {
+        program = s_prle_runtime_bs_program;
     }
 
     bitscrambler_config_t bs_cfg = {
@@ -14303,6 +14644,10 @@ static esp_err_t hbprobe_la_session_soft_reset(void)
     s_prle_requested_force_rle_validation = 0U;
     s_prle_requested_force_group_raw_validation = 0U;
     s_prle_requested_pair_raw_mask = 0U;
+    s_prle_requested_physical_config_valid = 0U;
+    s_prle_requested_physical_enabled_mask = 0U;
+    s_prle_requested_physical_raw_mask = 0U;
+    hbprobe_la_prle_map_clear();
     s_raw_mem_clock_mode = HBPROBE_LA_RAW_MEM_CLOCK_INTERNAL;
     s_raw_mem_rx_clk_in_gpio = HBPROBE_LA_RAW_MEM_DEFAULT_RX_CLK_IN_GPIO;
     s_raw_mem_sample_edge = PARLIO_SAMPLE_EDGE_POS;
@@ -14426,6 +14771,11 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
 
 static uint32_t hbprobe_la_prle_active_channels(void)
 {
+    if (s_prle_resolved_map_valid &&
+        s_prle_resolved_active_channels >= HBPROBE_LA_PRLE_BENCH_MIN_ACTIVE_CHANNELS &&
+        s_prle_resolved_active_channels <= HBPROBE_LA_PRLE_BENCH_MAX_ACTIVE_CHANNELS) {
+        return s_prle_resolved_active_channels;
+    }
     if (s_prle_requested_active_channels == 0U) {
         return HBPROBE_LA_PRLE_BENCH_MAX_ACTIVE_CHANNELS;
     }
@@ -14529,8 +14879,22 @@ static esp_err_t hbprobe_la_prle_bench_config(uint32_t selector, uint32_t value)
         s_prle_requested_force_group_raw_validation = value ? 1U : 0U;
         return ESP_OK;
     case 9:
+        s_prle_requested_physical_config_valid = 0U;
+        hbprobe_la_prle_map_clear();
         s_prle_requested_pair_raw_mask =
             value & ((1UL << (HBPROBE_LA_CHANNEL_COUNT / 2U)) - 1UL);
+        return ESP_OK;
+    case 10:
+        s_prle_requested_physical_config_valid = 1U;
+        s_prle_requested_physical_enabled_mask =
+            value & HBPROBE_LA_DEFAULT_CHANNEL_MASK;
+        hbprobe_la_prle_map_clear();
+        return ESP_OK;
+    case 11:
+        s_prle_requested_physical_config_valid = 1U;
+        s_prle_requested_physical_raw_mask =
+            value & HBPROBE_LA_DEFAULT_CHANNEL_MASK;
+        hbprobe_la_prle_map_clear();
         return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
@@ -14948,10 +15312,17 @@ static esp_err_t hbprobe_la_prle_bench_start(uint32_t sample_rate_hz)
 
     ESP_RETURN_ON_ERROR(hbprobe_la_session_start_prepare(false, true, true, false),
                         TAG, "prepare PRLE session failed");
+    esp_err_t prep_ret = hbprobe_la_prle_resolve_channel_map();
+    if (prep_ret != ESP_OK) {
+        s_prle_info.last_error = (uint32_t)prep_ret;
+        ESP_LOGE(TAG, "resolve PRLE channel map failed: 0x%08" PRIx32,
+                 (uint32_t)prep_ret);
+        return prep_ret;
+    }
     const bool direct_mode = hbprobe_la_prle_direct_mode();
     s_la_marker_split_worker_pins =
         direct_mode && hbprobe_la_prle_block_worker_mode();
-    esp_err_t prep_ret = hbprobe_la_prle_bench_alloc_buffers();
+    prep_ret = hbprobe_la_prle_bench_alloc_buffers();
     if (prep_ret != ESP_OK) {
         s_prle_info.last_error = (uint32_t)prep_ret;
         hbprobe_la_prle_bench_release_buffers();
@@ -18095,6 +18466,12 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         static hbprobe_la_prle_bench_info_t info;
         hbprobe_la_prle_bench_get_info(&info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+
+    case HBPROBE_REQ_LA_PRLE_CHANNEL_MAP: {
+        static hbprobe_la_prle_channel_map_t map;
+        hbprobe_la_prle_get_channel_map(&map);
+        return tud_control_xfer(rhport, request, &map, sizeof(map));
     }
 
     case HBPROBE_REQ_LA_PRLE_BENCH_READ: {
