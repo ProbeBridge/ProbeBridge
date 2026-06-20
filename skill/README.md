@@ -1,3 +1,18 @@
+# HBProbe Workspace Rules
+
+## Git Synchronization Rule
+
+- After finishing a task, keep writing reports and committing important local
+  changes to the relevant repository as before.
+- Do not push merely because a task completed.
+- From 2026-06-20 onward, if any local working branch is ahead of its upstream
+  by 10 or more commits, push that branch once after the current safe commit
+  point.
+- Before pushing, confirm the worktree has no unintended staged/uncommitted
+  changes and do not include unrelated dirty files.
+- This threshold rule applies to the active repositories used in this workspace,
+  including `ProbeBridge`, `HBView`, `hbprobe`, and related local forks.
+
 # HBProbe Flash and USB HS Stress Scripts
 
 Workspace-level helper scripts for the ESP32-P4 project in `code/hbprobe`.
