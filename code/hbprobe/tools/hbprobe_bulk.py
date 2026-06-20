@@ -226,7 +226,7 @@ LA_EP_IN_BENCH_MAGIC = 0x4C414550
 LA_EP_IN_BENCH_BLOCK_FMT = "<IHHQIIII"
 LA_EP_IN_BENCH_BLOCK_MAGIC = 0x42495045
 LA_EP_IN_BENCH_BLOCK_MAGIC_BYTES = struct.pack("<I", LA_EP_IN_BENCH_BLOCK_MAGIC)
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 240) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 260) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_CHANNEL_MAP_FMT = "<IHH" + ("I" * 11) + "16B16B"
 LA_PRLE_CHANNEL_MAP_MAGIC = 0x504D414C
@@ -285,6 +285,16 @@ LA_PRLE_BENCH_KEYS = (
     "usb_stream_block_bytes", "usb_stream_cache_sync_count",
     "usb_stream_cache_sync_avg_us", "usb_stream_cache_sync_max_us",
     "usb_stream_last_error",
+    "prle_seq_ready_count", "prle_seq_ready_first_low",
+    "prle_seq_ready_last_low", "prle_seq_ready_missing_count",
+    "prle_seq_ready_error_count", "prle_seq_ready_duplicate_count",
+    "prle_seq_submit_count", "prle_seq_submit_first_low",
+    "prle_seq_submit_last_low", "prle_seq_submit_missing_count",
+    "prle_seq_submit_error_count", "prle_seq_submit_duplicate_count",
+    "prle_seq_complete_count", "prle_seq_complete_first_low",
+    "prle_seq_complete_last_low", "prle_seq_complete_missing_count",
+    "prle_seq_complete_error_count", "prle_seq_complete_duplicate_count",
+    "usb_stream_inflight_seq0_low", "usb_stream_inflight_seq1_low",
     "hot_tick_cpu_hz", "hot_tick_ring_count", "hot_tick_ring_write_index",
     "hot_block_interval_us", "hot_isr_direct_queue_avg_us",
     "hot_isr_direct_queue_max_us", "hot_raw_msync_avg_us",
@@ -1791,9 +1801,10 @@ def update_prle_stream_block_stats(stats, ep, data):
     stats["last_sequence"] = sequence
     stats["blocks"] += 1
     stats["payload_bytes"] += payload_bytes
+    if sequence in stats.setdefault("sequences", set()):
+        stats["duplicate_sequences"] += 1
+    stats["sequences"].add(sequence)
     if stats.get("capture_blocks"):
-        if sequence in stats["blocks_by_sequence"]:
-            stats["duplicate_sequences"] += 1
         stats["blocks_by_sequence"][sequence] = bytes(data[:logical_len])
 
 
@@ -1817,9 +1828,11 @@ def update_prle_stream_stats(stats, ep, data):
                 if drop:
                     del buf[:drop]
                     stats["bad_headers"] += 1
+                    stats["resync_bytes"] = stats.get("resync_bytes", 0) + drop
                 break
             del buf[:next_magic]
             stats["bad_headers"] += 1
+            stats["resync_bytes"] = stats.get("resync_bytes", 0) + next_magic
             if len(buf) < header_size:
                 break
         try:
@@ -1848,19 +1861,26 @@ def update_prle_stream_stats(stats, ep, data):
 def finalize_prle_stream_stats(stats):
     if stats.get("reassemble_blocks"):
         buffers = stats.get("reassembly_by_ep", {})
+        for ep in list(buffers):
+            update_prle_stream_stats(stats, ep, b"")
         stats["reassembly_pending_bytes"] = sum(len(buf) for buf in buffers.values())
-    sequences = sorted(stats.get("blocks_by_sequence", {}))
+    sequences = sorted(stats.get("sequences", set()))
     if not sequences:
         stats["sorted_sequence_errors"] = 0
+        stats["missing_sequences"] = 0
         return
     errors = 0
+    missing = 0
     expected = 0 if stats.get("expect_sequence_zero") else sequences[0]
     for sequence in sequences:
         if sequence != expected:
             errors += 1
+            if sequence > expected:
+                missing += sequence - expected
             expected = sequence
         expected += 1
     stats["sorted_sequence_errors"] = errors
+    stats["missing_sequences"] = missing
 
 
 class PrleAsyncStreamReader:
@@ -3407,11 +3427,14 @@ def la_parlio_rle_psram_bench(args):
                 "by_ep": {},
                 "capture_blocks": capture_blocks,
                 "blocks_by_sequence": {},
+                "sequences": set(),
                 "duplicate_sequences": 0,
                 "sorted_sequence_errors": 0,
+                "missing_sequences": 0,
                 "reassemble_blocks": True,
                 "reassembly_by_ep": {},
                 "reassembly_pending_bytes": 0,
+                "resync_bytes": 0,
                 "chunk_reads": 0,
                 "chunk_bytes": 0,
                 "async_completed": 0,
@@ -3836,6 +3859,26 @@ def la_parlio_rle_psram_bench(args):
         f"cache_sync={status.get('usb_stream_cache_sync_avg_us')}/"
         f"{status.get('usb_stream_cache_sync_max_us')}us",
         f"err=0x{int(status.get('usb_stream_last_error') or 0):08x}",
+        f"seq_ready={status.get('prle_seq_ready_count')}:"
+        f"{status.get('prle_seq_ready_first_low')}.."
+        f"{status.get('prle_seq_ready_last_low')}/"
+        f"miss{status.get('prle_seq_ready_missing_count')}/"
+        f"err{status.get('prle_seq_ready_error_count')}/"
+        f"dup{status.get('prle_seq_ready_duplicate_count')}",
+        f"seq_submit={status.get('prle_seq_submit_count')}:"
+        f"{status.get('prle_seq_submit_first_low')}.."
+        f"{status.get('prle_seq_submit_last_low')}/"
+        f"miss{status.get('prle_seq_submit_missing_count')}/"
+        f"err{status.get('prle_seq_submit_error_count')}/"
+        f"dup{status.get('prle_seq_submit_duplicate_count')}",
+        f"seq_complete={status.get('prle_seq_complete_count')}:"
+        f"{status.get('prle_seq_complete_first_low')}.."
+        f"{status.get('prle_seq_complete_last_low')}/"
+        f"miss{status.get('prle_seq_complete_missing_count')}/"
+        f"err{status.get('prle_seq_complete_error_count')}/"
+        f"dup{status.get('prle_seq_complete_duplicate_count')}",
+        f"inflight_seq={status.get('usb_stream_inflight_seq0_low')}/"
+        f"{status.get('usb_stream_inflight_seq1_low')}",
     )
     if stream_stats is not None:
         elapsed = max((stream_end or time.perf_counter()) - (stream_start or time.perf_counter()), 1e-9)
@@ -3857,6 +3900,9 @@ def la_parlio_rle_psram_bench(args):
             f"payload_short={stream_stats['payload_short_blocks']}",
             f"payload_extra_bytes={stream_stats['payload_extra_bytes']}",
             f"invalid_lengths={stream_stats['invalid_payload_lengths']}",
+            f"seqs={len(stream_stats.get('sequences', ()))}",
+            f"missing_sequences={stream_stats.get('missing_sequences', 0)}",
+            f"resync_bytes={stream_stats.get('resync_bytes', 0)}",
             f"stale_initial={stream_stats['stale_initial_sequences']}",
             f"stale_future={stream_stats['stale_future_sequences']}",
             f"sequence_errors={stream_stats['sequence_errors']}",
