@@ -3,9 +3,11 @@ import argparse
 import array
 import json
 import os
+import queue
 import subprocess
 import struct
 import sys
+import threading
 import time
 import zipfile
 
@@ -232,6 +234,9 @@ LA_PRLE_CHANNEL_MAP_FMT = "<IHH" + ("I" * 11) + "16B16B"
 LA_PRLE_CHANNEL_MAP_MAGIC = 0x504D414C
 LA_PRLE_BLOCK_HEADER_FMT = "<IHHIIQIIIIIIQQ"
 LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
+LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE = 65024
+LA_PRLE_ASYNC_SAFE_STREAM_CHUNK_SIZE = 512
+LA_PRLE_ASYNC_SAFE_DEPTH = 16
 LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
 LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S = 0x00000004
 LA_CHANNEL_HEADER_FMT = "<BBBBII"
@@ -1758,6 +1763,37 @@ def read_prle_usb_stream_once(dev, endpoints, chunk_size, timeout_ms):
     return chunks
 
 
+def drain_prle_usb_stream(dev, endpoints, chunk_size, timeout_ms, max_reads=512,
+                          empty_rounds=2):
+    drained_bytes = 0
+    drained_reads = 0
+    empty_passes = 0
+    read_timeout_ms = max(1, min(int(timeout_ms), 10))
+    while drained_reads < max_reads and empty_passes < empty_rounds:
+        got_data = False
+        for ep in endpoints:
+            if drained_reads >= max_reads:
+                break
+            try:
+                data = usb_bulk_read_direct(dev, ep, INTERFACE_LA,
+                                            chunk_size, read_timeout_ms)
+            except usb.core.USBTimeoutError:
+                continue
+            except usb.core.USBError as exc:
+                if getattr(exc, "errno", None) == 2:
+                    continue
+                raise
+            if data:
+                drained_reads += 1
+                drained_bytes += len(data)
+                got_data = True
+        if got_data:
+            empty_passes = 0
+        else:
+            empty_passes += 1
+    return drained_reads, drained_bytes
+
+
 def update_prle_stream_block_stats(stats, ep, data):
     stats["bytes"] += len(data)
     stats["by_ep"][ep] = stats["by_ep"].get(ep, 0) + len(data)
@@ -1826,10 +1862,29 @@ def update_prle_stream_stats(stats, ep, data):
             if next_magic < 0:
                 drop = max(0, len(buf) - (len(magic) - 1))
                 if drop:
+                    examples = stats.setdefault("bad_header_examples", [])
+                    if len(examples) < 8:
+                        examples.append({
+                            "ep": ep,
+                            "reason": "no_magic",
+                            "drop": drop,
+                            "len": len(buf),
+                            "prefix": bytes(buf[:16]).hex(),
+                        })
                     del buf[:drop]
                     stats["bad_headers"] += 1
                     stats["resync_bytes"] = stats.get("resync_bytes", 0) + drop
                 break
+            examples = stats.setdefault("bad_header_examples", [])
+            if len(examples) < 8:
+                examples.append({
+                    "ep": ep,
+                    "reason": "resync",
+                    "drop": next_magic,
+                    "len": len(buf),
+                    "prefix": bytes(buf[:16]).hex(),
+                    "next_prefix": bytes(buf[next_magic:next_magic + 16]).hex(),
+                })
             del buf[:next_magic]
             stats["bad_headers"] += 1
             stats["resync_bytes"] = stats.get("resync_bytes", 0) + next_magic
@@ -1856,6 +1911,10 @@ def update_prle_stream_stats(stats, ep, data):
         del buf[:logical_len]
         stats["reads"] += 1
         update_prle_stream_block_stats(stats, ep, block)
+        while buf and buf[0] == 0:
+            if len(buf) >= len(magic) and buf[:4] == magic:
+                break
+            del buf[0]
 
 
 def finalize_prle_stream_stats(stats):
@@ -1871,16 +1930,22 @@ def finalize_prle_stream_stats(stats):
         return
     errors = 0
     missing = 0
+    missing_examples = []
     expected = 0 if stats.get("expect_sequence_zero") else sequences[0]
     for sequence in sequences:
         if sequence != expected:
             errors += 1
             if sequence > expected:
                 missing += sequence - expected
+                if len(missing_examples) < 32:
+                    missing_examples.extend(
+                        range(expected, min(sequence, expected + 32 - len(missing_examples)))
+                    )
             expected = sequence
         expected += 1
     stats["sorted_sequence_errors"] = errors
     stats["missing_sequences"] = missing
+    stats["missing_sequence_examples"] = missing_examples
 
 
 class PrleAsyncStreamReader:
@@ -1897,8 +1962,21 @@ class PrleAsyncStreamReader:
         self.transfers = []
         self.stop_requested = False
         self.errors = {}
+        self.timeouts = 0
         self.completed = 0
         self.completed_by_ep = {ep: 0 for ep in endpoints}
+        self.pending_high_watermark = 0
+        self.transfer_meta = {}
+        self.next_submit_order = {ep: 0 for ep in endpoints}
+        self.next_deliver_order = {ep: 0 for ep in endpoints}
+        self.completed_ordered = {ep: {} for ep in endpoints}
+        self.ordered_high_watermark = 0
+
+    def _submit_transfer(self, transfer, endpoint):
+        order = self.next_submit_order.get(endpoint, 0)
+        self.next_submit_order[endpoint] = order + 1
+        self.transfer_meta[id(transfer)] = (endpoint, order)
+        transfer.submit()
 
     def start(self):
         self.handle = self.context.openByVendorIDAndProductID(VID, PID)
@@ -1915,30 +1993,65 @@ class PrleAsyncStreamReader:
                 transfer.setBulk(endpoint, self.chunk_size,
                                  callback=self._on_complete,
                                  timeout=self.timeout_ms)
-                transfer.submit()
+                self._submit_transfer(transfer, endpoint)
                 self.transfers.append(transfer)
 
     def _on_complete(self, transfer):
         status = transfer.getStatus()
-        endpoint = transfer.getEndpoint()
+        endpoint, order = self.transfer_meta.pop(
+            id(transfer), (transfer.getEndpoint(), None))
         if status == usb1.TRANSFER_COMPLETED:
             actual = transfer.getActualLength()
             self.completed += 1
             self.completed_by_ep[endpoint] = self.completed_by_ep.get(endpoint, 0) + 1
-            if actual:
-                update_prle_stream_stats(
-                    self.stats, endpoint, bytes(transfer.getBuffer()[:actual]))
+            if order is not None:
+                self.completed_ordered.setdefault(endpoint, {})[order] = (
+                    bytes(transfer.getBuffer()[:actual]) if actual else b"")
+                depth = len(self.completed_ordered[endpoint])
+                if depth > self.ordered_high_watermark:
+                    self.ordered_high_watermark = depth
             if not self.stop_requested:
-                transfer.submit()
+                self._submit_transfer(transfer, endpoint)
+        elif status == usb1.TRANSFER_TIMED_OUT:
+            self.timeouts += 1
+            if order is not None:
+                self.completed_ordered.setdefault(endpoint, {})[order] = b""
+                depth = len(self.completed_ordered[endpoint])
+                if depth > self.ordered_high_watermark:
+                    self.ordered_high_watermark = depth
+            if not self.stop_requested:
+                self._submit_transfer(transfer, endpoint)
         elif status in (usb1.TRANSFER_CANCELLED, usb1.TRANSFER_NO_DEVICE):
             self.stop_requested = True
         else:
             self.errors[status] = self.errors.get(status, 0) + 1
             self.stop_requested = True
 
-    def pump_until(self, deadline):
+    def drain_pending(self, max_items=None):
+        count = 0
+        made_progress = True
+        while made_progress and (max_items is None or count < max_items):
+            made_progress = False
+            for endpoint in self.endpoints:
+                expected = self.next_deliver_order.get(endpoint, 0)
+                ordered = self.completed_ordered.setdefault(endpoint, {})
+                while expected in ordered and (max_items is None or count < max_items):
+                    data = ordered.pop(expected)
+                    expected += 1
+                    if data:
+                        update_prle_stream_stats(self.stats, endpoint, data)
+                    count += 1
+                    made_progress = True
+                self.next_deliver_order[endpoint] = expected
+        return count
+
+    def pump_until(self, deadline, parse=True):
         while time.monotonic() < deadline and not self.stop_requested:
             self.context.handleEventsTimeout(0.001)
+            if parse:
+                self.drain_pending()
+        if parse:
+            self.drain_pending()
 
     def close(self):
         self.stop_requested = True
@@ -1950,6 +2063,8 @@ class PrleAsyncStreamReader:
                     pass
         while any(transfer.isSubmitted() for transfer in self.transfers):
             self.context.handleEventsTimeout(0.01)
+            self.drain_pending()
+        self.drain_pending()
         if self.handle is not None:
             try:
                 self.handle.releaseInterface(INTERFACE_LA)
@@ -1961,6 +2076,106 @@ class PrleAsyncStreamReader:
         self.stats["async_completed"] = self.completed
         self.stats["async_completed_by_ep"] = dict(self.completed_by_ep)
         self.stats["async_errors"] = dict(self.errors)
+        self.stats["async_timeouts"] = self.timeouts
+        self.stats["async_pending_high_watermark"] = self.pending_high_watermark
+        self.stats["async_ordered_high_watermark"] = self.ordered_high_watermark
+
+
+class PrleThreadedStreamReader:
+    def __init__(self, endpoints, chunk_size, timeout_ms, async_depth, stats):
+        if usb1 is None:
+            raise RuntimeError("PRLE threaded stream requires python-libusb1: python -m pip install libusb1")
+        self.endpoints = endpoints
+        self.chunk_size = int(chunk_size)
+        self.timeout_ms = int(timeout_ms)
+        self.async_depth = int(async_depth)
+        self.stats = stats
+        self.context = usb1.USBContext()
+        self.handle = None
+        self.threads = []
+        self.stop_event = threading.Event()
+        self.queue = queue.SimpleQueue()
+        self.errors = {}
+        self.timeouts = 0
+        self.completed = 0
+        self.completed_by_ep = {ep: 0 for ep in endpoints}
+
+    def start(self):
+        self.handle = self.context.openByVendorIDAndProductID(VID, PID)
+        if self.handle is None:
+            raise RuntimeError(f"device {VID:04x}:{PID:04x} not found")
+        try:
+            self.handle.setConfiguration(1)
+        except usb1.USBError:
+            pass
+        self.handle.claimInterface(INTERFACE_LA)
+        for endpoint in self.endpoints:
+            thread = threading.Thread(
+                target=self._reader_thread, args=(endpoint,),
+                name=f"prle-ep{endpoint:02x}", daemon=True)
+            thread.start()
+            self.threads.append(thread)
+
+    def _reader_thread(self, endpoint):
+        while not self.stop_event.is_set():
+            try:
+                data = self.handle.bulkRead(endpoint, self.chunk_size,
+                                            timeout=self.timeout_ms)
+            except usb1.USBErrorTimeout:
+                self.timeouts += 1
+                continue
+            except usb1.USBErrorNoDevice:
+                self.stop_event.set()
+                break
+            except usb1.USBError as exc:
+                key = type(exc).__name__
+                self.errors[key] = self.errors.get(key, 0) + 1
+                self.stop_event.set()
+                break
+            if data:
+                self.completed += 1
+                self.completed_by_ep[endpoint] = (
+                    self.completed_by_ep.get(endpoint, 0) + 1)
+                self.queue.put((endpoint, bytes(data)))
+
+    def drain_pending(self, max_items=None):
+        count = 0
+        while max_items is None or count < max_items:
+            try:
+                endpoint, data = self.queue.get_nowait()
+            except queue.Empty:
+                break
+            update_prle_stream_stats(self.stats, endpoint, data)
+            count += 1
+        return count
+
+    def pump_until(self, deadline, parse=True):
+        while time.monotonic() < deadline and not self.stop_event.is_set():
+            if parse:
+                self.drain_pending()
+            time.sleep(0.001)
+        if parse:
+            self.drain_pending()
+
+    def close(self):
+        self.stop_event.set()
+        for thread in self.threads:
+            thread.join(timeout=max(self.timeout_ms / 1000.0, 0.1) + 0.1)
+        self.drain_pending()
+        if self.handle is not None:
+            try:
+                self.handle.releaseInterface(INTERFACE_LA)
+            except usb1.USBError:
+                pass
+            self.handle.close()
+            self.handle = None
+        self.context.close()
+        self.stats["async_completed"] = self.completed
+        self.stats["async_completed_by_ep"] = dict(self.completed_by_ep)
+        self.stats["async_errors"] = dict(self.errors)
+        self.stats["async_timeouts"] = self.timeouts
+        self.stats["async_pending_high_watermark"] = 0
+        self.stats["async_ordered_high_watermark"] = 1
 
 
 def write_prle_raw_blocks(path, blocks_by_sequence):
@@ -3316,6 +3531,11 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--infer-gray-map requires --stream-usb")
     if trigger_window_requested(args) and not args.stream_usb:
         raise SystemExit("--trigger pc/gpio sample search for PRLE requires --stream-usb")
+    if (args.prle_async_stream and
+            int(args.stream_chunk_size) == LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE):
+        args.stream_chunk_size = LA_PRLE_ASYNC_SAFE_STREAM_CHUNK_SIZE
+        if int(args.async_depth) <= 0:
+            args.async_depth = LA_PRLE_ASYNC_SAFE_DEPTH
     raw_channel_mask = 0
     enabled_channel_mask = prle_default_enabled_mask(args.active_channels)
     physical_channel_policy = prle_channel_policy_requested(args)
@@ -3435,15 +3655,32 @@ def la_parlio_rle_psram_bench(args):
                 "reassembly_by_ep": {},
                 "reassembly_pending_bytes": 0,
                 "resync_bytes": 0,
+                "bad_header_examples": [],
+                "missing_sequence_examples": [],
                 "chunk_reads": 0,
                 "chunk_bytes": 0,
                 "async_completed": 0,
                 "async_completed_by_ep": {},
                 "async_errors": {},
+                "async_timeouts": 0,
+                "async_pending_high_watermark": 0,
+                "async_ordered_high_watermark": 0,
+                "predrain_reads": 0,
+                "predrain_bytes": 0,
             }
+            if args.stream_usb:
+                ctrl_la_prle_stream_stop(dev, args.timeout_ms)
+                predrain_reads, predrain_bytes = drain_prle_usb_stream(
+                    dev, stream_eps, int(args.stream_chunk_size),
+                    int(args.stream_timeout_ms))
+                stream_stats["predrain_reads"] = predrain_reads
+                stream_stats["predrain_bytes"] = predrain_bytes
             if args.prle_async_stream and not args.stream_after_stop:
                 async_depth = args.async_depth if args.async_depth > 0 else 4
-                async_reader = PrleAsyncStreamReader(
+                reader_cls = (PrleThreadedStreamReader
+                              if int(args.stream_chunk_size) <= 512
+                              else PrleAsyncStreamReader)
+                async_reader = reader_cls(
                     stream_eps, int(args.stream_chunk_size),
                     int(args.stream_timeout_ms), async_depth, stream_stats)
                 async_reader.start()
@@ -3464,7 +3701,7 @@ def la_parlio_rle_psram_bench(args):
         if stream_stats is None or (args.stream_after_stop and not stream_started):
             time.sleep(max(expected_seconds + 0.25, 0.25))
         elif async_reader is not None:
-            async_reader.pump_until(no_poll_deadline)
+            async_reader.pump_until(no_poll_deadline, parse=False)
         else:
             while time.monotonic() < no_poll_deadline:
                 chunks = read_prle_usb_stream_once(
@@ -3487,7 +3724,8 @@ def la_parlio_rle_psram_bench(args):
         if stream_stats is None or (args.stream_after_stop and not stream_started):
             time.sleep(0.01)
         elif async_reader is not None:
-            async_reader.pump_until(min(time.monotonic() + 0.02, deadline))
+            async_reader.pump_until(min(time.monotonic() + 0.02, deadline),
+                                    parse=False)
         else:
             chunks = read_prle_usb_stream_once(
                 dev, stream_eps, int(args.stream_chunk_size),
@@ -3505,7 +3743,10 @@ def la_parlio_rle_psram_bench(args):
     if stream_requested and args.stream_after_stop and not stream_started:
         if args.prle_async_stream and stream_stats is not None and async_reader is None:
             async_depth = args.async_depth if args.async_depth > 0 else 4
-            async_reader = PrleAsyncStreamReader(
+            reader_cls = (PrleThreadedStreamReader
+                          if int(args.stream_chunk_size) <= 512
+                          else PrleAsyncStreamReader)
+            async_reader = reader_cls(
                 stream_eps, int(args.stream_chunk_size),
                 int(args.stream_timeout_ms), async_depth, stream_stats)
             async_reader.start()
@@ -3517,7 +3758,7 @@ def la_parlio_rle_psram_bench(args):
     if stream_started:
         drain_deadline = time.monotonic() + max(float(args.stream_drain_seconds), 0.1)
         if async_reader is not None:
-            async_reader.pump_until(drain_deadline)
+            async_reader.pump_until(drain_deadline, parse=False)
             status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
         elif stream_stats is not None:
             try:
@@ -3914,8 +4155,18 @@ def la_parlio_rle_psram_bench(args):
             f"async_completed={stream_stats.get('async_completed', 0)}",
             f"async_by_ep={async_ep_text}",
             f"async_errors={stream_stats.get('async_errors', {})}",
+            f"async_timeouts={stream_stats.get('async_timeouts', 0)}",
+            f"async_qhwm={stream_stats.get('async_pending_high_watermark', 0)}",
+            f"async_order_hwm={stream_stats.get('async_ordered_high_watermark', 0)}",
+            f"predrain={stream_stats.get('predrain_reads', 0)}/"
+            f"{stream_stats.get('predrain_bytes', 0)}B",
             f"reassembly_pending={stream_stats.get('reassembly_pending_bytes', 0)}",
         )
+        if stream_stats.get("bad_header_examples"):
+            print("prle-usb-host-bad-examples:", stream_stats["bad_header_examples"])
+        if stream_stats.get("missing_sequence_examples"):
+            print("prle-usb-host-missing-examples:",
+                  stream_stats["missing_sequence_examples"])
         if prle_decode_info is not None:
             print(
                 "prle-decode:",
@@ -8175,7 +8426,8 @@ def main():
                         help="for PRLE bounded-full tests, start LA EP IN drain only after capture stops")
     parser.add_argument("--stream-ep-count", type=int, choices=(1, 2), default=2,
                         help="LA EP IN count used by PRLE USB stream")
-    parser.add_argument("--stream-chunk-size", type=int, default=65024,
+    parser.add_argument("--stream-chunk-size", type=int,
+                        default=LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE,
                         help="host bulk read size for PRLE USB stream blocks")
     parser.add_argument("--stream-timeout-ms", type=int, default=50,
                         help="per-endpoint host bulk read timeout for PRLE USB stream")
