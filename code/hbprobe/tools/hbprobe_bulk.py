@@ -223,6 +223,9 @@ LA_WORD_RLE_BENCH_FMT = "<" + ("I" * 77)
 LA_WORD_RLE_BENCH_MAGIC = 0x4C415752
 LA_EP_IN_BENCH_FMT = "<IHH" + ("I" * 36) + ("Q" * 3)
 LA_EP_IN_BENCH_MAGIC = 0x4C414550
+LA_EP_IN_BENCH_BLOCK_FMT = "<IHHQIIII"
+LA_EP_IN_BENCH_BLOCK_MAGIC = 0x42495045
+LA_EP_IN_BENCH_BLOCK_MAGIC_BYTES = struct.pack("<I", LA_EP_IN_BENCH_BLOCK_MAGIC)
 LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 240) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_CHANNEL_MAP_FMT = "<IHH" + ("I" * 11) + "16B16B"
@@ -1127,6 +1130,87 @@ def la_ep_in_bench_decode(raw):
         "bytes_completed", "bytes_per_sec",
     )
     return dict(zip(keys, values))
+
+
+def decode_la_ep_in_bench_block_header(raw):
+    size = struct.calcsize(LA_EP_IN_BENCH_BLOCK_FMT)
+    if len(raw) < size:
+        raise RuntimeError("short LA EP IN benchmark block header")
+    keys = (
+        "magic", "version", "header_bytes", "sequence", "block_index",
+        "block_bytes", "payload_bytes", "source_mode",
+    )
+    header = dict(zip(keys, struct.unpack_from(LA_EP_IN_BENCH_BLOCK_FMT, raw, 0)))
+    if header["magic"] != LA_EP_IN_BENCH_BLOCK_MAGIC:
+        raise RuntimeError(
+            f"bad LA EP IN benchmark block magic: 0x{header['magic']:08x}")
+    return header
+
+
+def update_ep_in_sequence_stats(stats, ep, data, block_bytes):
+    stats["chunk_reads"] += 1
+    stats["chunk_bytes"] += len(data)
+    buf = stats["buffers"].setdefault(ep, bytearray())
+    buf.extend(data)
+    while len(buf) >= block_bytes:
+        if buf[:4] != LA_EP_IN_BENCH_BLOCK_MAGIC_BYTES:
+            offset = buf.find(LA_EP_IN_BENCH_BLOCK_MAGIC_BYTES, 1)
+            if offset < 0:
+                drop = max(0, len(buf) - len(LA_EP_IN_BENCH_BLOCK_MAGIC_BYTES) + 1)
+                if drop:
+                    del buf[:drop]
+                    stats["resync_bytes"] += drop
+                break
+            del buf[:offset]
+            stats["resync_bytes"] += offset
+            if len(buf) < block_bytes:
+                break
+        block = bytes(buf[:block_bytes])
+        del buf[:block_bytes]
+        stats["blocks"] += 1
+        try:
+            header = decode_la_ep_in_bench_block_header(block)
+        except RuntimeError:
+            stats["bad_headers"] += 1
+            continue
+        header_bytes = int(header["header_bytes"])
+        payload_bytes = int(header["payload_bytes"])
+        if (header_bytes != struct.calcsize(LA_EP_IN_BENCH_BLOCK_FMT) or
+                int(header["block_bytes"]) != block_bytes or
+                payload_bytes != block_bytes - header_bytes):
+            stats["invalid_headers"] += 1
+            continue
+        sequence = int(header["sequence"])
+        if sequence in stats["sequences"]:
+            stats["duplicates"] += 1
+        stats["sequences"].add(sequence)
+        stats["by_ep"][ep] = stats["by_ep"].get(ep, 0) + 1
+        stats["last_sequence"] = sequence
+
+
+def finalize_ep_in_sequence_stats(stats):
+    stats["pending_bytes"] = sum(len(buf) for buf in stats["buffers"].values())
+    sequences = sorted(stats["sequences"])
+    if not sequences:
+        stats["first_sequence"] = None
+        stats["last_sequence_sorted"] = None
+        stats["missing_count"] = 0
+        stats["sorted_sequence_errors"] = 0
+        return
+    stats["first_sequence"] = sequences[0]
+    stats["last_sequence_sorted"] = sequences[-1]
+    missing = 0
+    errors = 0
+    expected = 0
+    for sequence in sequences:
+        if sequence != expected:
+            errors += 1
+            if sequence > expected:
+                missing += sequence - expected
+            expected = sequence
+        expected += 1
+    stats["missing_count"] = missing
+    stats["sorted_sequence_errors"] = errors
 
 
 def ctrl_usb_dwc2_status(dev):
@@ -7494,6 +7578,24 @@ def la_ep_in_bench(args):
     stop = False
     interfaces = []
     output_file = None
+    sequence_stats = {
+        "chunk_reads": 0,
+        "chunk_bytes": 0,
+        "blocks": 0,
+        "bad_headers": 0,
+        "invalid_headers": 0,
+        "duplicates": 0,
+        "missing_count": 0,
+        "sorted_sequence_errors": 0,
+        "pending_bytes": 0,
+        "resync_bytes": 0,
+        "first_sequence": None,
+        "last_sequence": None,
+        "last_sequence_sorted": None,
+        "by_ep": {},
+        "buffers": {},
+        "sequences": set(),
+    }
 
     try:
         try:
@@ -7521,6 +7623,7 @@ def la_ep_in_bench(args):
         start_status = ctrl_status()
         if not args.quiet:
             print("la-ep-in-bench-start:", start_status)
+        sequence_block_bytes = int(start_status.get("block_bytes") or args.block_bytes)
 
         deadline = time.perf_counter() + args.seconds
 
@@ -7535,6 +7638,11 @@ def la_ep_in_bench(args):
                 completed_by_ep[endpoint] = completed_by_ep.get(endpoint, 0) + 1
                 if output_file is not None and actual:
                     output_file.write(bytes(transfer.getBuffer()[:actual]))
+                if args.validate_sequence and actual:
+                    update_ep_in_sequence_stats(
+                        sequence_stats, endpoint,
+                        bytes(transfer.getBuffer()[:actual]),
+                        sequence_block_bytes)
                 if time.perf_counter() < deadline:
                     transfer.submit()
                 else:
@@ -7588,6 +7696,8 @@ def la_ep_in_bench(args):
             context.handleEventsTimeout(0.05)
 
         stop_status = stop_status or ctrl_status()
+        if args.validate_sequence:
+            finalize_ep_in_sequence_stats(sequence_stats)
         print(rate_line(
             f"P4 -> PC LA {ep_count}ep {args.source} source async depth {async_depth}",
             total, elapsed))
@@ -7599,6 +7709,23 @@ def la_ep_in_bench(args):
             f"chunk_size={args.chunk_size}",
             f"output={args.output or ''}",
         )
+        if args.validate_sequence:
+            print(
+                "sequence:",
+                f"blocks={sequence_stats['blocks']}",
+                f"seqs={len(sequence_stats['sequences'])}",
+                f"first={sequence_stats['first_sequence']}",
+                f"last={sequence_stats['last_sequence_sorted']}",
+                f"missing={sequence_stats['missing_count']}",
+                f"sorted_errors={sequence_stats['sorted_sequence_errors']}",
+                f"duplicates={sequence_stats['duplicates']}",
+                f"bad_headers={sequence_stats['bad_headers']}",
+                f"invalid_headers={sequence_stats['invalid_headers']}",
+                f"pending_bytes={sequence_stats['pending_bytes']}",
+                f"resync_bytes={sequence_stats['resync_bytes']}",
+                f"chunks={sequence_stats['chunk_reads']}",
+                f"by_ep={{{', '.join(f'0x{ep:02x}: {count}' for ep, count in sequence_stats['by_ep'].items())}}}",
+            )
         print(
             "device:",
             f"bytes_completed={stop_status['bytes_completed']}",
@@ -7802,6 +7929,8 @@ def main():
                         help="buffer size for la-bench-raw-mem copy/direct modes")
     parser.add_argument("--block-bytes", type=int, default=65024,
                         help="PSRAM sample block size for la-ep-in-bench")
+    parser.add_argument("--validate-sequence", action="store_true",
+                        help="validate sequenced PSRAM blocks for la-ep-in-bench")
     parser.add_argument("--dma-burst", type=int, choices=(16, 32, 64, 128), default=32,
                         help="GDMA burst size for psram-bench")
     parser.add_argument("--chunk-bytes", type=int, choices=(64, 256, 1024, 2048, 4096, 8192, 32768),
