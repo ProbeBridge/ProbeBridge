@@ -1326,6 +1326,7 @@ static void hbprobe_la_hw_pattern_stop(void);
 static void hbprobe_la_ep_in_bench_sync_task(void *arg);
 static void hbprobe_la_ep_in_bench_submit_next(void);
 static void hbprobe_la_ep_in_bench_release_buffers(void);
+static uint8_t hbprobe_la_ep_in_bench_ep_addr(uint32_t slot);
 static bool hbprobe_la_prle_usb_stream_submit_next(void);
 static void hbprobe_la_prle_usb_stream_kick(void);
 static void hbprobe_la_prle_usb_stream_task(void *arg);
@@ -10486,6 +10487,52 @@ static bool hbprobe_la_prle_usb_stream_wait_idle(uint32_t timeout_ms)
     return hbprobe_la_prle_usb_stream_idle();
 }
 
+static void hbprobe_la_reopen_la_in_endpoint(uint8_t ep_addr)
+{
+    tusb_desc_endpoint_t desc = {
+        .bLength = sizeof(tusb_desc_endpoint_t),
+        .bDescriptorType = TUSB_DESC_ENDPOINT,
+        .bEndpointAddress = ep_addr,
+        .bmAttributes = {
+            .xfer = TUSB_XFER_BULK,
+        },
+        .wMaxPacketSize = tud_speed_get() == TUSB_SPEED_HIGH ? 512U : 64U,
+        .bInterval = 0U,
+    };
+
+    usbd_edpt_close(0, ep_addr);
+    if (!usbd_edpt_open(0, &desc)) {
+        s_prle_usb_stream_last_error = (uint32_t)ESP_FAIL;
+        s_prle_info.last_error = (uint32_t)ESP_FAIL;
+        ESP_LOGW(TAG, "reopen LA endpoint 0x%02" PRIx8 " failed", ep_addr);
+    }
+}
+
+static esp_err_t hbprobe_la_prle_usb_stream_stop_and_recover(uint32_t timeout_ms)
+{
+    hbprobe_la_prle_usb_stream_stop();
+    if (hbprobe_la_prle_usb_stream_wait_idle(timeout_ms)) {
+        return ESP_OK;
+    }
+
+    const uint32_t stuck_mask = hbprobe_la_prle_usb_stream_inflight_mask();
+    ESP_LOGW(TAG, "PRLE USB stream stuck, inflight mask=0x%08" PRIx32
+             ", recovering LA IN endpoints", stuck_mask);
+
+    for (uint32_t slot = 0; slot < HBPROBE_LA_EP_IN_BENCH_MAX_EPS; slot++) {
+        if ((stuck_mask & BIT(slot)) != 0U) {
+            hbprobe_la_reopen_la_in_endpoint(hbprobe_la_ep_in_bench_ep_addr(slot));
+        }
+    }
+
+    s_prle_usb_stream_stale_complete_count +=
+        hbprobe_la_prle_usb_stream_inflight_count();
+    s_prle_usb_stream_last_error = (uint32_t)ESP_ERR_TIMEOUT;
+    s_prle_info.last_error = (uint32_t)ESP_ERR_TIMEOUT;
+    hbprobe_la_prle_usb_stream_reset_state();
+    return ESP_OK;
+}
+
 static void hbprobe_la_prle_usb_stream_restore_ready(uint32_t slot,
                                                      uint32_t block)
 {
@@ -14603,10 +14650,8 @@ static esp_err_t hbprobe_la_session_start_prepare(bool stop_pattern_sources,
 
     hbprobe_la_gpio_trigger_disarm(true);
     hbprobe_la_ep_in_bench_stop();
-    hbprobe_la_prle_usb_stream_stop();
-    if (!hbprobe_la_prle_usb_stream_wait_idle(100U)) {
-        return ESP_ERR_TIMEOUT;
-    }
+    ESP_RETURN_ON_ERROR(hbprobe_la_prle_usb_stream_stop_and_recover(100U),
+                        TAG, "recover PRLE USB stream failed");
     if (stop_pattern_sources) {
         (void)hbprobe_la_pattern_stop();
         hbprobe_la_hw_pattern_stop();
@@ -15097,12 +15142,7 @@ static void hbprobe_la_prle_bench_release_buffers_ex(bool keep_capture)
     hbprobe_la_marker_release();
     bool free_capture = !keep_capture;
     if (free_capture) {
-        hbprobe_la_prle_usb_stream_stop();
-        if (!hbprobe_la_prle_usb_stream_wait_idle(100U)) {
-            free_capture = false;
-            s_prle_info.last_error = (uint32_t)ESP_ERR_TIMEOUT;
-            s_prle_usb_stream_last_error = (uint32_t)ESP_ERR_TIMEOUT;
-        }
+        (void)hbprobe_la_prle_usb_stream_stop_and_recover(100U);
     }
     hbprobe_la_prle_stop_block_workers(1000U);
     hbprobe_la_prle_destroy_pair_workers();
