@@ -1,7 +1,7 @@
 # HB Probe Node Product Spec
 
 Status: living product definition  
-Last updated: 2026-06-19
+Last updated: 2026-06-21
 
 This document is the stable reference for HB Probe Node product targets and
 specification decisions. One-off benchmark reports should link here instead of
@@ -313,6 +313,50 @@ Raw-equivalent depth for 30 MiB:
 
 Useful PRLE compression extends practical depth. High-entropy input reduces to
 raw-buffer bounded depth.
+
+## LA Input Reliability Qualification
+
+40 MHz counter/gray continuity testing is an input-front-end reliability
+qualification item, not the primary software functional-path acceptance test.
+
+Functional PRLE/raw-buffer path validation checks:
+
+- PARLIO/BitScrambler starts and runs without driver errors.
+- Encoder/raw-buffer storage reports no raw/encode/PSRAM overflow for the
+  selected product mode.
+- PRLE block sequence is complete after PC-side two-EP sorting.
+- USB readout has no invalid headers, missing blocks, or duplicate blocks.
+- Captured data is preserved up to the reported bounded depth or stop reason.
+
+Input reliability qualification checks:
+
+- Counter/gray sample continuity at the requested input frequency.
+- Channel-to-pin ordering and lane mapping.
+- Sampling edge margin versus the external source.
+- Drive strength, ringing, crosstalk, ground return, and wiring/PCB SI margin.
+- Frequency/channel-count derating on the development-board jumper setup.
+
+For the current development boards, 40 MHz continuity failures with PRLE block
+sequence intact should be reported as `input_reliability_unqualified` unless
+there is evidence of firmware overflow or USB/PSRAM data loss. The jumper-wire
+setup is acceptable for software path validation, but it is not a product
+acceptance fixture for 40 MHz digital input reliability.
+
+Product-board qualification should use a controlled fixture:
+
+- short and repeatable signal/ground routing,
+- known registered counter/gray source,
+- drive-strength and edge-rate sweep,
+- channel subset sweep,
+- binary counter and gray-code cases,
+- external LA cross-check when needed.
+
+HBView and CLI reports should therefore separate:
+
+```text
+capture path result: streaming_live / bounded_complete / bounded_full / capture_overflow
+input reliability result: untested / pass / fail / unqualified_fixture
+```
 
 ## Trigger Model
 
