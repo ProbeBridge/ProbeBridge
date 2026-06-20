@@ -5971,10 +5971,14 @@ static HBPROBE_LA_PRLE_HOT_ATTR bool hbprobe_la_prle_measure_16x4_pair_u64(
 
 static inline uint32_t hbprobe_la_prle_direct_raw_pair(uint32_t logical_pair)
 {
+    if (s_prle_runtime_bs_program_valid != 0U) {
+        return logical_pair;
+    }
     /*
      * Direct PARLIO payload pair lanes are observed rotated by one 16-bit word:
      * logical pair0 is in raw pair7, logical pair1 is in raw pair0, etc.
-     * Keep frame headers logical and remap only the source pair.
+     * The runtime PRLE BitScrambler program precompensates this. Keep the
+     * legacy remap only for static BitScrambler captures.
      */
     return (logical_pair + ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U)) &
            ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U);
@@ -14413,12 +14417,35 @@ static esp_err_t hbprobe_la_prle_build_runtime_bitscrambler(void)
         uint8_t mux[32];
         for (uint32_t out = 0; out < 32U; out++) {
             const uint32_t global_bit = inst * 32U + out;
-            const uint32_t logical_ch = global_bit / 4U;
-            const uint32_t phase = global_bit & 3U;
+            /*
+             * The PARLIO/BitScrambler direct payload arrives at the PRLE block
+             * encoder rotated by one pair byte. Pre-rotate the generated
+             * program so the stored raw group layout remains logical pair0,
+             * pair1, ... and the encoder/host only need the returned
+             * logical-to-physical channel map.
+             */
+            const uint32_t output_pair = global_bit / 8U;
+            const uint32_t pair_bit = global_bit & 7U;
+            const uint32_t logical_pair =
+                (output_pair + ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U)) &
+                ((HBPROBE_LA_CHANNEL_COUNT / 2U) - 1U);
+            const uint32_t logical_ch =
+                logical_pair * 2U + (pair_bit >> 2U);
+            const uint32_t phase = pair_bit & 3U;
             uint8_t physical = s_prle_resolved_logical_to_physical[logical_ch];
-            mux[out] = physical < HBPROBE_LA_CHANNEL_COUNT ?
-                (uint8_t)(phase * HBPROBE_LA_CHANNEL_COUNT + physical) :
-                (uint8_t)HBPROBE_LA_PRLE_BS_IN_LOW;
+            if (physical >= HBPROBE_LA_CHANNEL_COUNT) {
+                /*
+                 * Do not use the constant-low pseudo input in write
+                 * instructions. Empirically it is safe for the final no-write
+                 * jump instruction, but it can corrupt output lane alignment
+                 * when used for inactive/padding channels in the two write
+                 * instructions. Map ignored lanes to real physical lanes; the
+                 * returned channel map still tells the host which logical lanes
+                 * are valid.
+                 */
+                physical = (uint8_t)logical_ch;
+            }
+            mux[out] = (uint8_t)(phase * HBPROBE_LA_CHANNEL_COUNT + physical);
         }
         if (!hbprobe_la_bs_emit_instruction(program, &byte_pos, mux,
                                             HBPROBE_LA_PRLE_BS_OPCODE_NOP,
@@ -14480,6 +14507,11 @@ static esp_err_t hbprobe_la_prle_resolve_channel_map(void)
             ((1UL << (HBPROBE_LA_CHANNEL_COUNT / 2U)) - 1UL) :
             ((1UL << active_pairs) - 1UL);
         s_prle_resolved_pair_raw_mask = s_prle_requested_pair_raw_mask & all_pairs;
+        esp_err_t ret = hbprobe_la_prle_build_runtime_bitscrambler();
+        if (ret != ESP_OK) {
+            s_prle_resolved_map_error = (uint32_t)ret;
+            return ret;
+        }
         s_prle_resolved_map_valid = 1U;
         return ESP_OK;
     }
