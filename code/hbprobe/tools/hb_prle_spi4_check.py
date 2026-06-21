@@ -251,6 +251,12 @@ def decode_frame_samples(frame: bytes) -> tuple[int, list[int], int]:
     return sample_rate, samples, pair_mask
 
 
+def frame_sequence(frame: bytes) -> int:
+    if len(frame) < PRLE_FRAME_HEADER_BYTES or rd32(frame, 0) != PRLE_FRAME_MAGIC:
+        raise ValueError("bad frame magic")
+    return rd32(frame, 8)
+
+
 def iter_prle_frames(path: Path):
     data = path.read_bytes()
     off = 0
