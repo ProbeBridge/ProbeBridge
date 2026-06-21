@@ -4692,7 +4692,7 @@ void app_main(void)
     ESP_ERROR_CHECK(hbprobe_la_init());
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
-    tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 10, 1);
+    tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 15, 1);
     tusb_cfg.descriptor.device = hbprobe_usb_device_descriptor();
     tusb_cfg.descriptor.qualifier = hbprobe_usb_qualifier_descriptor();
     tusb_cfg.descriptor.string = hbprobe_usb_string_descriptor();

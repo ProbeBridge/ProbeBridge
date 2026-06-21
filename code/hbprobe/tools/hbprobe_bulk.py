@@ -405,7 +405,7 @@ LA_PRLE_MODES = {
     "direct-internal-block": 2,
 }
 LA_PRLE_ZC_BLOCK_BYTES = 32256
-LA_PRLE_ZC_BLOCK_COUNT = 6
+LA_PRLE_ZC_BLOCK_COUNT = 5
 LA_PRLE_ZC_PAYLOAD_BYTES = LA_PRLE_ZC_BLOCK_BYTES * LA_PRLE_ZC_BLOCK_COUNT
 LA_PRLE_ZC_OLD_PAYLOAD_BYTES = 192 * 1024
 LA_PRLE_ZC_PRE_NODE_ALIGN_PAYLOAD_BYTES = 32320 * 6
@@ -6748,9 +6748,23 @@ def la_capture_auto(args):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
         ctrl_la_reset(dev)
         time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
-    probe_status = la_prle_entropy_probe(product_policy_args)
-    high_entropy, reason = la_entropy_is_high(
-        probe_status, product_policy_args.entropy_threshold_x1000)
+    probe_status = {
+        "sample_rate_hz": int(product_policy_args.sample_rate_hz),
+        "target_bytes": 0,
+        "frame_count": 0,
+        "rle_frame_count": 0,
+        "raw_frame_count": 0,
+        "compression_ratio_x1000": 0,
+        "pair_policy_raw_mask": product_pair_policy["raw_mask"],
+        "pair_policy_mix_mask": product_pair_policy["mix_mask"],
+        "last_entropy_raw_mask": 0,
+        "last_user_raw_mask": product_pair_policy["raw_mask"],
+        "raw_overflow": 0,
+        "encode_overflow": 0,
+        "psram_overflow": 0,
+    }
+    high_entropy = False
+    reason = "entropy-probe-skipped-product-prle"
     print(
         "entropy-probe:",
         f"decision_reason={reason}",
@@ -6778,11 +6792,6 @@ def la_capture_auto(args):
         f"encode_overflow={probe_status.get('encode_overflow')}",
         f"psram_overflow={probe_status.get('psram_overflow')}",
     )
-    if not getattr(args, "no_la_soft_cleanup", False):
-        dev = find_device(INTERFACE_LA, claim=False, configure=False)
-        ctrl_la_reset(dev)
-        time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
-
     # Product capture stays on PRLE raw/mix. Direct raw-buffer remains available
     # as an explicit diagnostic command, but the governor must not bypass PRLE.
     use_direct_raw_buffer = False

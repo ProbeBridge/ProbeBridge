@@ -179,7 +179,7 @@ BITSCRAMBLER_PROGRAM(s_la_rx_chmajor_8s_8ch_program, "la_rx_chmajor_8s_8ch");
       (HBPROBE_LA_CHANNEL_HEADER_SIZE + \
        (HBPROBE_LA_PRLE_ZC_BLOCK_BYTES / (HBPROBE_LA_CHANNEL_COUNT / 2U)))))
 #define HBPROBE_LA_PRLE_ZC_FRAME_BYTES HBPROBE_LA_PRLE_ZC_PAIR_RAW_FRAME_BYTES
-#define HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT 6U
+#define HBPROBE_LA_PRLE_ZC_DEFAULT_BLOCK_COUNT 5U
 #define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_TARGET_COUNT 5U
 #define HBPROBE_LA_PRLE_ZC_DIRECT_BLOCK_MIN_COUNT 2U
 #define HBPROBE_LA_PRLE_ZC_DEFAULT_PAYLOAD_BYTES \
@@ -804,8 +804,6 @@ static uint32_t s_word_rle_bench_word_bits = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_W
 static uint32_t s_word_rle_bench_iterations = HBPROBE_LA_WORD_RLE_BENCH_DEFAULT_ITERATIONS;
 static uint32_t s_word_rle_bench_internal_bytes = HBPROBE_LA_WORD_RLE_INTERNAL_CHUNK_BYTES;
 static uint32_t s_word_rle_bench_path = HBPROBE_LA_WORD_RLE_PATH_CHANNEL_MAJOR_DIRECT;
-static EXT_RAM_BSS_ATTR uint8_t s_prle_static_direct_payload[HBPROBE_LA_PRLE_ZC_MAX_PAYLOAD_BYTES]
-    __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 static EXT_RAM_BSS_ATTR uint8_t s_prle_static_frame[HBPROBE_LA_PRLE_ZC_FRAME_BYTES]
     __attribute__((aligned(HBPROBE_LA_CACHE_LINE_SIZE)));
 static EXT_RAM_BSS_ATTR uint8_t s_prle_static_output_stages[HBPROBE_LA_PRLE_PSRAM_STATIC_STAGING_BLOCK_COUNT]
@@ -15787,7 +15785,7 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
                         ~(HBPROBE_LA_CACHE_LINE_SIZE - 1U);
         ESP_RETURN_ON_FALSE(hbprobe_la_prle_direct_payload_bytes_valid(payload_bytes),
                             ESP_ERR_INVALID_ARG, TAG,
-                            "direct PRLE payload must be a 32256-byte multiple up to 193536 bytes");
+                            "direct PRLE payload must be a 32256-byte multiple up to 161280 bytes");
         s_prle_direct_block_bytes = HBPROBE_LA_PRLE_ZC_BLOCK_BYTES;
         uint32_t requested_blocks = payload_bytes / s_prle_direct_block_bytes;
         if (block_worker_mode) {
@@ -15819,9 +15817,8 @@ static esp_err_t hbprobe_la_prle_bench_alloc_buffers(void)
                                 ESP_ERR_NO_MEM, TAG,
                                 "no internal direct PRLE raw ring memory");
         } else {
-            s_prle_direct_payload = s_prle_static_direct_payload;
-            s_prle_direct_payload_bytes = payload_bytes;
-            s_prle_direct_block_count = requested_blocks;
+            ESP_RETURN_ON_FALSE(false, ESP_ERR_NOT_SUPPORTED, TAG,
+                                "direct PRLE static PSRAM payload fallback is disabled");
         }
         ESP_RETURN_ON_FALSE(s_prle_direct_block_count != 0U,
                             ESP_ERR_INVALID_ARG, TAG,
