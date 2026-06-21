@@ -222,19 +222,28 @@ static uint8_t tb_spi4_miso_byte(uint32_t bus, uint32_t byte_index)
                      (uint8_t)(0xa5U + bus * 0x11U));
 }
 
+typedef enum {
+    TB_SPI4_PHASE_CS_HIGH = 0,
+    TB_SPI4_PHASE_CS_SETUP_LOW,
+    TB_SPI4_PHASE_TRANSFER,
+    TB_SPI4_PHASE_CS_HOLD_LOW,
+} tb_spi4_phase_t;
+
 typedef struct {
     uint32_t sclk_hz;
     uint32_t half_phase;
     uint32_t half_hz;
-    uint32_t gap_samples;
-    uint32_t gap_left;
+    uint32_t setup_samples;
+    uint32_t hold_samples;
+    uint32_t high_samples;
+    uint32_t delay_left;
     uint32_t byte_index;
     uint8_t bit_index;
     uint8_t mosi_bit;
     uint8_t miso_bit;
     bool sclk;
-    bool cs_high;
     bool finish_byte_on_fall;
+    tb_spi4_phase_t phase;
 } tb_spi4_bus_state_t;
 
 static void tb_spi4_bus_load_bit(tb_spi4_bus_state_t *bus, uint32_t bus_index)
@@ -251,37 +260,82 @@ static void tb_spi4_bus_init(tb_spi4_bus_state_t *bus, uint32_t sclk_hz,
     memset(bus, 0, sizeof(*bus));
     bus->sclk_hz = sclk_hz;
     bus->half_hz = sclk_hz * 2U;
-    bus->gap_samples = (sample_hz + sclk_hz - 1U) / sclk_hz * 2U;
-    if (bus->gap_samples < 4U) {
-        bus->gap_samples = 4U;
+    const uint32_t sclk_period_samples = (sample_hz + sclk_hz - 1U) / sclk_hz;
+    bus->setup_samples = sclk_period_samples * 2U;
+    bus->hold_samples = sclk_period_samples * 2U;
+    bus->high_samples = sclk_period_samples * 4U;
+    if (bus->setup_samples < 4U) {
+        bus->setup_samples = 4U;
     }
-    bus->cs_high = false;
+    if (bus->hold_samples < 4U) {
+        bus->hold_samples = 4U;
+    }
+    if (bus->high_samples < 8U) {
+        bus->high_samples = 8U;
+    }
+    bus->phase = TB_SPI4_PHASE_CS_HIGH;
+    bus->delay_left = bus->high_samples;
     tb_spi4_bus_load_bit(bus, bus_index);
 }
 
 static uint8_t tb_spi4_current_bit(uint32_t bus_index, const tb_spi4_bus_state_t *bus,
                                    bool miso)
 {
-    if (bus->cs_high) {
+    if (bus->phase == TB_SPI4_PHASE_CS_HIGH ||
+        bus->phase == TB_SPI4_PHASE_CS_HOLD_LOW) {
         return 0;
     }
     return miso ? bus->miso_bit : bus->mosi_bit;
 }
 
+static bool tb_spi4_delay_done(tb_spi4_bus_state_t *bus)
+{
+    if (bus->delay_left > 0U) {
+        bus->delay_left--;
+        return false;
+    }
+    return true;
+}
+
 static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
                                 uint32_t sample_hz)
 {
-    if (bus->cs_high) {
+    if (bus->phase == TB_SPI4_PHASE_CS_HIGH) {
         bus->sclk = false;
         bus->half_phase = 0;
-        if (bus->gap_left > 0U) {
-            bus->gap_left--;
+        bus->mosi_bit = 0;
+        bus->miso_bit = 0;
+        if (!tb_spi4_delay_done(bus)) {
             return;
         }
-        bus->cs_high = false;
+        bus->phase = TB_SPI4_PHASE_CS_SETUP_LOW;
+        bus->delay_left = bus->setup_samples;
         bus->bit_index = 0;
         bus->finish_byte_on_fall = false;
         tb_spi4_bus_load_bit(bus, bus_index);
+        return;
+    }
+
+    if (bus->phase == TB_SPI4_PHASE_CS_SETUP_LOW) {
+        bus->sclk = false;
+        bus->half_phase = 0;
+        if (!tb_spi4_delay_done(bus)) {
+            return;
+        }
+        bus->phase = TB_SPI4_PHASE_TRANSFER;
+        return;
+    }
+
+    if (bus->phase == TB_SPI4_PHASE_CS_HOLD_LOW) {
+        bus->sclk = false;
+        bus->half_phase = 0;
+        if (!tb_spi4_delay_done(bus)) {
+            return;
+        }
+        bus->phase = TB_SPI4_PHASE_CS_HIGH;
+        bus->delay_left = bus->high_samples;
+        bus->mosi_bit = 0;
+        bus->miso_bit = 0;
         return;
     }
 
@@ -295,10 +349,10 @@ static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
             }
         } else {
             if (bus->finish_byte_on_fall) {
-                bus->cs_high = true;
+                bus->phase = TB_SPI4_PHASE_CS_HOLD_LOW;
                 bus->sclk = false;
                 bus->bit_index = 0;
-                bus->gap_left = bus->gap_samples;
+                bus->delay_left = bus->hold_samples;
                 bus->byte_index++;
                 bus->mosi_bit = 0;
                 bus->miso_bit = 0;
@@ -341,7 +395,7 @@ static esp_err_t tb_prepare_spi4(uint32_t sample_hz)
             if (tb_spi4_current_bit(i, &bus[i], true)) {
                 value |= (uint16_t)(1U << (base + 2U));
             }
-            if (bus[i].cs_high) {
+            if (bus[i].phase == TB_SPI4_PHASE_CS_HIGH) {
                 value |= (uint16_t)(1U << (base + 3U));
             }
         }
