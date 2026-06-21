@@ -6749,6 +6749,8 @@ def la_capture_auto(args):
         ctrl_la_reset(dev)
         time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
     probe_status = {
+        "preflight_probe_skipped": 1,
+        "runtime_mix_entropy_enabled": 1,
         "sample_rate_hz": int(product_policy_args.sample_rate_hz),
         "target_bytes": 0,
         "frame_count": 0,
@@ -6764,11 +6766,13 @@ def la_capture_auto(args):
         "psram_overflow": 0,
     }
     high_entropy = False
-    reason = "entropy-probe-skipped-product-prle"
+    reason = "preflight-entropy-probe-skipped"
+    runtime_prle_reason = "product-prle-runtime-mix"
     print(
-        "entropy-probe:",
+        "preflight-entropy-probe:",
+        f"skipped=1",
         f"decision_reason={reason}",
-        f"high_entropy={int(high_entropy)}",
+        f"runtime_mix_entropy_enabled=1",
         f"product_policy_reason={product_pair_policy['reason']}",
         f"mix_default_allowed={product_pair_policy['mix_default_allowed']}",
         f"channel_rate={product_pair_policy['channel_rate']}",
@@ -6831,7 +6835,7 @@ def la_capture_auto(args):
         elif requested_target > 0:
             raw_args.target_bytes = requested_target
         print(
-            "entropy-decision:",
+            "runtime-prle-decision:",
             "mode=direct-psram-raw-buffer",
             "reason=high-entropy-or-probe-pressure",
             f"read_window={raw_args.read_window}",
@@ -6928,9 +6932,10 @@ def la_capture_auto(args):
     if prle_args.output and not prle_args.prle_output:
         prle_args.prle_output = prle_args.output
     print(
-        "entropy-decision:",
+        "runtime-prle-decision:",
         "mode=block-worker-prle-usb-stream",
-        f"reason={'prle-product-path-high-entropy' if high_entropy else 'rle-useful'}",
+        f"reason={runtime_prle_reason}",
+        "runtime_mix_entropy_enabled=1",
         f"stream_ep_count={prle_args.stream_ep_count}",
         f"target_bytes={prle_args.target_bytes}",
         ("pair_policy=pending-device-resolve" if prle_channel_policy_requested(prle_args) else
@@ -6952,7 +6957,7 @@ def la_capture_auto(args):
         "capture-governor-result:",
         f"class={result_class}",
         "selected_mode=block-worker-prle-usb-stream",
-        f"decision_reason={reason}",
+        f"decision_reason={runtime_prle_reason}",
         f"target_bytes={int(status.get('target_bytes') or prle_args.target_bytes)}",
         f"frames={status.get('frame_count')}",
         f"rle_frames={status.get('rle_frame_count')}",
@@ -6980,6 +6985,8 @@ def la_capture_auto(args):
             extra={
                 "product_storage_bytes": product_storage_bytes,
                 "probe_status": probe_status,
+                "preflight_entropy_probe_skipped": True,
+                "runtime_mix_entropy_enabled": True,
                 "product_pair_policy": product_pair_policy,
             },
         ),
@@ -6987,7 +6994,9 @@ def la_capture_auto(args):
         "selected_mode": "block-worker-prle-usb-stream",
         "result_class": result_class,
         "high_entropy": high_entropy,
-        "decision_reason": reason,
+        "decision_reason": runtime_prle_reason,
+        "preflight_entropy_probe_skipped": True,
+        "runtime_mix_entropy_enabled": True,
         "probe_status": probe_status,
         "capture_status": status,
         "requested_target_bytes": int(prle_args.target_bytes),
