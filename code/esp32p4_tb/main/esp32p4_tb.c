@@ -24,6 +24,9 @@
 #define TB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 #define TB_DEFAULT_PATTERN TB_PATTERN_COUNTER16
 #define TB_DEFAULT_FREQUENCY_HZ 10000000U
+#define TB_SPI4_CS_SETUP_SCK_CYCLES 2U
+#define TB_SPI4_CS_HOLD_SCK_CYCLES 2U
+#define TB_SPI4_CS_HIGH_SCK_CYCLES 4U
 
 typedef enum {
     TB_PATTERN_NONE = 0,
@@ -243,6 +246,7 @@ typedef struct {
     uint8_t miso_bit;
     bool sclk;
     bool finish_byte_on_fall;
+    bool load_next_on_high;
     tb_spi4_phase_t phase;
 } tb_spi4_bus_state_t;
 
@@ -261,9 +265,9 @@ static void tb_spi4_bus_init(tb_spi4_bus_state_t *bus, uint32_t sclk_hz,
     bus->sclk_hz = sclk_hz;
     bus->half_hz = sclk_hz * 2U;
     const uint32_t sclk_period_samples = (sample_hz + sclk_hz - 1U) / sclk_hz;
-    bus->setup_samples = sclk_period_samples * 2U;
-    bus->hold_samples = sclk_period_samples * 2U;
-    bus->high_samples = sclk_period_samples * 4U;
+    bus->setup_samples = sclk_period_samples * TB_SPI4_CS_SETUP_SCK_CYCLES;
+    bus->hold_samples = sclk_period_samples * TB_SPI4_CS_HOLD_SCK_CYCLES;
+    bus->high_samples = sclk_period_samples * TB_SPI4_CS_HIGH_SCK_CYCLES;
     if (bus->setup_samples < 4U) {
         bus->setup_samples = 4U;
     }
@@ -312,6 +316,7 @@ static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
         bus->delay_left = bus->setup_samples;
         bus->bit_index = 0;
         bus->finish_byte_on_fall = false;
+        bus->load_next_on_high = false;
         tb_spi4_bus_load_bit(bus, bus_index);
         return;
     }
@@ -339,6 +344,11 @@ static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
         return;
     }
 
+    if (bus->sclk && bus->load_next_on_high) {
+        tb_spi4_bus_load_bit(bus, bus_index);
+        bus->load_next_on_high = false;
+    }
+
     bus->half_phase += bus->half_hz;
     while (bus->half_phase >= sample_hz) {
         bus->half_phase -= sample_hz;
@@ -346,6 +356,9 @@ static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
         if (bus->sclk) {
             if (bus->bit_index >= 7U) {
                 bus->finish_byte_on_fall = true;
+            } else {
+                bus->bit_index++;
+                bus->load_next_on_high = true;
             }
         } else {
             if (bus->finish_byte_on_fall) {
@@ -357,10 +370,9 @@ static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
                 bus->mosi_bit = 0;
                 bus->miso_bit = 0;
                 bus->finish_byte_on_fall = false;
+                bus->load_next_on_high = false;
                 break;
             }
-            bus->bit_index++;
-            tb_spi4_bus_load_bit(bus, bus_index);
         }
     }
 }
