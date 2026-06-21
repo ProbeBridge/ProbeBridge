@@ -32,6 +32,7 @@ typedef enum {
     TB_PATTERN_GRAY16,
     TB_PATTERN_WALKING16,
     TB_PATTERN_ADVMIX16,
+    TB_PATTERN_SPI4,
 } tb_pattern_t;
 
 static const char *TAG = "esp32p4_tb";
@@ -89,6 +90,8 @@ static const char *tb_pattern_name(tb_pattern_t pattern)
         return "walking16";
     case TB_PATTERN_ADVMIX16:
         return "advmix16";
+    case TB_PATTERN_SPI4:
+        return "spi4";
     default:
         return "none";
     }
@@ -202,6 +205,155 @@ static esp_err_t tb_prepare_advmix16(void)
     return ESP_OK;
 }
 
+static uint8_t tb_spi4_mosi_byte(uint32_t bus, uint32_t byte_index)
+{
+    static const uint8_t seq[4][8] = {
+        {0x9a, 0xa5, 0x3c, 0xc3, 0x5a, 0x81, 0x7e, 0x24},
+        {0x6d, 0x96, 0xf0, 0x0f, 0x33, 0xcc, 0x55, 0xaa},
+        {0x12, 0x48, 0x84, 0x21, 0xde, 0xad, 0xbe, 0xef},
+        {0xfe, 0x01, 0x87, 0x78, 0x69, 0x96, 0xb4, 0x4b},
+    };
+    return seq[bus & 3U][byte_index & 7U];
+}
+
+static uint8_t tb_spi4_miso_byte(uint32_t bus, uint32_t byte_index)
+{
+    return (uint8_t)(tb_spi4_mosi_byte(bus, byte_index) ^
+                     (uint8_t)(0xa5U + bus * 0x11U));
+}
+
+typedef struct {
+    uint32_t sclk_hz;
+    uint32_t half_phase;
+    uint32_t half_hz;
+    uint32_t gap_samples;
+    uint32_t gap_left;
+    uint32_t byte_index;
+    uint8_t bit_index;
+    uint8_t mosi_bit;
+    uint8_t miso_bit;
+    bool sclk;
+    bool cs_high;
+    bool finish_byte_on_fall;
+} tb_spi4_bus_state_t;
+
+static void tb_spi4_bus_load_bit(tb_spi4_bus_state_t *bus, uint32_t bus_index)
+{
+    bus->mosi_bit = (uint8_t)((tb_spi4_mosi_byte(bus_index, bus->byte_index) >>
+                               (7U - bus->bit_index)) & 1U);
+    bus->miso_bit = (uint8_t)((tb_spi4_miso_byte(bus_index, bus->byte_index) >>
+                               (7U - bus->bit_index)) & 1U);
+}
+
+static void tb_spi4_bus_init(tb_spi4_bus_state_t *bus, uint32_t sclk_hz,
+                             uint32_t sample_hz, uint32_t bus_index)
+{
+    memset(bus, 0, sizeof(*bus));
+    bus->sclk_hz = sclk_hz;
+    bus->half_hz = sclk_hz * 2U;
+    bus->gap_samples = (sample_hz + sclk_hz - 1U) / sclk_hz * 2U;
+    if (bus->gap_samples < 4U) {
+        bus->gap_samples = 4U;
+    }
+    bus->cs_high = false;
+    tb_spi4_bus_load_bit(bus, bus_index);
+}
+
+static uint8_t tb_spi4_current_bit(uint32_t bus_index, const tb_spi4_bus_state_t *bus,
+                                   bool miso)
+{
+    if (bus->cs_high) {
+        return 0;
+    }
+    return miso ? bus->miso_bit : bus->mosi_bit;
+}
+
+static void tb_spi4_bus_advance(tb_spi4_bus_state_t *bus, uint32_t bus_index,
+                                uint32_t sample_hz)
+{
+    if (bus->cs_high) {
+        bus->sclk = false;
+        bus->half_phase = 0;
+        if (bus->gap_left > 0U) {
+            bus->gap_left--;
+            return;
+        }
+        bus->cs_high = false;
+        bus->bit_index = 0;
+        bus->finish_byte_on_fall = false;
+        tb_spi4_bus_load_bit(bus, bus_index);
+        return;
+    }
+
+    bus->half_phase += bus->half_hz;
+    while (bus->half_phase >= sample_hz) {
+        bus->half_phase -= sample_hz;
+        bus->sclk = !bus->sclk;
+        if (bus->sclk) {
+            if (bus->bit_index >= 7U) {
+                bus->finish_byte_on_fall = true;
+            }
+        } else {
+            if (bus->finish_byte_on_fall) {
+                bus->cs_high = true;
+                bus->sclk = false;
+                bus->bit_index = 0;
+                bus->gap_left = bus->gap_samples;
+                bus->byte_index++;
+                bus->mosi_bit = 0;
+                bus->miso_bit = 0;
+                bus->finish_byte_on_fall = false;
+                break;
+            }
+            bus->bit_index++;
+            tb_spi4_bus_load_bit(bus, bus_index);
+        }
+    }
+}
+
+static esp_err_t tb_prepare_spi4(uint32_t sample_hz)
+{
+    static const uint32_t sclk_hz[4] = {300000U, 7000000U, 13000000U, 19000000U};
+    const size_t samples = 131072U;
+    tb_spi4_bus_state_t bus[4];
+
+    if (sample_hz < 40000000U) {
+        ESP_LOGW(TAG, "spi4 sample clock %" PRIu32
+                 " is below the recommended 40 MHz for 19 MHz SCLK",
+                 sample_hz);
+    }
+    ESP_RETURN_ON_ERROR(tb_alloc_payload(samples * 2U), TAG, "alloc spi4 payload failed");
+
+    for (uint32_t i = 0; i < 4U; i++) {
+        tb_spi4_bus_init(&bus[i], sclk_hz[i], sample_hz, i);
+    }
+
+    for (uint32_t sample = 0; sample < samples; sample++) {
+        uint16_t value = 0;
+        for (uint32_t i = 0; i < 4U; i++) {
+            const uint32_t base = i * 4U;
+            if (bus[i].sclk) {
+                value |= (uint16_t)(1U << base);
+            }
+            if (tb_spi4_current_bit(i, &bus[i], false)) {
+                value |= (uint16_t)(1U << (base + 1U));
+            }
+            if (tb_spi4_current_bit(i, &bus[i], true)) {
+                value |= (uint16_t)(1U << (base + 2U));
+            }
+            if (bus[i].cs_high) {
+                value |= (uint16_t)(1U << (base + 3U));
+            }
+        }
+        s_payload[2U * sample] = (uint8_t)(value & 0xFFU);
+        s_payload[2U * sample + 1U] = (uint8_t)(value >> 8U);
+        for (uint32_t i = 0; i < 4U; i++) {
+            tb_spi4_bus_advance(&bus[i], i, sample_hz);
+        }
+    }
+    return ESP_OK;
+}
+
 static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
 {
     if (frequency_hz == 0U) {
@@ -232,6 +384,10 @@ static esp_err_t tb_start(tb_pattern_t pattern, uint32_t frequency_hz)
     case TB_PATTERN_ADVMIX16:
         data_width = 16U;
         ret = tb_prepare_advmix16();
+        break;
+    case TB_PATTERN_SPI4:
+        data_width = 16U;
+        ret = tb_prepare_spi4(frequency_hz);
         break;
     default:
         ret = ESP_ERR_INVALID_ARG;
@@ -318,6 +474,7 @@ static void tb_print_help(void)
     printf("  counter8 <freq_hz> [data_drive] [clk_drive]\n");
     printf("  walking16 <freq_hz> [data_drive] [clk_drive]\n");
     printf("  advmix16 <freq_hz> [data_drive] [clk_drive]\n");
+    printf("  spi4 <freq_hz> [data_drive] [clk_drive]  # 4 SPI groups: 300k/7M/13M/19M SCLK\n");
     printf("notes:\n");
     printf("  freq_hz is PARLIO TX clock/sample rate; D0 toggles at freq_hz/2.\n");
     printf("  drive caps are 0..3; default data=1 clk=1 to reduce jumper-wire ringing.\n");
@@ -357,7 +514,8 @@ static void tb_handle_line(char *line)
                strcmp(cmd, "counter16") == 0 ||
                strcmp(cmd, "counter8") == 0 ||
                strcmp(cmd, "walking16") == 0 ||
-               strcmp(cmd, "advmix16") == 0) {
+               strcmp(cmd, "advmix16") == 0 ||
+               strcmp(cmd, "spi4") == 0) {
         char *end = NULL;
         uint32_t hz = (uint32_t)strtoul(arg, &end, 0);
         if (arg == end || hz == 0U) {
@@ -395,6 +553,8 @@ static void tb_handle_line(char *line)
             pattern = TB_PATTERN_WALKING16;
         } else if (strcmp(cmd, "advmix16") == 0) {
             pattern = TB_PATTERN_ADVMIX16;
+        } else if (strcmp(cmd, "spi4") == 0) {
+            pattern = TB_PATTERN_SPI4;
         }
         s_data_drive_cap = data_drive;
         s_clk_drive_cap = clk_drive;

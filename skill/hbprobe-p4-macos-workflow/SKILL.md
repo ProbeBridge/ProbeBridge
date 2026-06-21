@@ -141,6 +141,7 @@ Control the second ESP32-P4 PARLIO TX testbench board:
 ```bash
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-flash-current
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern gray16 --frequency-hz 40000000
+python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern spi4 --frequency-hz 40000000 --data-drive 1 --clk-drive 1
 python3 skill/hbprobe-p4-macos-workflow/scripts/hbprobe_p4_macos.py tb-pattern stop
 ```
 
@@ -152,6 +153,11 @@ should use `--rx-clock external --rx-clk-gpio 16 --rx-sample-edge neg`.
 The current testbench firmware starts `counter16 10000000` automatically on
 boot, so HBView/device-option checks have a stable low-speed 16-bit counter
 source without sending a separate serial command.
+The `spi4` pattern uses the same D0..D15 wiring as the counter sources and
+generates four CPOL=0/CPHA=0 MSB-first SPI groups:
+`D0/D1/D2/D3 = SCLK/MOSI/MISO/CS @ 300 kHz`,
+`D4/D5/D6/D7 @ 7 MHz`, `D8/D9/D10/D11 @ 13 MHz`, and
+`D12/D13/D14/D15 @ 19 MHz`. Use a 40 MHz TX sample clock for this pattern.
 
 ## Interpretation Notes
 
