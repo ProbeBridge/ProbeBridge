@@ -237,6 +237,8 @@ LA_PRLE_BLOCK_HEADER_MAGIC = 0x424C5250
 LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE = 65024
 LA_PRLE_ASYNC_SAFE_STREAM_CHUNK_SIZE = 512
 LA_PRLE_ASYNC_SAFE_DEPTH = 16
+LA_PRLE_PRODUCT_ASYNC_STREAM_CHUNK_SIZE = 65536
+LA_PRLE_PRODUCT_ASYNC_DEPTH = 8
 LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
 LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S = 0x00000004
 LA_CHANNEL_HEADER_FMT = "<BBBBII"
@@ -6923,6 +6925,11 @@ def la_capture_auto(args):
     prle_args = argparse.Namespace(**vars(product_policy_args))
     prle_args.mode = "direct-internal-block"
     prle_args.stream_usb = True
+    prle_args.prle_async_stream = True
+    if int(prle_args.stream_chunk_size) == LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE:
+        prle_args.stream_chunk_size = LA_PRLE_PRODUCT_ASYNC_STREAM_CHUNK_SIZE
+    if int(prle_args.async_depth) <= 0:
+        prle_args.async_depth = LA_PRLE_PRODUCT_ASYNC_DEPTH
     prle_args.prle_force_rle = False
     prle_args.payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
     prle_args.psram_buffer_bytes = max(int(prle_args.psram_buffer_bytes),
@@ -6937,6 +6944,9 @@ def la_capture_auto(args):
         f"reason={runtime_prle_reason}",
         "runtime_mix_entropy_enabled=1",
         f"stream_ep_count={prle_args.stream_ep_count}",
+        f"async_stream={int(prle_args.prle_async_stream)}",
+        f"async_depth={int(prle_args.async_depth)}",
+        f"stream_chunk_size={int(prle_args.stream_chunk_size)}",
         f"target_bytes={prle_args.target_bytes}",
         ("pair_policy=pending-device-resolve" if prle_channel_policy_requested(prle_args) else
          f"pair_policy={prle_pair_policy_text(product_pair_policy['raw_mask'], product_pair_policy['active_channels'])}"),
