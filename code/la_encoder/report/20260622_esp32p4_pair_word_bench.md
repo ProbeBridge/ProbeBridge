@@ -149,6 +149,59 @@ python .\flash_pair_word_bench.py --build-only
 la_encoder_p4_pair_word_bench.bin binary size 0x2f630 bytes
 ```
 
+## PPA GRAY8 transpose probe
+
+Added a PPA SRM probe that treats the native bitscrambler block as a GRAY8
+image:
+
+```text
+in:  width=8,    height=4032
+out: width=4032, height=8
+target layout: out[pair * 4032 + time] = in[time * 8 + pair]
+```
+
+The probe tries the requested equivalent geometry first:
+
+```text
+PPA_SRM_ROTATION_ANGLE_270 + mirror_x
+```
+
+`PPA_SRM_ROTATION_ANGLE_270` is used because the IDF PPA API defines rotation
+angles as counter-clockwise; 270 CCW is 90 CW. It also tests the adjacent
+90/270 + X/Y mirror combinations and verifies the byte layout before using the
+output as encoder input.
+
+Board result on COM23:
+
+```text
+ppa_gray8 variant=cw_horizontal_mirror rotation=270ccw mirror_x=1 mirror_y=0 ret=0x102 verify=fail
+ppa_gray8 variant=cw_vertical_mirror   rotation=270ccw mirror_x=0 mirror_y=1 ret=0x102 verify=fail
+ppa_gray8 variant=ccw_horizontal_mirror rotation=90ccw mirror_x=1 mirror_y=0 ret=0x102 verify=fail
+ppa_gray8 variant=ccw_vertical_mirror   rotation=90ccw mirror_x=0 mirror_y=1 ret=0x102 verify=fail
+ppa_gray8_selected ret=0xffffffff valid=0
+```
+
+The PPA driver logs the root cause:
+
+```text
+ppa_srm: ppa_do_scale_rotate_mirror(188): unsupported color mode
+```
+
+Local IDF source confirms this is a hardware/revision limitation for the
+current board. `ppa_ll_srm_is_color_mode_supported()` only enables
+`PPA_SRM_COLOR_MODE_GRAY8` when `HAL_CONFIG(CHIP_SUPPORT_MIN_REV) >= 300`.
+This board boots as ESP32-P4 revision v1.0, and the project sdkconfig has:
+
+```text
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+```
+
+Conclusion: exact byte transpose through PPA SRM GRAY8 cannot run on the current
+ESP32-P4 rev v1.0 board. The pair-major encoder path was added and is wired to
+consume a verified PPA output without calling the strided `load_pair_word()`
+gather, but the runtime path stops before encoding because PPA cannot produce a
+valid GRAY8 output on this hardware.
+
 ## Marker IO 3.3 V fix
 
 The bench now follows hbprobe's board pad-domain setup before running the

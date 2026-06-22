@@ -7,6 +7,7 @@
 
 #include "driver/dedic_gpio.h"
 #include "driver/gpio.h"
+#include "driver/ppa.h"
 #include "esp_attr.h"
 #include "esp_cache.h"
 #include "esp_err.h"
@@ -100,6 +101,15 @@ typedef struct {
 } bench_result_t;
 
 typedef struct {
+    bool valid;
+    esp_err_t ret;
+    ppa_srm_rotation_angle_t rotation;
+    bool mirror_x;
+    bool mirror_y;
+    uint64_t ppa_us;
+} bench_ppa_transpose_result_t;
+
+typedef struct {
     dedic_gpio_bundle_handle_t bundle;
     uint32_t mask;
 } bench_marker_t;
@@ -120,6 +130,7 @@ typedef struct {
     SemaphoreHandle_t start_sem;
     SemaphoreHandle_t worker_done_sem;
     const uint8_t *raw;
+    bool pair_major;
     uint8_t *stage;
     uint8_t *psram_base;
     uint32_t psram_bytes;
@@ -373,6 +384,140 @@ static uint32_t checksum32(const uint8_t *data, uint32_t len)
     return acc;
 }
 
+static const char *ppa_rotation_name(ppa_srm_rotation_angle_t rotation)
+{
+    switch (rotation) {
+    case PPA_SRM_ROTATION_ANGLE_90:
+        return "90ccw";
+    case PPA_SRM_ROTATION_ANGLE_180:
+        return "180";
+    case PPA_SRM_ROTATION_ANGLE_270:
+        return "270ccw";
+    case PPA_SRM_ROTATION_ANGLE_0:
+    default:
+        return "0";
+    }
+}
+
+static bool verify_pair_major_layout(const uint8_t *raw,
+                                     const uint8_t *pair_major,
+                                     uint32_t *bad_pair,
+                                     uint32_t *bad_group,
+                                     uint8_t *actual,
+                                     uint8_t *expected)
+{
+    for (uint32_t pair = 0; pair < BENCH_PAIR_COUNT; pair++) {
+        for (uint32_t group = 0; group < BENCH_GROUP_COUNT; group++) {
+            const uint8_t a = pair_major[pair * BENCH_GROUP_COUNT + group];
+            const uint8_t e = raw[group * BENCH_PAIR_COUNT + pair];
+            if (a != e) {
+                *bad_pair = pair;
+                *bad_group = group;
+                *actual = a;
+                *expected = e;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static esp_err_t ppa_gray8_native_to_pair_major(
+    const uint8_t *raw,
+    uint8_t *pair_major,
+    bench_ppa_transpose_result_t *selected)
+{
+    static const struct {
+        ppa_srm_rotation_angle_t rotation;
+        bool mirror_x;
+        bool mirror_y;
+        const char *name;
+    } variants[] = {
+        {PPA_SRM_ROTATION_ANGLE_270, true, false, "cw_horizontal_mirror"},
+        {PPA_SRM_ROTATION_ANGLE_270, false, true, "cw_vertical_mirror"},
+        {PPA_SRM_ROTATION_ANGLE_90, true, false, "ccw_horizontal_mirror"},
+        {PPA_SRM_ROTATION_ANGLE_90, false, true, "ccw_vertical_mirror"},
+    };
+    ppa_client_handle_t client = NULL;
+    ppa_client_config_t client_config = {
+        .oper_type = PPA_OPERATION_SRM,
+        .max_pending_trans_num = 1,
+        .data_burst_length = PPA_DATA_BURST_LENGTH_128,
+    };
+    esp_err_t ret = ppa_register_client(&client_config, &client);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    memset(selected, 0, sizeof(*selected));
+    selected->ret = ESP_FAIL;
+    for (uint32_t i = 0; i < sizeof(variants) / sizeof(variants[0]); i++) {
+        memset(pair_major, 0, BENCH_DMA_BLOCK_BYTES);
+        cache_msync_range(pair_major, BENCH_DMA_BLOCK_BYTES,
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+        ppa_srm_oper_config_t config = {
+            .in.buffer = raw,
+            .in.pic_w = BENCH_PAIR_COUNT,
+            .in.pic_h = BENCH_GROUP_COUNT,
+            .in.block_w = BENCH_PAIR_COUNT,
+            .in.block_h = BENCH_GROUP_COUNT,
+            .in.block_offset_x = 0,
+            .in.block_offset_y = 0,
+            .in.srm_cm = PPA_SRM_COLOR_MODE_GRAY8,
+            .out.buffer = pair_major,
+            .out.buffer_size = BENCH_DMA_BLOCK_BYTES,
+            .out.pic_w = BENCH_GROUP_COUNT,
+            .out.pic_h = BENCH_PAIR_COUNT,
+            .out.block_offset_x = 0,
+            .out.block_offset_y = 0,
+            .out.srm_cm = PPA_SRM_COLOR_MODE_GRAY8,
+            .rotation_angle = variants[i].rotation,
+            .scale_x = 1.0f,
+            .scale_y = 1.0f,
+            .mirror_x = variants[i].mirror_x,
+            .mirror_y = variants[i].mirror_y,
+            .mode = PPA_TRANS_MODE_BLOCKING,
+        };
+
+        const int64_t start = esp_timer_get_time();
+        ret = ppa_do_scale_rotate_mirror(client, &config);
+        const uint64_t ppa_us = (uint64_t)(esp_timer_get_time() - start);
+        cache_msync_range(pair_major, BENCH_DMA_BLOCK_BYTES,
+                          ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+
+        uint32_t bad_pair = 0U;
+        uint32_t bad_group = 0U;
+        uint8_t actual = 0U;
+        uint8_t expected = 0U;
+        const bool ok =
+            ret == ESP_OK &&
+            verify_pair_major_layout(raw, pair_major, &bad_pair, &bad_group,
+                                     &actual, &expected);
+        printf("ppa_gray8 variant=%s rotation=%s mirror_x=%u mirror_y=%u"
+               " ret=0x%x us=%" PRIu64 " verify=%s"
+               " bad_pair=%" PRIu32 " bad_group=%" PRIu32
+               " actual=0x%02x expected=0x%02x\n",
+               variants[i].name, ppa_rotation_name(variants[i].rotation),
+               variants[i].mirror_x, variants[i].mirror_y, (unsigned)ret,
+               ppa_us, ok ? "ok" : "fail", bad_pair, bad_group,
+               actual, expected);
+
+        if (ok) {
+            selected->valid = true;
+            selected->ret = ret;
+            selected->rotation = variants[i].rotation;
+            selected->mirror_x = variants[i].mirror_x;
+            selected->mirror_y = variants[i].mirror_y;
+            selected->ppa_us = ppa_us;
+            break;
+        }
+    }
+
+    (void)ppa_unregister_client(client);
+    return selected->valid ? ESP_OK : selected->ret;
+}
+
 static void fill_repacked_counter16(uint8_t *raw, uint32_t sample_base)
 {
     memset(raw, 0, BENCH_DMA_BLOCK_BYTES);
@@ -434,6 +579,19 @@ load_pair_word(const uint8_t *p)
            ((uint64_t)p[40U] << 40U) |
            ((uint64_t)p[48U] << 48U) |
            ((uint64_t)p[56U] << 56U);
+}
+
+static inline IRAM_ATTR BENCH_ALWAYS_INLINE uint64_t
+load_pair_word_contiguous(const uint8_t *p)
+{
+    return (uint64_t)p[0U] |
+           ((uint64_t)p[1U] << 8U) |
+           ((uint64_t)p[2U] << 16U) |
+           ((uint64_t)p[3U] << 24U) |
+           ((uint64_t)p[4U] << 32U) |
+           ((uint64_t)p[5U] << 40U) |
+           ((uint64_t)p[6U] << 48U) |
+           ((uint64_t)p[7U] << 56U);
 }
 
 static inline IRAM_ATTR BENCH_ALWAYS_INLINE void
@@ -767,6 +925,144 @@ static bool IRAM_ATTR emit_pair_token_mixed(const uint8_t *raw,
     return tokens != 0U && offset != 0U;
 }
 
+static bool IRAM_ATTR emit_pair_token_mixed_contiguous(
+    const uint8_t *pair_major,
+    uint32_t pair,
+    uint8_t *dst,
+    uint32_t capacity,
+    uint32_t *encoded_len,
+    uint8_t *initial_level,
+    uint32_t *token_count,
+    bool *has_raw,
+    bool *has_run,
+    uint64_t *loads)
+{
+    const uint8_t *p = pair_major + pair * BENCH_GROUP_COUNT;
+    uint64_t current = load_pair_word_contiguous(p);
+    uint32_t word = 0U;
+    uint32_t offset = 0U;
+    uint32_t tokens = 0U;
+    uint64_t local_loads = 1U;
+    bool local_has_raw = false;
+    bool local_has_run = false;
+
+    *encoded_len = 0U;
+    *initial_level = p[0] & 1U;
+    *token_count = 0U;
+    *has_raw = false;
+    *has_run = false;
+
+    if (capacity < (2U + BENCH_WORD_COUNT * BENCH_WORD_RLE_UNIT_BYTES)) {
+        return false;
+    }
+
+    while (word < BENCH_WORD_COUNT) {
+        uint64_t next = 0U;
+        bool has_next = false;
+
+        if (word + 1U < BENCH_WORD_COUNT) {
+            next = load_pair_word_contiguous(p + 8U);
+            local_loads++;
+            has_next = true;
+        }
+
+        if (has_next && next == current) {
+            uint32_t run = 2U;
+            uint64_t run_next = 0U;
+            bool run_has_next = false;
+            word += 2U;
+            p += 16U;
+
+            while (word < BENCH_WORD_COUNT) {
+                const uint64_t value = load_pair_word_contiguous(p);
+                local_loads++;
+                if (value != current) {
+                    run_next = value;
+                    run_has_next = true;
+                    break;
+                }
+                run++;
+                word++;
+                p += 8U;
+            }
+
+            if (offset + 10U > capacity) {
+                return false;
+            }
+            put_u16(dst + offset, (uint16_t)(BENCH_TOKEN_RUN_FLAG | run));
+            offset += 2U;
+            put_u64(dst + offset, current);
+            offset += 8U;
+            tokens++;
+            local_has_run = true;
+
+            if (word < BENCH_WORD_COUNT) {
+                current = run_has_next ? run_next : load_pair_word_contiguous(p);
+                local_loads += run_has_next ? 0U : 1U;
+            }
+            continue;
+        }
+
+        const uint32_t raw_header = offset;
+        uint32_t raw_len = 0U;
+        if (offset + 2U > capacity) {
+            return false;
+        }
+        offset += 2U;
+        tokens++;
+        local_has_raw = true;
+
+        put_u64(dst + offset, current);
+        offset += 8U;
+        raw_len++;
+        word++;
+        p += 8U;
+
+        if (has_next) {
+            current = next;
+        }
+
+        while (word < BENCH_WORD_COUNT) {
+            if (word + 1U >= BENCH_WORD_COUNT) {
+                if (offset + 8U > capacity) {
+                    return false;
+                }
+                put_u64(dst + offset, current);
+                offset += 8U;
+                raw_len++;
+                word++;
+                p += 8U;
+                break;
+            }
+
+            next = load_pair_word_contiguous(p + 8U);
+            local_loads++;
+            if (next == current) {
+                break;
+            }
+
+            if (offset + 8U > capacity) {
+                return false;
+            }
+            put_u64(dst + offset, current);
+            offset += 8U;
+            raw_len++;
+            word++;
+            p += 8U;
+            current = next;
+        }
+
+        put_u16(dst + raw_header, (uint16_t)raw_len);
+    }
+
+    *loads += local_loads;
+    *encoded_len = offset;
+    *token_count = tokens;
+    *has_raw = local_has_raw;
+    *has_run = local_has_run;
+    return tokens != 0U && offset != 0U;
+}
+
 static bool emit_pair_raw(const uint8_t *raw,
                           uint32_t pair,
                           uint8_t *dst,
@@ -880,6 +1176,84 @@ static bool IRAM_ATTR encode_prle_frame(const uint8_t * restrict raw,
                               run_count);
             *rle_mask |= (1UL << pair);
         }
+#endif
+
+        if (encoded_len == 0U || encoded_len > capacity - off) {
+            return false;
+        }
+        off += encoded_len;
+    }
+
+    put_u32(dst + 0U, BENCH_FRAME_MAGIC);
+    put_u16(dst + 4U, 1U);
+    put_u16(dst + 6U, BENCH_FRAME_HEADER_BYTES);
+    put_u32(dst + 8U, sequence);
+    put_u32(dst + 12U, 40000000U);
+    put_u32(dst + 16U, 0xFFU);
+    put_u32(dst + 20U, BENCH_SAMPLE_COUNT);
+    put_u32(dst + 24U, off - BENCH_FRAME_HEADER_BYTES);
+    put_u32(dst + 28U, BENCH_FRAME_FLAG_PAIR_LAYOUT);
+    put_u32(dst + 32U, BENCH_DMA_BLOCK_BYTES);
+    put_u32(dst + 36U, 0U);
+    put_u64(dst + 40U, (uint64_t)sequence * BENCH_DMA_BLOCK_BYTES);
+
+    *frame_len = off;
+    return true;
+}
+
+static bool IRAM_ATTR encode_prle_frame_pair_major(
+    const uint8_t * restrict pair_major,
+    uint8_t * restrict dst,
+    uint32_t capacity,
+    uint32_t sequence,
+    uint32_t * restrict frame_len,
+    uint32_t * restrict rle_mask,
+    uint32_t * restrict raw_mask,
+    uint32_t * restrict entropy_raw_mask,
+    uint64_t * restrict loads)
+{
+    if (capacity < BENCH_FRAME_HEADER_BYTES) {
+        return false;
+    }
+
+    *frame_len = 0U;
+    *rle_mask = 0U;
+    *raw_mask = 0U;
+    *entropy_raw_mask = 0U;
+
+    uint32_t off = BENCH_FRAME_HEADER_BYTES;
+    for (uint32_t pair = 0; pair < BENCH_PAIR_COUNT; pair++) {
+        if (off + BENCH_PAIR_HEADER_BYTES > capacity) {
+            return false;
+        }
+        uint8_t *pair_header = dst + off;
+        off += BENCH_PAIR_HEADER_BYTES;
+
+        bool has_token_raw = false;
+        bool has_token_run = false;
+        uint32_t encoded_len = 0U;
+        uint8_t initial_level = 0U;
+        uint32_t run_count = 0U;
+
+#if BENCH_ENCODER_TOKEN_MIXED
+        if (!emit_pair_token_mixed_contiguous(
+                pair_major, pair, dst + off, capacity - off, &encoded_len,
+                &initial_level, &run_count, &has_token_raw, &has_token_run,
+                loads)) {
+            return false;
+        }
+        if (has_token_raw) {
+            *raw_mask |= (1UL << pair);
+        }
+        if (has_token_run) {
+            *rle_mask |= (1UL << pair);
+        }
+        write_pair_header(pair_header, (uint8_t)pair,
+                          BENCH_ENCODING_TOKEN_MIXED, initial_level,
+                          BENCH_WORD_RLE_UNIT_BYTES, encoded_len, run_count);
+#else
+        (void)pair_major;
+        return false;
 #endif
 
         if (encoded_len == 0U || encoded_len > capacity - off) {
@@ -1059,6 +1433,7 @@ static esp_err_t dma2d_copy_blocking(dma2d_pool_handle_t pool,
 
 static bool verify_slots(const char *name,
                          const uint8_t *raw,
+                         bool pair_major,
                          uint8_t *stage,
                          const uint8_t *psram_ring,
                          const uint32_t *slot_sequence,
@@ -1086,9 +1461,16 @@ static bool verify_slots(const char *name,
         uint32_t rle_mask = 0U;
         uint32_t raw_mask = 0U;
         uint32_t entropy_raw_mask = 0U;
-        if (!encode_prle_frame(raw, stage, BENCH_STAGE_BYTES, sequence,
-                               &expected_len, &rle_mask, &raw_mask,
-                               &entropy_raw_mask, &loads) ||
+        const bool encoded =
+            pair_major ?
+                encode_prle_frame_pair_major(raw, stage, BENCH_STAGE_BYTES,
+                                             sequence, &expected_len,
+                                             &rle_mask, &raw_mask,
+                                             &entropy_raw_mask, &loads) :
+                encode_prle_frame(raw, stage, BENCH_STAGE_BYTES, sequence,
+                                  &expected_len, &rle_mask, &raw_mask,
+                                  &entropy_raw_mask, &loads);
+        if (!encoded ||
             expected_len != frame_len) {
             printf("verify_failed name=%s slot=%" PRIu32
                    " sequence=%" PRIu32 " rebuild_len=%" PRIu32
@@ -1122,7 +1504,8 @@ static esp_err_t run_1s(const char *name,
                         uint8_t *rx_desc,
                         bench_dma2d_transaction_t *transaction,
                         SemaphoreHandle_t done_sem,
-                        const uint8_t *raw,
+                         const uint8_t *raw,
+                        bool pair_major,
                         uint8_t *stage,
                         uint8_t *psram_ring,
                         uint32_t *slot_sequence,
@@ -1168,10 +1551,15 @@ static esp_err_t run_1s(const char *name,
         const int64_t encode_start = esp_timer_get_time();
 #endif
         bench_marker_set(&encode_marker);
-        const bool encoded = encode_prle_frame(raw, stage, BENCH_STAGE_BYTES,
-                                               sequence, &frame_len,
-                                               &rle_mask, &raw_mask,
-                                               &entropy_raw_mask, &loads);
+        const bool encoded =
+            pair_major ?
+                encode_prle_frame_pair_major(raw, stage, BENCH_STAGE_BYTES,
+                                             sequence, &frame_len,
+                                             &rle_mask, &raw_mask,
+                                             &entropy_raw_mask, &loads) :
+                encode_prle_frame(raw, stage, BENCH_STAGE_BYTES, sequence,
+                                  &frame_len, &rle_mask, &raw_mask,
+                                  &entropy_raw_mask, &loads);
         bench_marker_clear(&encode_marker);
 #if BENCH_MEASURE_PHASE_TIMING
         result->encode_us +=
@@ -1225,7 +1613,8 @@ static esp_err_t run_1s(const char *name,
     cache_msync_range(psram_ring, BENCH_PSRAM_RING_BYTES,
                       ESP_CACHE_MSYNC_FLAG_DIR_M2C);
     result->checksum = checksum32(psram_ring, BENCH_PSRAM_RING_BYTES);
-    result->verify_failed = verify_slots(name, raw, stage, psram_ring,
+    result->verify_failed = verify_slots(name, raw, pair_major, stage,
+                                         psram_ring,
                                          slot_sequence, frame_len,
                                          slot_count) ? 0U : 1U;
     return ESP_OK;
@@ -1284,9 +1673,14 @@ static void dual_worker_main(void *arg)
 #endif
         bench_worker_encode_set(&markers);
         const bool encoded =
-            encode_prle_frame(ctx->raw, ctx->stage, BENCH_STAGE_BYTES,
-                              sequence, &frame_len, &rle_mask, &raw_mask,
-                              &entropy_raw_mask, &loads);
+            ctx->pair_major ?
+                encode_prle_frame_pair_major(
+                    ctx->raw, ctx->stage, BENCH_STAGE_BYTES, sequence,
+                    &frame_len, &rle_mask, &raw_mask, &entropy_raw_mask,
+                    &loads) :
+                encode_prle_frame(ctx->raw, ctx->stage, BENCH_STAGE_BYTES,
+                                  sequence, &frame_len, &rle_mask, &raw_mask,
+                                  &entropy_raw_mask, &loads);
         bench_worker_encode_clear(&markers);
 #if BENCH_MEASURE_PHASE_TIMING
         result->encode_us +=
@@ -1351,6 +1745,7 @@ static esp_err_t run_1s_dual_worker(
     bench_dma2d_transaction_t *transaction1,
     SemaphoreHandle_t dma_done_sem1,
     const uint8_t *raw,
+    bool pair_major,
     uint8_t *stage0,
     uint8_t *stage1,
     uint8_t *verify_stage,
@@ -1408,6 +1803,7 @@ static esp_err_t run_1s_dual_worker(
             .start_sem = start_sem,
             .worker_done_sem = worker_done_sem,
             .raw = raw,
+            .pair_major = pair_major,
             .stage = stage0,
             .psram_base = psram_ring,
             .psram_bytes = half_ring_bytes,
@@ -1430,6 +1826,7 @@ static esp_err_t run_1s_dual_worker(
             .start_sem = start_sem,
             .worker_done_sem = worker_done_sem,
             .raw = raw,
+            .pair_major = pair_major,
             .stage = stage1,
             .psram_base = psram_ring + half_ring_bytes,
             .psram_bytes = half_ring_bytes,
@@ -1477,10 +1874,12 @@ static esp_err_t run_1s_dual_worker(
     results[0].checksum = checksum32(psram_ring, half_ring_bytes);
     results[1].checksum = checksum32(psram_ring + half_ring_bytes,
                                      half_ring_bytes);
-    const bool verify0 = verify_slots(name, raw, verify_stage, psram_ring,
+    const bool verify0 = verify_slots(name, raw, pair_major, verify_stage,
+                                      psram_ring,
                                       slot_sequence0, frame_len, slot_count);
     const bool verify1 =
-        verify_slots(name, raw, verify_stage, psram_ring + half_ring_bytes,
+        verify_slots(name, raw, pair_major, verify_stage,
+                     psram_ring + half_ring_bytes,
                      slot_sequence1, frame_len, slot_count);
     results[0].verify_failed = verify0 ? 0U : 1U;
     results[1].verify_failed = verify1 ? 0U : 1U;
@@ -1527,10 +1926,15 @@ void app_main(void)
                                            MALLOC_CAP_DMA |
                                            MALLOC_CAP_8BIT);
     uint8_t *stage = heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
-                                             BENCH_STAGE_BYTES,
-                                             MALLOC_CAP_INTERNAL |
-                                             MALLOC_CAP_DMA |
-                                             MALLOC_CAP_8BIT);
+                                              BENCH_STAGE_BYTES,
+                                              MALLOC_CAP_INTERNAL |
+                                              MALLOC_CAP_DMA |
+                                              MALLOC_CAP_8BIT);
+    uint8_t *pair_major = heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
+                                                  BENCH_DMA_BLOCK_BYTES,
+                                                  MALLOC_CAP_INTERNAL |
+                                                  MALLOC_CAP_DMA |
+                                                  MALLOC_CAP_8BIT);
     uint8_t *two_block_stage =
         heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
                                 BENCH_STAGE_BYTES * 2U,
@@ -1592,17 +1996,19 @@ void app_main(void)
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM |
                                                       MALLOC_CAP_8BIT));
 
-    if (raw == NULL || stage == NULL || two_block_stage == NULL ||
+    if (raw == NULL || stage == NULL || pair_major == NULL ||
+        two_block_stage == NULL ||
         psram_ring == NULL ||
         tx_desc == NULL || rx_desc == NULL || tx_desc1 == NULL ||
         rx_desc1 == NULL || transaction == NULL || transaction1 == NULL ||
         done_sem == NULL || done_sem1 == NULL) {
-        printf("alloc_failed raw=%p stage=%p two_block_stage=%p psram=%p"
+        printf("alloc_failed raw=%p stage=%p pair_major=%p"
+               " two_block_stage=%p psram=%p"
                " tx_desc=%p rx_desc=%p tx_desc1=%p rx_desc1=%p"
                " transaction=%p transaction1=%p sem=%p sem1=%p\n",
-               raw, stage, two_block_stage, psram_ring, tx_desc, rx_desc,
-               tx_desc1, rx_desc1, transaction, transaction1, done_sem,
-               done_sem1);
+               raw, stage, pair_major, two_block_stage, psram_ring, tx_desc,
+               rx_desc, tx_desc1, rx_desc1, transaction, transaction1,
+               done_sem, done_sem1);
         return;
     }
 
@@ -1610,6 +2016,19 @@ void app_main(void)
         fill_repacked_random16(raw, BENCH_RANDOM_SEED);
     } else {
         fill_repacked_counter16(raw, 0U);
+    }
+
+    bench_ppa_transpose_result_t ppa_result;
+    esp_err_t ppa_ret =
+        ppa_gray8_native_to_pair_major(raw, pair_major, &ppa_result);
+    printf("ppa_gray8_selected ret=0x%x valid=%u rotation=%s"
+           " mirror_x=%u mirror_y=%u ppa_us=%" PRIu64 "\n",
+           (unsigned)ppa_ret, ppa_result.valid,
+           ppa_rotation_name(ppa_result.rotation), ppa_result.mirror_x,
+           ppa_result.mirror_y, ppa_result.ppa_us);
+    if (ppa_ret != ESP_OK || !ppa_result.valid) {
+        printf("ppa_gray8_failed\n");
+        return;
     }
 
     la_pair_word_pipeline_result_t pipeline_result;
@@ -1676,9 +2095,9 @@ void app_main(void)
     uint32_t rle_mask = 0U;
     uint32_t raw_mask = 0U;
     uint32_t entropy_raw_mask = 0U;
-    if (!encode_prle_frame(raw, stage, BENCH_STAGE_BYTES, 1U,
-                           &frame_len, &rle_mask,
-                           &raw_mask, &entropy_raw_mask, &loads)) {
+    if (!encode_prle_frame_pair_major(pair_major, stage, BENCH_STAGE_BYTES, 1U,
+                                      &frame_len, &rle_mask,
+                                      &raw_mask, &entropy_raw_mask, &loads)) {
         printf("initial_encode_failed\n");
         return;
     }
@@ -1709,10 +2128,11 @@ void app_main(void)
     bench_result_t shift_result;
     dma2d_prepare_copy_transaction(transaction, done_sem);
 
-    ret = run_1s("shift_or", pool, tx_desc, rx_desc, transaction, done_sem,
-                 raw, stage, psram_ring, slot_sequence, slot_count,
+    ret = run_1s("ppa_pair_major", pool, tx_desc, rx_desc, transaction,
+                 done_sem, pair_major, true, stage, psram_ring, slot_sequence,
+                 slot_count,
                  &shift_result);
-    printf("run_done name=shift_or err=0x%x\n", (unsigned)ret);
+    printf("run_done name=ppa_pair_major err=0x%x\n", (unsigned)ret);
     if (ret == ESP_OK) {
         print_result(&shift_result);
     }
@@ -1721,11 +2141,12 @@ void app_main(void)
     uint64_t dual_total_us = 0U;
     uint32_t dual_verify_failed = 1U;
     esp_err_t dual_ret = run_1s_dual_worker(
-        "dual_shift_or", pool, tx_desc, rx_desc, transaction, done_sem,
-        tx_desc1, rx_desc1, transaction1, done_sem1, raw, stage,
+        "dual_ppa_pair_major", pool, tx_desc, rx_desc, transaction, done_sem,
+        tx_desc1, rx_desc1, transaction1, done_sem1, pair_major, true, stage,
         two_block_stage, two_block_stage + BENCH_STAGE_BYTES, psram_ring,
         frame_len, dual_results, &dual_total_us, &dual_verify_failed);
-    printf("run_done name=dual_shift_or err=0x%x\n", (unsigned)dual_ret);
+    printf("run_done name=dual_ppa_pair_major err=0x%x\n",
+           (unsigned)dual_ret);
     const uint64_t dual_encode_us =
         dual_results[0].encode_us + dual_results[1].encode_us;
     const uint64_t dual_dma_us =
@@ -1736,7 +2157,7 @@ void app_main(void)
         dual_results[0].frames + dual_results[1].frames;
     const double dual_mib = (double)dual_bytes / (1024.0 * 1024.0);
     const double dual_s = (double)dual_total_us / 1000000.0;
-    printf("dual_result name=dual_shift_or total_us=%" PRIu64
+    printf("dual_result name=dual_ppa_pair_major total_us=%" PRIu64
            " frames=%" PRIu32 " bytes=%" PRIu64
            " encode_us_sum=%" PRIu64 " dma_us_sum=%" PRIu64
            " total_mib_s=%.3f verify=%s\n",
@@ -1776,6 +2197,7 @@ void app_main(void)
     heap_caps_free(tx_desc);
     heap_caps_free(psram_ring);
     heap_caps_free(two_block_stage);
+    heap_caps_free(pair_major);
     heap_caps_free(stage);
     heap_caps_free(raw);
 }
