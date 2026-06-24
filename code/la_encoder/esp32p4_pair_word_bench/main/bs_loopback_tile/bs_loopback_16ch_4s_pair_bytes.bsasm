@@ -1,0 +1,87 @@
+# PARLIO direct sample-major 16ch input to 4-sample pair-byte layout.
+#
+# Input block:
+#   sample0[15:0], sample1[15:0], sample2[15:0], sample3[15:0]
+#
+# Output block, 8 bytes:
+#   byte0: ch0 samples0..3 in bits0..3, ch1 samples0..3 in bits4..7
+#   byte1: ch2 samples0..3 in bits0..3, ch3 samples0..3 in bits4..7
+#   ...
+#   byte7: ch14 samples0..3 in bits0..3, ch15 samples0..3 in bits4..7
+
+cfg prefetch true
+cfg eof_on downstream
+cfg trailing_bytes 0
+
+loop:
+    set 0 0,
+    set 1 16,
+    set 2 32,
+    set 3 48,
+    set 4 1,
+    set 5 17,
+    set 6 33,
+    set 7 49,
+    set 8 2,
+    set 9 18,
+    set 10 34,
+    set 11 50,
+    set 12 3,
+    set 13 19,
+    set 14 35,
+    set 15 51,
+    set 16 4,
+    set 17 20,
+    set 18 36,
+    set 19 52,
+    set 20 5,
+    set 21 21,
+    set 22 37,
+    set 23 53,
+    set 24 6,
+    set 25 22,
+    set 26 38,
+    set 27 54,
+    set 28 7,
+    set 29 23,
+    set 30 39,
+    set 31 55,
+    write 32
+
+    set 0 8,
+    set 1 24,
+    set 2 40,
+    set 3 56,
+    set 4 9,
+    set 5 25,
+    set 6 41,
+    set 7 57,
+    set 8 10,
+    set 9 26,
+    set 10 42,
+    set 11 58,
+    set 12 11,
+    set 13 27,
+    set 14 43,
+    set 15 59,
+    set 16 12,
+    set 17 28,
+    set 18 44,
+    set 19 60,
+    set 20 13,
+    set 21 29,
+    set 22 45,
+    set 23 61,
+    set 24 14,
+    set 25 30,
+    set 26 46,
+    set 27 62,
+    set 28 15,
+    set 29 31,
+    set 30 47,
+    set 31 63,
+    write 32,
+    read 32
+
+    read 32,
+    jmp loop
