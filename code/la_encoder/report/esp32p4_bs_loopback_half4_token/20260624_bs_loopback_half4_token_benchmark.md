@@ -61,6 +61,13 @@ python .\flash_pair_word_bench.py -p COM23
 | half4 token encode-only | 1,568,355 | 632,146 | 1,568,355 | 632,146 | 156 | ok |
 | half4 repack + token pipeline | 1,579,783 | 636,752 | 1,564,553 | 630,613 | 156 | ok |
 
+2026-06-24 复测恢复版：
+
+- encode-only: 1,568,368 us total, 632,151 ns/block, verify ok
+- pipeline: 1,579,704 us total, 636,720 ns/block, verify ok
+- pipeline encoder: 1,564,469 us total, 630,580 ns/block
+- BS run: 594,534 us total, 119,817 ns/pass
+
 Pipeline producer:
 
 - Frames: 2481
@@ -106,6 +113,31 @@ Token stats:
 
 下一步优化空间：
 
-- 做 4-lane batch token encoder：每次 `load_half4_words()` 同时取得 4 个 pair word，维护 4 个 lane 的 token 状态，避免按 pair 重读 half4 数据。
+- 4-lane batch 方向已经验证为负收益，原因见下方尝试记录。
+- 当前更值得看的是 direct half4 load 本身的指令级优化：减少 8 次 byte load/shift/or 的调度开销，或用更适合 P4 的非对齐/宽 load 组合。
 - 针对 RAW span 做按 span 的 capacity check 和 header patch，减少 per-word branch。
-- 若目标是 single-core，优先优化 half4 loader + token 状态机融合；继续压 Bitscrambler run time收益较小。
+- 若目标是 single-core，继续压 Bitscrambler run time 收益较小；encoder direct load/write path 才是主要瓶颈。
+
+## 4-lane batch 尝试记录
+
+2026-06-24 对 4-lane batch 方案做了两种实现并上板测试，均没有超过当前 lookahead direct path，因此代码中未保留这些分支。
+
+尝试 1：4-lane per-symbol FSM
+
+- 实现：每 half 使用 `load_half4_words()` 一次取 4 个 lane，各 lane 维护 pending/raw/run 状态机；每 lane 写入 stage 内固定 scratch 区，最后 compact 成 pair 顺序。
+- 功能：verify ok。
+- 结果：
+  - encode-only: 2,073,590 us total, 835,787 ns/block
+  - pipeline: 2,092,136 us total, 843,263 ns/block
+- 结论：per-symbol 状态机分支和 scratch compact 成本超过了减少 half4 load 的收益。
+
+尝试 2：batch gather 到 pair-major scratch + contiguous token encoder
+
+- 实现：每 half 使用 `load_half4_words()` gather 到 stage 尾部的 4 条连续 pair-word scratch；无 run lane 直接发一个 RAW token，有 run lane 走 `la_pair_word_encode_token_mixed_contiguous()`。
+- 功能：verify ok。
+- 结果：
+  - encode-only: 1,625,774 us total, 655,289 ns/block
+  - pipeline: 1,648,351 us total, 664,389 ns/block
+- 结论：比 per-symbol FSM 明显好，但仍慢于当前 lookahead direct path 的约 636.7 us/block；batch gather 增加的写 scratch 和后续 copy/encode 仍然抵消了 load 侧收益。
+
+当前保留方案：逐 pair direct half4 load + lookahead raw span。
