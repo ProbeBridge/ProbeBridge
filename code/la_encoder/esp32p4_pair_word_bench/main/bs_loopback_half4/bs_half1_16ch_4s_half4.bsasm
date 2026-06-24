@@ -1,0 +1,48 @@
+# Extract pair4..pair7 from 4-sample 16ch groups.
+#
+# Output word per group:
+#   byte0 = pair4, byte1 = pair5, byte2 = pair6, byte3 = pair7
+
+cfg prefetch false
+cfg eof_on downstream
+cfg trailing_bytes 0
+
+loop:
+    read 32
+
+    read 32
+
+    set 0 8,
+    set 1 24,
+    set 2 40,
+    set 3 56,
+    set 4 9,
+    set 5 25,
+    set 6 41,
+    set 7 57,
+    set 8 10,
+    set 9 26,
+    set 10 42,
+    set 11 58,
+    set 12 11,
+    set 13 27,
+    set 14 43,
+    set 15 59,
+    set 16 12,
+    set 17 28,
+    set 18 44,
+    set 19 60,
+    set 20 13,
+    set 21 29,
+    set 22 45,
+    set 23 61,
+    set 24 14,
+    set 25 30,
+    set 26 46,
+    set 27 62,
+    set 28 15,
+    set 29 31,
+    set 30 47,
+    set 31 63,
+    write 32,
+    jmp loop
