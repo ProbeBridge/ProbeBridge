@@ -7,6 +7,18 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 
+/*
+ * Actual RGB565 PPA route:
+ *
+ *   out[((group % BENCH_RGB565_GROUPS_PER_ROW) * BENCH_RGB565_PAIR2_COUNT +
+ *        pair2) * BENCH_RGB565_OUT_WIDTH * 2 +
+ *       (group / BENCH_RGB565_GROUPS_PER_ROW) * 2] =
+ *       raw[group * BENCH_PAIR_COUNT + pair2 * 2]
+ *
+ * The adjacent byte in the RGB565 pixel carries pair2 * 2 + 1. This is a
+ * verified pair2-major/row-lane layout, not the folded Gray8 time-contiguous
+ * row layout assumed by ppa_pair_contiguous_benchmark.c.
+ */
 typedef struct {
     atomic_uint done_count;
 } ppa_poll_wait_ctx_t;
@@ -174,7 +186,8 @@ void app_main(void)
            " rgb565_groups_per_row=%u ppa_out=%ux%u row_lanes=%u"
            " row_words=%u ppa_queue_depth=%u"
            " speed_opt=1 phase_timing=%u input=%s seed=0x%08x"
-           " token_mixed=%u route=ppa_poll_wait\n",
+           " token_mixed=%u route=ppa_poll_wait"
+           " layout=rgb565_pair2_major_row_lanes\n",
            (unsigned)BENCH_TEST_DURATION_US, (unsigned)BENCH_TEST_FRAME_COUNT,
            BENCH_DMA_BLOCK_BYTES, BENCH_RAW_SAMPLE_BLOCK_COUNT,
            BENCH_PPA_INPUT_BLOCK_COUNT, BENCH_PPA_OUTPUT0_BLOCK_INDEX,
