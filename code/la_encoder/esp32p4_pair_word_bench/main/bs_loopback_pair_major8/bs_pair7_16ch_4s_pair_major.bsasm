@@ -1,0 +1,21 @@
+# Extract pair7 (ch14/ch15) from 4-sample 16ch groups.
+
+cfg prefetch false
+cfg eof_on downstream
+cfg trailing_bytes 0
+
+loop:
+    read 32
+
+    read 32
+
+    set 0 14,
+    set 1 30,
+    set 2 46,
+    set 3 62,
+    set 4 15,
+    set 5 31,
+    set 6 47,
+    set 7 63,
+    write 8,
+    jmp loop
