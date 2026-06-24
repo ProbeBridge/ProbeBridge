@@ -362,6 +362,124 @@ Conclusion: for this PPA SRM transpose workload, very narrow RGB565 images are
 much slower. Increasing width improves PPA-only throughput up to the current
 252-pixel test.
 
+## PPA optimization options without increasing width
+
+Current active narrow test is:
+
+```text
+BENCH_RGB565_GROUPS_PER_ROW = 2
+input  RGB565 image = 8 x 2016 pixels
+output RGB565 image = 2016 x 8 pixels
+PPA-only result: total_us=1459611, ppa_us=1457258, frames=2481
+average: about 588 us/block
+```
+
+Relevant findings from ESP-IDF PPA driver/HAL:
+
+- The public PPA SRM path configures one TX and one RX DMA2D channel for every
+  transaction.
+- For RGB565 on the current P4 revision, SRM macroblock size is fixed at 16x16,
+  and descriptor-port mode uses an 18x18 block.
+- The current API path performs validation, scale conversion, input cache sync,
+  output cache invalidation, transaction queue handling, config memcpy,
+  descriptor writes, descriptor cache sync, DMA2D connect/config/callback setup,
+  and then starts DMA2D/PPA.
+- `PPA_DATA_BURST_LENGTH_128` is already selected, which is the maximum burst
+  length exposed by the driver.
+- GRAY8 would be the natural 8-bit transpose mode, but it is not supported on
+  the current P4 revision used by this board.
+
+The narrow 8-pixel input is inefficient because it underutilizes the SRM/DMA2D
+macroblock path. Since width is fixed for this experiment, the practical
+optimization target is fixed software/driver overhead and transaction gaps.
+
+Priority 1: remove redundant output clearing/sync in the test wrapper.
+
+Current wrapper code clears the whole output buffer and performs an output C2M
+sync before calling `ppa_do_scale_rotate_mirror()`, then performs another output
+M2C sync after wait. The public PPA driver already invalidates the output window
+before the DMA write. For a full-block transpose, PPA writes the whole output
+buffer, so the explicit `memset()` is not needed.
+
+Expected impact: improves CPU-side `ppa_us` and total benchmark time. It will
+not necessarily reduce GPIO4 high width, because GPIO4 is currently raised after
+the pre-submit output clear/sync and lowered before the post-wait M2C sync.
+
+Priority 2: queue multiple PPA transactions instead of submit/wait per block.
+
+Current PPA-only loop is strictly:
+
+```text
+submit block N
+wait block N
+submit block N+1
+wait block N+1
+```
+
+The IDF PPA core can hold multiple pending transactions when
+`max_pending_trans_num` is increased. The ISR starts the next queued transaction
+when the current transaction completes. With 3 input blocks and 2 output blocks
+available, the benchmark can be changed to keep one transaction in flight and
+one queued. This does not make the SRM engine faster, but it can remove the
+CPU wakeup-to-next-submit gap.
+
+Expected impact: improves sustained PPA-only throughput; likely visible in
+total time more than in a single transaction pulse width.
+
+Priority 3: implement a local fast SRM path instead of the public IDF PPA API.
+
+For this benchmark the geometry, color mode, rotation, mirror, scale, burst
+length, and buffer sizes are constants. A local fast path can prebuild almost
+everything that `ppa_do_scale_rotate_mirror()` currently rebuilds per frame:
+
+```text
+DMA2D TX/RX channel connection
+DMA2D transfer ability
+RX callback registration
+SRM color/rotation/mirror/scale registers
+descriptor static fields
+transaction queue objects
+```
+
+Per frame it should only update:
+
+```text
+TX descriptor buffer pointer
+RX descriptor buffer pointer
+descriptor owner/status fields
+small descriptor cache sync if needed
+PPA/DMA2D start
+wait for RX EOF
+```
+
+This is the largest potential optimization while keeping the same image width,
+because the 8-pixel case is dominated by fixed transaction overhead and
+macroblock inefficiency.
+
+Risk: this bypasses the public driver abstraction and must be kept isolated in
+the benchmark first. It should not be merged into firmware until it is checked
+against PPA/DMA2D ownership, interrupt, and cache coherency rules.
+
+Priority 4: compare against a DMA2D-only gather path for narrow layouts.
+
+If width must remain 8 pixels, PPA SRM is using an image-rotation engine for a
+byte-layout transpose. hbprobe already contains DMA2D gather-style code paths
+for pair extraction. A dedicated DMA2D gather benchmark may beat PPA for the
+narrow layout because it avoids SRM macroblock waste.
+
+Expected impact: unknown; needs A/B measurement. This is the main alternative
+if a PPA fast path still cannot reach the required budget.
+
+Lower-value items:
+
+- Reducing burst length is not useful. IDF documentation states smaller PPA
+  burst length reduces performance, and current code already uses 128.
+- Splitting the tall 8-pixel image into smaller PPA transactions should not help
+  because it increases per-transaction overhead.
+- Changing to ARGB8888/RGB888 increases bytes per pixel and does not match the
+  native raw layout. GRAY8 would match better, but current hardware revision
+  rejects it.
+
 ## PPA RGB565 tiled transpose
 
 The first RGB565 PPA test used the native block as a very narrow image:
