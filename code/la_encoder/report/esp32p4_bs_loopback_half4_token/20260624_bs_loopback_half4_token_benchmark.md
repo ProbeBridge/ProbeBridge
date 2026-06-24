@@ -71,10 +71,12 @@ python .\flash_pair_word_bench.py -p COM23
 Pipeline producer:
 
 - Frames: 2481
+- Bitscrambler pass count: 4962 (`2481 blocks * 2 passes/block`)
 - Bitscrambler program time: 53,921 us
 - Bitscrambler run time: 594,547 us
 - Avg BS run ns/pass: 119,820
 - Two-pass BS run cost per block: about 239,640 ns
+- Program+run cost per block: about 261.5 us
 - Last bytes written: h0=16129, h1=16129
 
 Token stats:
@@ -141,3 +143,25 @@ Token stats:
 - 结论：比 per-symbol FSM 明显好，但仍慢于当前 lookahead direct path 的约 636.7 us/block；batch gather 增加的写 scratch 和后续 copy/encode 仍然抵消了 load 侧收益。
 
 当前保留方案：逐 pair direct half4 load + lookahead raw span。
+
+## Direct load 指令级优化
+
+2026-06-24 继续对当前保留方案的 hot path 做了小步优化：
+
+- 新增 `load_half4_pair_word_ptr()`，只接受已定位到 lane 的 `pair_base + word_stride` 指针。
+- `encode_half4_pair_token_mixed()` 在 pair 开头预计算 `half/lane/pair_base`，避免每次 load 都重新计算 pair 所属 half 和 lane。
+- run 扫描内把 `word_p + run * stride` 改为 `run_p += stride` 指针递增。
+- 给 hot-path encoder 输入/输出指针加 `restrict`，减少别名保守性。
+
+结果：
+
+- encode-only: 1,568,015 us total, 632,009 ns/block, verify ok
+- pipeline: 1,579,706 us total, 636,721 ns/block, verify ok
+- pipeline encoder: 1,564,456 us total, 630,574 ns/block
+- BS run: 594,327 us total, 119,775 ns/pass
+
+结论：
+
+- 这个改动与恢复版 `636,720 ns/block` 基本持平，属于测量噪声内的中性优化。
+- 说明编译器对原来的 pair 地址计算已经优化得较好，当前瓶颈主要不是 pair/lane 地址计算。
+- 更可能有收益的下一步是 RAW span 快路径，或针对 `load_half4_pair_word_ptr()` 的手写/内联汇编级 pack。

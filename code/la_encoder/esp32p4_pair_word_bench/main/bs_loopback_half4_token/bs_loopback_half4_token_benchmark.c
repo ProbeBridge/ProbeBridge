@@ -218,6 +218,19 @@ static inline uint64_t IRAM_ATTR load_half4_pair_word(const uint8_t *half4,
            ((uint64_t)p[28U] << 56U);
 }
 
+static inline uint64_t IRAM_ATTR BENCH_ALWAYS_INLINE
+load_half4_pair_word_ptr(const uint8_t *p)
+{
+    return (uint64_t)p[0U] |
+           ((uint64_t)p[4U] << 8U) |
+           ((uint64_t)p[8U] << 16U) |
+           ((uint64_t)p[12U] << 24U) |
+           ((uint64_t)p[16U] << 32U) |
+           ((uint64_t)p[20U] << 40U) |
+           ((uint64_t)p[24U] << 48U) |
+           ((uint64_t)p[28U] << 56U);
+}
+
 static inline void add_token_stats(la_pair_word_encode_stats_t *dst,
                                    const la_pair_word_encode_stats_t *src)
 {
@@ -229,32 +242,38 @@ static inline void add_token_stats(la_pair_word_encode_stats_t *dst,
 }
 
 static bool IRAM_ATTR encode_half4_pair_token_mixed(
-    const uint8_t *half4,
+    const uint8_t *__restrict half4,
     uint32_t pair,
-    uint8_t *dst,
+    uint8_t *__restrict dst,
     uint32_t capacity,
     uint32_t *offset,
     la_pair_word_encode_stats_t *stats)
 {
     uint32_t word = 0U;
+    const uint32_t half = pair / BENCH_HALF4_PAIR_PER_HALF;
+    const uint32_t lane = pair - half * BENCH_HALF4_PAIR_PER_HALF;
+    const uint8_t *pair_base =
+        half4 + half * BENCH_HALF4_STRIDE_BYTES + lane;
     la_pair_word_encode_stats_t local = {0};
 
     while (word < BENCH_WORD_COUNT) {
-        uint64_t current = load_half4_pair_word(half4, pair, word);
+        const uint8_t *word_p = pair_base + word * BENCH_HALF4_WORD_BYTES;
+        uint64_t current = load_half4_pair_word_ptr(word_p);
         uint32_t run = 1U;
         uint64_t lookahead = 0U;
         bool have_lookahead = false;
 
+        const uint8_t *run_p = word_p + BENCH_HALF4_WORD_BYTES;
         while (word + run < BENCH_WORD_COUNT &&
                run < LA_PAIR_WORD_TOKEN_LEN_MASK) {
-            const uint64_t next =
-                load_half4_pair_word(half4, pair, word + run);
+            const uint64_t next = load_half4_pair_word_ptr(run_p);
             if (next != current) {
                 lookahead = next;
                 have_lookahead = true;
                 break;
             }
             run++;
+            run_p += BENCH_HALF4_WORD_BYTES;
         }
 
         if (run >= 2U) {
@@ -292,7 +311,8 @@ static bool IRAM_ATTR encode_half4_pair_token_mixed(
                     next = lookahead;
                     have_lookahead = false;
                 } else {
-                    next = load_half4_pair_word(half4, pair, word + 1U);
+                    next = load_half4_pair_word_ptr(
+                        word_p + BENCH_HALF4_WORD_BYTES);
                 }
                 has_next = true;
                 if (next == value) {
@@ -308,6 +328,7 @@ static bool IRAM_ATTR encode_half4_pair_token_mixed(
             word++;
             if (has_next) {
                 current = next;
+                word_p += BENCH_HALF4_WORD_BYTES;
             }
         }
         put_u16_le(dst + header, (uint16_t)raw_len);
@@ -319,8 +340,8 @@ static bool IRAM_ATTR encode_half4_pair_token_mixed(
 }
 
 static bool IRAM_ATTR encode_half4_token_block(
-    const uint8_t *half4,
-    uint8_t *dst,
+    const uint8_t *__restrict half4,
+    uint8_t *__restrict dst,
     uint32_t capacity,
     uint32_t *encoded_len,
     la_pair_word_encode_stats_t *stats)
