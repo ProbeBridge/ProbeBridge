@@ -310,6 +310,58 @@ not pure PPA hardware time. It included the delayed marker clear caused by the
 pipeline structure, where PPA was submitted first and then marker clear happened
 only after encoder and DMA work reached `ppa_wait()`.
 
+## PPA-only narrow width checks
+
+Measured the same PPA-only path with narrow RGB565 input widths.
+
+4-pixel input width:
+
+```text
+BENCH_RGB565_GROUPS_PER_ROW = 1
+input  RGB565 image = 4 x 4032 pixels
+output RGB565 image = 4032 x 4 pixels
+
+ppa_rgb565 ... us=1903 verify=ok
+result name=ppa_rgb565_only frames=2481 bytes=80027136 total_us=2605172 ppa_us=2602963 encode_us=0 dma_us=0 total_mib_s=29.296 verify=ok
+complete=ok verify=0
+```
+
+Average:
+
+```text
+2605172 / 2481 = about 1050 us/block
+```
+
+8-pixel input width:
+
+```text
+BENCH_RGB565_GROUPS_PER_ROW = 2
+input  RGB565 image = 8 x 2016 pixels
+output RGB565 image = 2016 x 8 pixels
+
+ppa_rgb565 ... us=1392 verify=ok
+result name=ppa_rgb565_only frames=2481 bytes=80027136 total_us=1459611 ppa_us=1457258 encode_us=0 dma_us=0 total_mib_s=52.288 verify=ok
+complete=ok verify=0
+```
+
+Average:
+
+```text
+1459611 / 2481 = about 588 us/block
+```
+
+Current comparison from PPA-only runs:
+
+```text
+input width 4 px    total_us=2605172  avg=1050 us/block
+input width 8 px    total_us=1459611  avg=588 us/block
+input width 252 px  total_us=921671   avg=371 us/block
+```
+
+Conclusion: for this PPA SRM transpose workload, very narrow RGB565 images are
+much slower. Increasing width improves PPA-only throughput up to the current
+252-pixel test.
+
 ## PPA RGB565 tiled transpose
 
 The first RGB565 PPA test used the native block as a very narrow image:
