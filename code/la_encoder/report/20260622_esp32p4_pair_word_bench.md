@@ -202,6 +202,53 @@ consume a verified PPA output without calling the strided `load_pair_word()`
 gather, but the runtime path stops before encoding because PPA cannot produce a
 valid GRAY8 output on this hardware.
 
+## PPA RGB565 pair2 transpose
+
+Tested the fallback suggested after GRAY8 failed: treat the native bitscrambler
+block as an RGB565 image where one 16-bit pixel contains two adjacent pairs:
+
+```text
+input native block: width=4, height=4032, RGB565
+pixel.low_byte  = pair_even
+pixel.high_byte = pair_odd
+PPA output: width=4032, height=4, RGB565
+raw_sample_2pair_block[row=pair/2][col=time] = two packed pairs
+```
+
+The encoder still processes the original 8 logical pairs independently. The CPU
+loader for this layout extracts one byte lane from each 16-bit pixel, so the
+hot gather stride is reduced from native 64 bytes per pair-word to 16 bytes per
+pair-word.
+
+The current bench uses five raw sample blocks:
+
+```text
+block 0..3: native input blocks, rotated through the 2481-frame run
+block 4: raw_sample_2pair_block, reused as the PPA RGB565 output buffer
+```
+
+Verification was changed to decode each encoded frame and compare every decoded
+pair/time byte against the matching original native raw sample block. This
+catches PPA transpose errors and CPU byte-lane extraction errors; it is not an
+encode-against-PPA-output self-check.
+
+Board result on COM23:
+
+```text
+ppa_rgb565 variant=cw_horizontal_mirror rotation=270ccw mirror_x=1 mirror_y=0 ret=0x0 us=1904 verify=ok
+ppa_rgb565_selected ret=0x0 valid=1 rotation=270ccw mirror_x=1 mirror_y=0 ppa_us=1904
+frame_len=32416 slot_count=970 initial_rle_mask=0x00 initial_raw_mask=0xff entropy_raw_mask=0x00
+result name=ppa_rgb565_single frames=2481 bytes=80424096 total_us=4211468 ppa_us=2438872 encode_us=1385512 dma_us=247725 total_mib_s=18.212 verify=ok
+complete=ok verify=0
+```
+
+Conclusion: RGB565 SRM can perform the requested transpose on the current P4
+rev v1.0 board, and the encoded output decodes back to the native raw sample
+blocks correctly. However, the full single-core pipeline does not meet the 1s
+target for 1s of 40 MHz data. PPA SRM time alone is about 2.44s for 2481
+blocks, roughly 983 us per block, while the target block period is about
+400 us.
+
 ## Marker IO 3.3 V fix
 
 The bench now follows hbprobe's board pad-domain setup before running the
