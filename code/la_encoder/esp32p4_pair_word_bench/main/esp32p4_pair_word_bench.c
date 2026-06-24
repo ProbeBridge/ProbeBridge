@@ -78,8 +78,8 @@
 #define BENCH_INPUT_RANDOM 1
 #define BENCH_RANDOM_SEED 0x12345678U
 #define BENCH_ENCODER_TOKEN_MIXED 1
-#define BENCH_PPA_MARKER_GPIO 0
-#define BENCH_CACHE_MARKER_GPIO 1
+#define BENCH_PPA_MARKER_GPIO 4
+#define BENCH_CACHE_MARKER_GPIO 5
 #define BENCH_WORKER0_ENCODE_GPIO 2
 #define BENCH_WORKER0_DMA_GPIO 3
 #define BENCH_WORKER1_ENCODE_GPIO 2
@@ -2687,7 +2687,7 @@ static esp_err_t run_1s_ppa_rgb565_pipeline_single_task(
            BENCH_CACHE_MARKER_GPIO, markers.cache_mask,
            BENCH_WORKER0_ENCODE_GPIO, markers.encode_mask,
            BENCH_WORKER0_DMA_GPIO, markers.dma_mask);
-    printf("pipeline_marker_selftest gpio0_gpio1_gpio2_gpio3 each_high_ms=5\n");
+    printf("pipeline_marker_selftest gpio4_gpio5_gpio2_gpio3 each_high_ms=5\n");
     bench_pipeline_markers_selftest(&markers);
 
     uint8_t *ppa_outputs[2] = {

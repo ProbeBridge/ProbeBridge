@@ -237,25 +237,26 @@ next frame.
 Marker assignment for the pipeline build:
 
 ```text
-GPIO0: PPA pending window
-GPIO1: cache sync
+GPIO4: PPA pending window
+GPIO5: cache sync
 GPIO2: encoder
 GPIO3: DMA2D
 ```
 
-A marker self-test runs before benchmark timing. It pulses GPIO0, GPIO1, GPIO2,
+A marker self-test runs before benchmark timing. It pulses GPIO4, GPIO5, GPIO2,
 GPIO3 in sequence, each high for about 5 ms:
 
 ```text
-pipeline_marker_selftest gpio0_gpio1_gpio2_gpio3 each_high_ms=5
+pipeline_marker_selftest gpio4_gpio5_gpio2_gpio3 each_high_ms=5
 ```
 
-If GPIO0 rising-edge trigger does not fire on this build, first check physical
-pin/header mapping or probe connection. The firmware reports a valid dedicated
-GPIO bundle:
+GPIO0/GPIO1 showed a 32 kHz clock on the board, so the PPA/cache markers were
+moved off those pins. If GPIO4 rising-edge trigger does not fire on this build,
+first check physical pin/header mapping or probe connection. The firmware
+reports a valid dedicated GPIO bundle:
 
 ```text
-run_1s_ppa_rgb565_pipeline_markers ppa_gpio=0 mask=0x00000001 cache_gpio=1 mask=0x00000002 encode_gpio=2 mask=0x00000004 dma_gpio=3 mask=0x00000008
+run_1s_ppa_rgb565_pipeline_markers ppa_gpio=4 mask=0x00000001 cache_gpio=5 mask=0x00000002 encode_gpio=2 mask=0x00000004 dma_gpio=3 mask=0x00000008
 ```
 
 Board test on ESP32-P4 COM23, random16 input, 1 s logical data:
@@ -266,7 +267,7 @@ complete=ok verify=0
 ```
 
 In this pipeline result, `ppa_us` is CPU time spent inside PPA submit/wait/cache
-sync calls. The GPIO0 marker shows the full in-flight PPA pending window, which
+sync calls. The GPIO4 marker shows the full in-flight PPA pending window, which
 can overlap with GPIO2/GPIO3.
 
 ## PPA GRAY8 transpose probe
