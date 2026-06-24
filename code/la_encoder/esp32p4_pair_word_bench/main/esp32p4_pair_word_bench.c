@@ -3208,6 +3208,97 @@ out:
     return ret;
 }
 
+static esp_err_t run_1s_ppa_rgb565_only(
+    const char *name,
+    ppa_client_handle_t ppa_client,
+    bench_ppa_wait_ctx_t *ppa_wait_ctx,
+    const bench_ppa_transpose_result_t *ppa_config,
+    const uint8_t *raw_input_blocks,
+    uint32_t raw_input_count,
+    uint8_t *ppa_output0,
+    uint8_t *ppa_output1,
+    bench_result_t *result)
+{
+    if (raw_input_count == 0U || ppa_client == NULL || ppa_wait_ctx == NULL ||
+        ppa_config == NULL || !ppa_config->valid || ppa_output0 == NULL ||
+        ppa_output1 == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    memset(result, 0, sizeof(*result));
+    result->name = name;
+
+    bench_pipeline_markers_t markers = {0};
+    esp_err_t marker_ret = bench_pipeline_markers_init(&markers);
+    if (marker_ret != ESP_OK) {
+        printf("ppa_only_marker_init_failed err=0x%x\n",
+               (unsigned)marker_ret);
+    }
+    printf("run_1s_ppa_rgb565_only_markers ppa_gpio=%d mask=0x%08"
+           PRIx32 " cache_gpio=%d mask=0x%08" PRIx32
+           " encode_gpio=%d mask=0x%08" PRIx32
+           " dma_gpio=%d mask=0x%08" PRIx32 "\n",
+           BENCH_PPA_MARKER_GPIO, markers.ppa_mask,
+           BENCH_CACHE_MARKER_GPIO, markers.cache_mask,
+           BENCH_WORKER0_ENCODE_GPIO, markers.encode_mask,
+           BENCH_WORKER0_DMA_GPIO, markers.dma_mask);
+    printf("pipeline_marker_selftest gpio4_gpio5_gpio2_gpio3 each_high_ms=5\n");
+    bench_pipeline_markers_selftest(&markers);
+
+    uint8_t *ppa_outputs[2] = {
+        ppa_output0,
+        ppa_output1,
+    };
+    const uint8_t *last_raw = raw_input_blocks;
+    uint8_t *last_output = ppa_outputs[0];
+    esp_err_t ret = ESP_OK;
+
+    const int64_t total_start = esp_timer_get_time();
+    for (uint32_t frame_index = 0; frame_index < BENCH_TEST_FRAME_COUNT;
+         frame_index++) {
+        const uint8_t *raw =
+            raw_input_blocks +
+            (frame_index % raw_input_count) * BENCH_DMA_BLOCK_BYTES;
+        uint8_t *out = ppa_outputs[frame_index & 1U];
+        const int64_t ppa_start = esp_timer_get_time();
+        ret = ppa_rgb565_submit_native_to_pair2_major(
+            ppa_client, raw, out, ppa_config, ppa_wait_ctx, &markers);
+        if (ret != ESP_OK) {
+            goto out;
+        }
+        ret = ppa_rgb565_wait_pair2_major(out, ppa_wait_ctx, &markers);
+        result->ppa_us += (uint64_t)(esp_timer_get_time() - ppa_start);
+        if (ret != ESP_OK) {
+            goto out;
+        }
+        last_raw = raw;
+        last_output = out;
+        result->frames++;
+        result->bytes_written += BENCH_DMA_BLOCK_BYTES;
+    }
+    result->total_us = (uint64_t)(esp_timer_get_time() - total_start);
+    result->checksum = checksum32(last_output, BENCH_DMA_BLOCK_BYTES);
+
+    uint32_t bad_pair2 = 0U;
+    uint32_t bad_group = 0U;
+    uint16_t actual = 0U;
+    uint16_t expected = 0U;
+    result->verify_failed =
+        verify_pair2_major_rgb565_layout(last_raw, last_output, &bad_pair2,
+                                         &bad_group, &actual, &expected) ?
+            0U :
+            1U;
+    if (result->verify_failed != 0U) {
+        printf("ppa_only_verify_failed bad_pair2=%" PRIu32
+               " bad_group=%" PRIu32 " actual=0x%04x expected=0x%04x\n",
+               bad_pair2, bad_group, actual, expected);
+    }
+
+out:
+    bench_pipeline_markers_release(&markers);
+    return ret;
+}
+
 static void dual_worker_main(void *arg)
 {
     dual_worker_ctx_t *ctx = (dual_worker_ctx_t *)arg;
@@ -3512,51 +3603,23 @@ void app_main(void)
                                 MALLOC_CAP_INTERNAL |
                                 MALLOC_CAP_DMA |
                                 MALLOC_CAP_8BIT);
-    uint8_t *stage = heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
-                                              BENCH_STAGE_BYTES,
-                                              MALLOC_CAP_INTERNAL |
-                                              MALLOC_CAP_DMA |
-                                              MALLOC_CAP_8BIT);
-    uint8_t *psram_ring = heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
-                                                  BENCH_PSRAM_RING_BYTES,
-                                                  MALLOC_CAP_SPIRAM |
-                                                  MALLOC_CAP_DMA |
-                                                  MALLOC_CAP_8BIT);
-    uint8_t *tx_desc = heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
-                                               BENCH_CACHE_LINE_SIZE,
-                                               MALLOC_CAP_INTERNAL |
-                                               MALLOC_CAP_DMA |
-                                               MALLOC_CAP_8BIT);
-    uint8_t *rx_desc = heap_caps_aligned_alloc(BENCH_CACHE_LINE_SIZE,
-                                               BENCH_CACHE_LINE_SIZE,
-                                               MALLOC_CAP_INTERNAL |
-                                               MALLOC_CAP_DMA |
-                                               MALLOC_CAP_8BIT);
-    bench_dma2d_transaction_t *transaction =
-        heap_caps_calloc(1, sizeof(*transaction) + SIZEOF_DMA2D_TRANS_T,
-                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    SemaphoreHandle_t done_sem = xSemaphoreCreateBinary();
     SemaphoreHandle_t ppa_done_sem = xSemaphoreCreateBinary();
-    uint32_t *slot_sequence = NULL;
 
-    printf("la_encoder_p4_rgb565_pipeline_row_lanes duration_us=%u frame_count=%u"
-           " ring_bytes=%u block_bytes=%u raw_blocks=%u input_blocks=%u"
-           " output_blocks=%u/%u stage_bytes=%u groups=%u words_per_pair=%u"
+    printf("la_encoder_p4_rgb565_ppa_only duration_us=%u frame_count=%u"
+           " block_bytes=%u raw_blocks=%u input_blocks=%u"
+           " output_blocks=%u/%u groups=%u words_per_pair=%u"
            " rgb565_groups_per_row=%u ppa_out=%ux%u row_lanes=%u"
            " row_words=%u"
-           " speed_opt=1 phase_timing=%u dst_c2m=%u input=%s seed=0x%08x"
+           " speed_opt=1 phase_timing=%u input=%s seed=0x%08x"
            " token_mixed=%u\n",
            (unsigned)BENCH_TEST_DURATION_US, (unsigned)BENCH_TEST_FRAME_COUNT,
-           BENCH_PSRAM_RING_BYTES,
            BENCH_DMA_BLOCK_BYTES, BENCH_RAW_SAMPLE_BLOCK_COUNT,
            BENCH_PPA_INPUT_BLOCK_COUNT, BENCH_PPA_OUTPUT0_BLOCK_INDEX,
-           BENCH_PPA_OUTPUT1_BLOCK_INDEX,
-           BENCH_STAGE_BYTES, BENCH_GROUP_COUNT, BENCH_WORD_COUNT,
+           BENCH_PPA_OUTPUT1_BLOCK_INDEX, BENCH_GROUP_COUNT, BENCH_WORD_COUNT,
            BENCH_RGB565_GROUPS_PER_ROW, BENCH_RGB565_OUT_WIDTH,
            BENCH_RGB565_OUT_HEIGHT, BENCH_PPA_ROW_LANE_COUNT,
            BENCH_PPA_ROW_WORD_COUNT,
            BENCH_MEASURE_PHASE_TIMING,
-           BENCH_DMA2D_SYNC_DST_BEFORE_COPY,
            BENCH_INPUT_RANDOM ? "random16" : "counter16",
            BENCH_INPUT_RANDOM ? BENCH_RANDOM_SEED : 0U,
            BENCH_ENCODER_TOKEN_MIXED);
@@ -3568,13 +3631,9 @@ void app_main(void)
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM |
                                                       MALLOC_CAP_8BIT));
 
-    if (raw_sample_blocks == NULL || stage == NULL || psram_ring == NULL ||
-        tx_desc == NULL || rx_desc == NULL || transaction == NULL ||
-        done_sem == NULL || ppa_done_sem == NULL) {
-        printf("alloc_failed raw_blocks=%p stage=%p psram=%p"
-               " tx_desc=%p rx_desc=%p transaction=%p sem=%p ppa_sem=%p\n",
-               raw_sample_blocks, stage, psram_ring, tx_desc, rx_desc,
-               transaction, done_sem, ppa_done_sem);
+    if (raw_sample_blocks == NULL || ppa_done_sem == NULL) {
+        printf("alloc_failed raw_blocks=%p ppa_sem=%p\n",
+               raw_sample_blocks, ppa_done_sem);
         return;
     }
 
@@ -3607,50 +3666,13 @@ void app_main(void)
         return;
     }
 
-    uint64_t loads = 0U;
-    uint32_t frame_len = 0U;
-    uint32_t rle_mask = 0U;
-    uint32_t raw_mask = 0U;
-    uint32_t entropy_raw_mask = 0U;
-    if (!encode_prle_frame_layout(raw_sample_2pair_block0,
-                                  BENCH_RAW_LAYOUT_PPA_ROW_LANES, stage,
-                                  BENCH_STAGE_BYTES, 1U, &frame_len,
-                                  &rle_mask, &raw_mask, &entropy_raw_mask,
-                                  &loads)) {
-        printf("initial_encode_failed\n");
-        return;
-    }
-    const uint32_t slot_count = BENCH_PSRAM_RING_BYTES / frame_len;
-    slot_sequence = heap_caps_calloc(slot_count, sizeof(uint32_t),
-                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (slot_sequence == NULL) {
-        printf("alloc_failed slot_sequence count=%" PRIu32 " bytes=%u\n",
-               slot_count, (unsigned)(slot_count * sizeof(uint32_t)));
-        return;
-    }
-    printf("frame_len=%" PRIu32 " slot_count=%" PRIu32
-           " initial_rle_mask=0x%02" PRIx32
-           " initial_raw_mask=0x%02" PRIx32
-           " entropy_raw_mask=0x%02" PRIx32 "\n",
-           frame_len, slot_count, rle_mask, raw_mask, entropy_raw_mask);
-
-    dma2d_pool_handle_t pool = NULL;
-    dma2d_pool_config_t pool_config = {
-        .pool_id = 0,
-    };
-    esp_err_t ret = dma2d_acquire_pool(&pool_config, &pool);
-    if (ret != ESP_OK) {
-        printf("dma2d_acquire_failed err=0x%x\n", (unsigned)ret);
-        return;
-    }
-
     ppa_client_handle_t ppa_client = NULL;
     ppa_client_config_t ppa_client_config = {
         .oper_type = PPA_OPERATION_SRM,
         .max_pending_trans_num = 1,
         .data_burst_length = PPA_DATA_BURST_LENGTH_128,
     };
-    ret = ppa_register_client(&ppa_client_config, &ppa_client);
+    esp_err_t ret = ppa_register_client(&ppa_client_config, &ppa_client);
     if (ret != ESP_OK) {
         printf("ppa_register_failed err=0x%x\n", (unsigned)ret);
         return;
@@ -3667,35 +3689,23 @@ void app_main(void)
         .done_sem = ppa_done_sem,
     };
 
-    bench_result_t shift_result;
-    dma2d_prepare_copy_transaction(transaction, done_sem);
-
-    ret = run_1s_ppa_rgb565_pipeline_single_task(
-        "ppa_rgb565_pipeline", pool, tx_desc, rx_desc, transaction, done_sem,
-        ppa_client, &ppa_wait_ctx, &ppa_result, raw_input_blocks,
-        BENCH_PPA_INPUT_BLOCK_COUNT, raw_sample_2pair_block0,
-        raw_sample_2pair_block1, stage, psram_ring, slot_sequence, slot_count,
-        &shift_result);
-    printf("run_done name=ppa_rgb565_pipeline err=0x%x\n", (unsigned)ret);
+    bench_result_t ppa_result_stats;
+    ret = run_1s_ppa_rgb565_only(
+        "ppa_rgb565_only", ppa_client, &ppa_wait_ctx, &ppa_result,
+        raw_input_blocks, BENCH_PPA_INPUT_BLOCK_COUNT, raw_sample_2pair_block0,
+        raw_sample_2pair_block1, &ppa_result_stats);
+    printf("run_done name=ppa_rgb565_only err=0x%x\n", (unsigned)ret);
     if (ret == ESP_OK) {
-        print_result(&shift_result);
+        print_result(&ppa_result_stats);
     }
 
     printf("complete=%s verify=%" PRIu32
            " sink=0x%016" PRIx64 "\n",
-           (ret == ESP_OK && shift_result.verify_failed == 0U) ? "ok" :
-                                                                  "fail",
-           shift_result.verify_failed, s_sink);
+           (ret == ESP_OK && ppa_result_stats.verify_failed == 0U) ? "ok" :
+                                                                      "fail",
+           ppa_result_stats.verify_failed, s_sink);
 
     (void)ppa_unregister_client(ppa_client);
-    (void)dma2d_release_pool(pool);
     vSemaphoreDelete(ppa_done_sem);
-    vSemaphoreDelete(done_sem);
-    heap_caps_free(slot_sequence);
-    heap_caps_free(transaction);
-    heap_caps_free(rx_desc);
-    heap_caps_free(tx_desc);
-    heap_caps_free(psram_ring);
-    heap_caps_free(stage);
     heap_caps_free(raw_sample_blocks);
 }

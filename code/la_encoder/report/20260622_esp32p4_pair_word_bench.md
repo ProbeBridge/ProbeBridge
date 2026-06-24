@@ -264,6 +264,52 @@ number of streams. Further widening is possible, but it should be tested as a
 PPA-only sweep or with a different token stream grouping so the encoder does
 not pay one header/state machine per row/lane.
 
+## PPA-only measurement
+
+Disabled the encoder and DMA2D ring write path in `app_main()` for a pure PPA
+measurement. The active run now only does:
+
+```text
+ppa submit -> ppa wait
+```
+
+No `encode_prle_frame_layout()`, no frame length calculation, no DMA pool, and
+no PSRAM ring allocation are used in the active benchmark path. GPIO4 is high
+only for the PPA submit/wait window in this mode; GPIO2/GPIO3 should only pulse
+during the startup self-test.
+
+Geometry:
+
+```text
+groups_per_row = 63
+input  RGB565 image = 252 x 64 pixels
+output RGB565 image = 64 x 252 pixels
+```
+
+Build, flash, and serial result:
+
+```text
+python .\flash_pair_word_bench.py --build-only
+python .\flash_pair_word_bench.py -p COM23
+
+la_encoder_p4_rgb565_ppa_only duration_us=1000000 frame_count=2481 ... rgb565_groups_per_row=63 ppa_out=64x252 row_lanes=504 row_words=8 ...
+ppa_rgb565 ... us=1217 verify=ok
+result name=ppa_rgb565_only duration_us=1000000 ring_bytes=31457280 frames=2481 wraps=0 bytes=80027136 loads=0 total_us=921671 ppa_us=919419 encode_us=0 dma_us=0 total_mib_s=82.806 ... verify=ok
+complete=ok verify=0
+```
+
+Average PPA-only timing:
+
+```text
+total_us / frames = 921671 / 2481 = about 371 us/block
+ppa_us   / frames = 919419 / 2481 = about 371 us/block
+```
+
+This confirms that the earlier wider-pipeline GPIO4 high time around 850 us was
+not pure PPA hardware time. It included the delayed marker clear caused by the
+pipeline structure, where PPA was submitted first and then marker clear happened
+only after encoder and DMA work reached `ppa_wait()`.
+
 ## PPA RGB565 tiled transpose
 
 The first RGB565 PPA test used the native block as a very narrow image:
