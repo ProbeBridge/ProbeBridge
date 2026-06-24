@@ -208,6 +208,67 @@ The wider tiled layout substantially reduces PPA cost. The remaining bottleneck
 is now the encoder gather/token path (`encode_us=1782671 us`), not the PPA
 transaction itself.
 
+## Single-task PPA/encoder pipeline
+
+Changed the ESP32-P4 bench from strict blocking order:
+
+```text
+PPA(frame N) -> encode(frame N) -> DMA(frame N)
+```
+
+to a single-task double-buffered pipeline:
+
+```text
+submit PPA(frame N+1) -> encode(frame N) -> DMA(frame N) -> wait PPA(frame N+1)
+```
+
+This still runs in one task on one CPU. It does not create a second worker. The
+five 32256-byte internal raw blocks are now split as:
+
+```text
+input blocks:  0, 1, 2
+PPA outputs:   3, 4
+```
+
+PPA uses `PPA_TRANS_MODE_NON_BLOCKING` and a completion semaphore. The two PPA
+output blocks prevent the encoder from reading a buffer while PPA is writing the
+next frame.
+
+Marker assignment for the pipeline build:
+
+```text
+GPIO0: PPA pending window
+GPIO1: cache sync
+GPIO2: encoder
+GPIO3: DMA2D
+```
+
+A marker self-test runs before benchmark timing. It pulses GPIO0, GPIO1, GPIO2,
+GPIO3 in sequence, each high for about 5 ms:
+
+```text
+pipeline_marker_selftest gpio0_gpio1_gpio2_gpio3 each_high_ms=5
+```
+
+If GPIO0 rising-edge trigger does not fire on this build, first check physical
+pin/header mapping or probe connection. The firmware reports a valid dedicated
+GPIO bundle:
+
+```text
+run_1s_ppa_rgb565_pipeline_markers ppa_gpio=0 mask=0x00000001 cache_gpio=1 mask=0x00000002 encode_gpio=2 mask=0x00000004 dma_gpio=3 mask=0x00000008
+```
+
+Board test on ESP32-P4 COM23, random16 input, 1 s logical data:
+
+```text
+result name=ppa_rgb565_pipeline duration_us=1000000 ring_bytes=31457280 frames=2481 wraps=2 bytes=80424096 loads=10003392 total_us=2328767 ppa_us=251694 encode_us=1821221 dma_us=246796 total_mib_s=32.935 last_rle_mask=0x00 last_raw_mask=0xff entropy_raw_mask=0x00 checksum=0xdfbb63e2 verify=ok
+complete=ok verify=0
+```
+
+In this pipeline result, `ppa_us` is CPU time spent inside PPA submit/wait/cache
+sync calls. The GPIO0 marker shows the full in-flight PPA pending window, which
+can overlap with GPIO2/GPIO3.
+
 ## PPA GRAY8 transpose probe
 
 Added a PPA SRM probe that treats the native bitscrambler block as a GRAY8
