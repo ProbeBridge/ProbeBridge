@@ -1,0 +1,29 @@
+# Reorder compact half4 pair bytes into two-group time-major pair2 chunks.
+#
+# Input stream is compact half4:
+#   group0: p0g0, p1g0, p2g0, p3g0
+#   group1: p0g1, p1g1, p2g1, p3g1
+#
+# Output stream:
+#   p0g0, p0g1, p1g0, p1g1, p2g0, p2g1, p3g0, p3g1
+
+cfg prefetch true
+cfg eof_on downstream
+cfg trailing_bytes 0
+
+loop:
+    set 0..7 0..7,
+    set 8..15 32..39,
+    set 16..23 8..15,
+    set 24..31 40..47,
+    write 32
+
+    set 0..7 16..23,
+    set 8..15 48..55,
+    set 16..23 24..31,
+    set 24..31 56..63,
+    write 32,
+    read 32
+
+    read 32,
+    jmp loop
