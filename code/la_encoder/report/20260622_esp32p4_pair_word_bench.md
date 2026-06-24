@@ -459,6 +459,37 @@ CPU wakeup-to-next-submit gap.
 Expected impact: improves sustained PPA-only throughput; likely visible in
 total time more than in a single transaction pulse width.
 
+Implemented and tested:
+
+```text
+Code changes:
+- BENCH_PPA_QUEUE_DEPTH = 2, matching the two available PPA output blocks.
+- PPA completion semaphore changed from binary to counting, otherwise a queued
+  pair of completions can collapse into one wakeup.
+- PPA-only loop now keeps up to two SRM transactions pending:
+  submit until queue is full, wait FIFO completion, reuse the freed output
+  block, then submit the next frame.
+- The submit helper no longer drains the completion semaphore internally,
+  because that would discard valid queued completion events.
+```
+
+8-pixel PPA-only result after priority 2:
+
+```text
+ppa_queue_depth=2
+ppa_rgb565 ... us=1482 verify=ok
+result name=ppa_rgb565_only frames=2481 bytes=80027136 total_us=1226106 ppa_us=1226105 encode_us=0 dma_us=0 total_mib_s=62.246 verify=ok
+complete=ok verify=0
+```
+
+Comparison:
+
+```text
+after priority 1: total_us=1301626, avg=525 us/block
+after priority 2: total_us=1226106, avg=494 us/block
+improvement: 75520 us over 2481 blocks, about 30 us/block
+```
+
 Priority 3: implement a local fast SRM path instead of the public IDF PPA API.
 
 For this benchmark the geometry, color mode, rotation, mirror, scale, burst

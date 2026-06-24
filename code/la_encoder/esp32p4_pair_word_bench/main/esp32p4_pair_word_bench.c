@@ -54,6 +54,7 @@
                 ((uint64_t)BENCH_SAMPLE_COUNT * 1000000ULL)))
 #define BENCH_RAW_SAMPLE_BLOCK_COUNT 5U
 #define BENCH_PPA_OUTPUT_BLOCK_COUNT 2U
+#define BENCH_PPA_QUEUE_DEPTH BENCH_PPA_OUTPUT_BLOCK_COUNT
 #define BENCH_PPA_INPUT_BLOCK_COUNT \
     (BENCH_RAW_SAMPLE_BLOCK_COUNT - BENCH_PPA_OUTPUT_BLOCK_COUNT)
 #define BENCH_PPA_OUTPUT0_BLOCK_INDEX \
@@ -1034,9 +1035,6 @@ static esp_err_t ppa_rgb565_submit_native_to_pair2_major(
         ppa_config == NULL || wait_ctx == NULL || wait_ctx->done_sem == NULL ||
         !ppa_config->valid) {
         return ESP_ERR_INVALID_ARG;
-    }
-
-    while (xSemaphoreTake(wait_ctx->done_sem, 0) == pdTRUE) {
     }
 
     ppa_srm_oper_config_t config = {
@@ -3241,29 +3239,64 @@ static esp_err_t run_1s_ppa_rgb565_only(
     uint8_t *last_output = ppa_outputs[0];
     esp_err_t ret = ESP_OK;
 
+    while (xSemaphoreTake(ppa_wait_ctx->done_sem, 0) == pdTRUE) {
+    }
+
     const int64_t total_start = esp_timer_get_time();
-    for (uint32_t frame_index = 0; frame_index < BENCH_TEST_FRAME_COUNT;
-         frame_index++) {
-        const uint8_t *raw =
-            raw_input_blocks +
-            (frame_index % raw_input_count) * BENCH_DMA_BLOCK_BYTES;
-        uint8_t *out = ppa_outputs[frame_index & 1U];
-        const int64_t ppa_start = esp_timer_get_time();
-        ret = ppa_rgb565_submit_native_to_pair2_major(
-            ppa_client, raw, out, ppa_config, ppa_wait_ctx, &markers);
+    const int64_t ppa_start = total_start;
+    uint32_t submitted = 0U;
+    uint32_t completed = 0U;
+    uint32_t pending_head = 0U;
+    uint32_t pending_count = 0U;
+    const uint8_t *pending_raw[BENCH_PPA_QUEUE_DEPTH] = {0};
+    uint8_t *pending_output[BENCH_PPA_QUEUE_DEPTH] = {0};
+
+    while (completed < BENCH_TEST_FRAME_COUNT) {
+        while (pending_count < BENCH_PPA_QUEUE_DEPTH &&
+               submitted < BENCH_TEST_FRAME_COUNT) {
+            const uint32_t pending_tail =
+                (pending_head + pending_count) % BENCH_PPA_QUEUE_DEPTH;
+            const uint8_t *raw =
+                raw_input_blocks +
+                (submitted % raw_input_count) * BENCH_DMA_BLOCK_BYTES;
+            uint8_t *out = ppa_outputs[submitted % BENCH_PPA_QUEUE_DEPTH];
+            if (pending_count == 0U) {
+                bench_pipeline_marker_set(markers.ppa_mask);
+            }
+            ret = ppa_rgb565_submit_native_to_pair2_major(
+                ppa_client, raw, out, ppa_config, ppa_wait_ctx, NULL);
+            if (ret != ESP_OK) {
+                if (pending_count == 0U) {
+                    bench_pipeline_marker_clear(markers.ppa_mask);
+                }
+                goto out;
+            }
+            pending_raw[pending_tail] = raw;
+            pending_output[pending_tail] = out;
+            pending_count++;
+            submitted++;
+        }
+
+        ret = ppa_rgb565_wait_pair2_major(pending_output[pending_head],
+                                          ppa_wait_ctx, NULL);
         if (ret != ESP_OK) {
+            bench_pipeline_marker_clear(markers.ppa_mask);
             goto out;
         }
-        ret = ppa_rgb565_wait_pair2_major(out, ppa_wait_ctx, &markers);
-        result->ppa_us += (uint64_t)(esp_timer_get_time() - ppa_start);
-        if (ret != ESP_OK) {
-            goto out;
+
+        last_raw = pending_raw[pending_head];
+        last_output = pending_output[pending_head];
+        pending_head = (pending_head + 1U) % BENCH_PPA_QUEUE_DEPTH;
+        pending_count--;
+        if (pending_count == 0U) {
+            bench_pipeline_marker_clear(markers.ppa_mask);
         }
-        last_raw = raw;
-        last_output = out;
+
         result->frames++;
         result->bytes_written += BENCH_DMA_BLOCK_BYTES;
+        completed++;
     }
+    result->ppa_us = (uint64_t)(esp_timer_get_time() - ppa_start);
     result->total_us = (uint64_t)(esp_timer_get_time() - total_start);
     result->checksum = checksum32(last_output, BENCH_DMA_BLOCK_BYTES);
 
@@ -3591,13 +3624,14 @@ void app_main(void)
                                 MALLOC_CAP_INTERNAL |
                                 MALLOC_CAP_DMA |
                                 MALLOC_CAP_8BIT);
-    SemaphoreHandle_t ppa_done_sem = xSemaphoreCreateBinary();
+    SemaphoreHandle_t ppa_done_sem =
+        xSemaphoreCreateCounting(BENCH_PPA_QUEUE_DEPTH, 0);
 
     printf("la_encoder_p4_rgb565_ppa_only duration_us=%u frame_count=%u"
            " block_bytes=%u raw_blocks=%u input_blocks=%u"
            " output_blocks=%u/%u groups=%u words_per_pair=%u"
            " rgb565_groups_per_row=%u ppa_out=%ux%u row_lanes=%u"
-           " row_words=%u"
+           " row_words=%u ppa_queue_depth=%u"
            " speed_opt=1 phase_timing=%u input=%s seed=0x%08x"
            " token_mixed=%u\n",
            (unsigned)BENCH_TEST_DURATION_US, (unsigned)BENCH_TEST_FRAME_COUNT,
@@ -3606,7 +3640,7 @@ void app_main(void)
            BENCH_PPA_OUTPUT1_BLOCK_INDEX, BENCH_GROUP_COUNT, BENCH_WORD_COUNT,
            BENCH_RGB565_GROUPS_PER_ROW, BENCH_RGB565_OUT_WIDTH,
            BENCH_RGB565_OUT_HEIGHT, BENCH_PPA_ROW_LANE_COUNT,
-           BENCH_PPA_ROW_WORD_COUNT,
+           BENCH_PPA_ROW_WORD_COUNT, BENCH_PPA_QUEUE_DEPTH,
            BENCH_MEASURE_PHASE_TIMING,
            BENCH_INPUT_RANDOM ? "random16" : "counter16",
            BENCH_INPUT_RANDOM ? BENCH_RANDOM_SEED : 0U,
@@ -3657,7 +3691,7 @@ void app_main(void)
     ppa_client_handle_t ppa_client = NULL;
     ppa_client_config_t ppa_client_config = {
         .oper_type = PPA_OPERATION_SRM,
-        .max_pending_trans_num = 1,
+        .max_pending_trans_num = BENCH_PPA_QUEUE_DEPTH,
         .data_burst_length = PPA_DATA_BURST_LENGTH_128,
     };
     esp_err_t ret = ppa_register_client(&ppa_client_config, &ppa_client);
