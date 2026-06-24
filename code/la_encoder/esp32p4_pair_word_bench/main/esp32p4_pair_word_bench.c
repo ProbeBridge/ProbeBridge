@@ -1049,6 +1049,14 @@ static esp_err_t ppa_rgb565_native_to_pair2_major(
     return ret;
 }
 
+esp_err_t ppa_rgb565_submit_native_to_pair2_major_user_data(
+    ppa_client_handle_t client,
+    const uint8_t *raw,
+    uint8_t *pair2_major,
+    const bench_ppa_transpose_result_t *ppa_config,
+    void *user_data,
+    const bench_pipeline_markers_t *markers);
+
 esp_err_t ppa_rgb565_submit_native_to_pair2_major(
     ppa_client_handle_t client,
     const uint8_t *raw,
@@ -1057,9 +1065,23 @@ esp_err_t ppa_rgb565_submit_native_to_pair2_major(
     bench_ppa_wait_ctx_t *wait_ctx,
     const bench_pipeline_markers_t *markers)
 {
+    if (wait_ctx == NULL || wait_ctx->done_sem == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return ppa_rgb565_submit_native_to_pair2_major_user_data(
+        client, raw, pair2_major, ppa_config, wait_ctx, markers);
+}
+
+esp_err_t ppa_rgb565_submit_native_to_pair2_major_user_data(
+    ppa_client_handle_t client,
+    const uint8_t *raw,
+    uint8_t *pair2_major,
+    const bench_ppa_transpose_result_t *ppa_config,
+    void *user_data,
+    const bench_pipeline_markers_t *markers)
+{
     if (client == NULL || raw == NULL || pair2_major == NULL ||
-        ppa_config == NULL || wait_ctx == NULL || wait_ctx->done_sem == NULL ||
-        !ppa_config->valid) {
+        ppa_config == NULL || !ppa_config->valid) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -1085,7 +1107,7 @@ esp_err_t ppa_rgb565_submit_native_to_pair2_major(
         .mirror_x = ppa_config->mirror_x,
         .mirror_y = ppa_config->mirror_y,
         .mode = PPA_TRANS_MODE_NON_BLOCKING,
-        .user_data = wait_ctx,
+        .user_data = user_data,
     };
 
     bench_pipeline_marker_set(markers != NULL ? markers->ppa_mask : 0U);

@@ -182,6 +182,14 @@ esp_err_t ppa_rgb565_submit_native_to_pair2_major(
     bench_ppa_wait_ctx_t *wait_ctx,
     const bench_pipeline_markers_t *markers);
 
+esp_err_t ppa_rgb565_submit_native_to_pair2_major_user_data(
+    ppa_client_handle_t client,
+    const uint8_t *raw,
+    uint8_t *pair2_major,
+    const bench_ppa_transpose_result_t *ppa_config,
+    void *user_data,
+    const bench_pipeline_markers_t *markers);
+
 esp_err_t ppa_rgb565_wait_pair2_major(
     uint8_t *pair2_major,
     bench_ppa_wait_ctx_t *wait_ctx,
