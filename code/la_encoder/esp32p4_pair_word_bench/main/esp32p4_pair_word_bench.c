@@ -32,7 +32,7 @@
 #define BENCH_SAMPLE_COUNT (BENCH_GROUP_COUNT * 4U)
 #define BENCH_WORD_GROUPS 8U
 #define BENCH_WORD_COUNT (BENCH_GROUP_COUNT / BENCH_WORD_GROUPS)
-#define BENCH_RGB565_GROUPS_PER_ROW 8U
+#define BENCH_RGB565_GROUPS_PER_ROW 63U
 #define BENCH_RGB565_PAIR2_COUNT (BENCH_PAIR_COUNT / 2U)
 #define BENCH_RGB565_IN_WIDTH_PIXELS \
     (BENCH_RGB565_PAIR2_COUNT * BENCH_RGB565_GROUPS_PER_ROW)
@@ -814,12 +814,13 @@ static bool verify_frame_against_native_raw(const char *name,
     }
 
     uint32_t off = BENCH_FRAME_HEADER_BYTES;
-    uint64_t seen_mask = 0U;
+    bool seen_stream[1024] = {false};
+    uint32_t seen_count = 0U;
     const bool ppa_row_lanes =
         (flags & BENCH_FRAME_FLAG_PPA_ROW_LANES) != 0U;
     const uint32_t stream_count =
         ppa_row_lanes ? BENCH_PPA_ROW_LANE_COUNT : BENCH_PAIR_COUNT;
-    if (stream_count > 64U) {
+    if (stream_count > 1024U) {
         return false;
     }
     for (uint32_t stream_index = 0; stream_index < stream_count;
@@ -828,16 +829,20 @@ static bool verify_frame_against_native_raw(const char *name,
             return false;
         }
         const uint8_t *pair_header = frame + off;
-        const uint32_t stream = pair_header[0];
+        const uint32_t stream =
+            ppa_row_lanes ?
+                ((uint32_t)pair_header[0] |
+                 ((uint32_t)pair_header[3] << 8U)) :
+                pair_header[0];
         const uint32_t encoding = pair_header[1];
         const uint32_t encoded_len = rd32(pair_header + 4U);
         off += BENCH_PAIR_HEADER_BYTES;
-        if (stream >= stream_count ||
-            (seen_mask & (1ULL << stream)) != 0U ||
+        if (stream >= stream_count || seen_stream[stream] ||
             off + encoded_len > frame_len) {
             return false;
         }
-        seen_mask |= (1ULL << stream);
+        seen_stream[stream] = true;
+        seen_count++;
 
         if (encoding != BENCH_ENCODING_TOKEN_MIXED) {
             printf("verify_failed name=%s slot=%" PRIu32
@@ -863,13 +868,11 @@ static bool verify_frame_against_native_raw(const char *name,
         off += encoded_len;
     }
 
-    const uint64_t expected_mask =
-        stream_count == 64U ? UINT64_MAX : ((1ULL << stream_count) - 1ULL);
-    if (off != frame_len || seen_mask != expected_mask) {
+    if (off != frame_len || seen_count != stream_count) {
         printf("verify_failed name=%s slot=%" PRIu32
                " off=%" PRIu32 " frame_len=%" PRIu32
-               " seen_mask=0x%016" PRIx64 "\n",
-               name, slot, off, frame_len, seen_mask);
+               " seen_count=%" PRIu32 " stream_count=%" PRIu32 "\n",
+               name, slot, off, frame_len, seen_count, stream_count);
         return false;
     }
     return true;
@@ -958,7 +961,7 @@ static bool verify_pair2_major_rgb565_layout(const uint8_t *raw,
 {
     for (uint32_t pair2 = 0; pair2 < BENCH_RGB565_PAIR2_COUNT; pair2++) {
         for (uint32_t group = 0; group < BENCH_GROUP_COUNT; group++) {
-            const uint32_t phase = group & (BENCH_RGB565_GROUPS_PER_ROW - 1U);
+            const uint32_t phase = group % BENCH_RGB565_GROUPS_PER_ROW;
             const uint32_t chunk = group / BENCH_RGB565_GROUPS_PER_ROW;
             const uint32_t row = phase * BENCH_RGB565_PAIR2_COUNT + pair2;
             const uint32_t out_off =
@@ -2431,7 +2434,7 @@ static bool IRAM_ATTR encode_prle_frame_ppa_row_lanes(
 {
     if (capacity < BENCH_FRAME_HEADER_BYTES ||
         (BENCH_RGB565_OUT_WIDTH % BENCH_WORD_RLE_UNIT_BYTES) != 0U ||
-        BENCH_PPA_ROW_LANE_COUNT > 64U) {
+        BENCH_PPA_ROW_LANE_COUNT > 1024U) {
         return false;
     }
 
@@ -2474,7 +2477,7 @@ static bool IRAM_ATTR encode_prle_frame_ppa_row_lanes(
         }
         write_pair_header(pair_header, (uint8_t)stream,
                           BENCH_ENCODING_TOKEN_MIXED, initial_level,
-                          BENCH_WORD_RLE_UNIT_BYTES, encoded_len, run_count);
+                          (uint8_t)(stream >> 8U), encoded_len, run_count);
 
         if (encoded_len == 0U || encoded_len > capacity - off) {
             return false;

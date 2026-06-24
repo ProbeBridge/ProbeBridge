@@ -205,6 +205,65 @@ The improvement comes from removing encoder-side row gather/reconstruction.
 The tradeoff is a slightly larger high-entropy frame (`33200` bytes) due to
 64 stream headers/tokens instead of 8 pair headers.
 
+## Wider RGB565 PPA input tests
+
+Tried wider RGB565 interpretations of the same 32256-byte bitscrambler native
+DMA block while keeping encoder-side row/lane direct token compression.
+
+`groups_per_row=28`:
+
+```text
+input  RGB565 image = 112 x 144 pixels
+output RGB565 image = 144 x 112 pixels
+row_lanes = 224
+row_words = 18
+ppa_rgb565 ... us=1219 verify=ok
+frame_len=35440 slot_count=887
+result ... frames=2481 bytes=87926640 loads=10003392 total_us=2044721 ppa_us=255018 encode_us=1519742 dma_us=260648 verify=ok
+complete=ok verify=0
+```
+
+This required changing the PPA layout verifier from power-of-two masking to
+generic modulo:
+
+```text
+phase = group % BENCH_RGB565_GROUPS_PER_ROW
+```
+
+`groups_per_row=63`:
+
+```text
+input  RGB565 image = 252 x 64 pixels
+output RGB565 image = 64 x 252 pixels
+row_lanes = 504
+row_words = 8
+ppa_rgb565 ... us=1190 verify=ok
+frame_len=39360 slot_count=799
+result ... frames=2481 bytes=97652160 loads=10003392 total_us=2194374 ppa_us=256314 encode_us=1651621 dma_us=277101 verify=ok
+complete=ok verify=0
+```
+
+This required extending the PPA row/lane stream id in the test frame format:
+for `BENCH_FRAME_FLAG_PPA_ROW_LANES`, byte 0 stores the low 8 bits and byte 3
+stores the high bits. The normal pair-layout frames still use byte 0 only.
+
+Current conclusion: PPA accepts the wider images and verifies correctly, but
+the full pipeline gets slower as row/lane stream count grows. At random16 high
+entropy, the data payload remains about one raw DMA block, while per-stream
+headers and token state overhead grow:
+
+```text
+groups_per_row=8   row_lanes=64   frame_len=33200 encode_us=1429899
+groups_per_row=28  row_lanes=224  frame_len=35440 encode_us=1519742
+groups_per_row=63  row_lanes=504  frame_len=39360 encode_us=1651621
+```
+
+If the external marker shows PPA high time dropping with wider input, that
+benefit is being offset in the current end-to-end encoder path by the larger
+number of streams. Further widening is possible, but it should be tested as a
+PPA-only sweep or with a different token stream grouping so the encoder does
+not pay one header/state machine per row/lane.
+
 ## PPA RGB565 tiled transpose
 
 The first RGB565 PPA test used the native block as a very narrow image:
