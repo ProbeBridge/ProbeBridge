@@ -1,6 +1,6 @@
 idf_component_register(
     SRCS "esp32p4_pair_word_bench.c"
-         "ppa_fast_srm/ppa_fast_srm_benchmark.c"
+         "dma2d_gather_only/dma2d_gather_benchmark.c"
          "la_pair_word_pipeline.c"
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "G:/esp32-s3/esp-idf/components/esp_driver_dma/src"
