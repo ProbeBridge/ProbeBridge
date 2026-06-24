@@ -405,6 +405,39 @@ Expected impact: improves CPU-side `ppa_us` and total benchmark time. It will
 not necessarily reduce GPIO4 high width, because GPIO4 is currently raised after
 the pre-submit output clear/sync and lowered before the post-wait M2C sync.
 
+Implemented and tested:
+
+```text
+Removed:
+- ppa_rgb565_native_to_pair2_major(): output memset + explicit C2M before PPA
+- ppa_rgb565_native_to_pair2_major(): explicit M2C after blocking PPA
+- ppa_rgb565_submit_native_to_pair2_major(): output memset + explicit C2M before PPA
+- ppa_rgb565_wait_pair2_major(): explicit M2C after wait
+```
+
+The public `ppa_do_scale_rotate_mirror()` path still performs its own input
+C2M and output M2C invalidate before enqueueing the transaction.
+
+8-pixel PPA-only result after this change:
+
+```text
+BENCH_RGB565_GROUPS_PER_ROW = 2
+input  RGB565 image = 8 x 2016 pixels
+output RGB565 image = 2016 x 8 pixels
+
+ppa_rgb565 ... us=1431 verify=ok
+result name=ppa_rgb565_only frames=2481 bytes=80027136 total_us=1301626 ppa_us=1299325 encode_us=0 dma_us=0 total_mib_s=58.634 verify=ok
+complete=ok verify=0
+```
+
+Comparison:
+
+```text
+before priority 1: total_us=1459611, avg=588 us/block
+after  priority 1: total_us=1301626, avg=525 us/block
+improvement: 157985 us over 2481 blocks, about 64 us/block
+```
+
 Priority 2: queue multiple PPA transactions instead of submit/wait per block.
 
 Current PPA-only loop is strictly:

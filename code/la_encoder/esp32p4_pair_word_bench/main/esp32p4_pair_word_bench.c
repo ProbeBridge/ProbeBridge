@@ -992,10 +992,6 @@ static esp_err_t ppa_rgb565_native_to_pair2_major(
     bool mirror_y,
     uint64_t *ppa_us)
 {
-    memset(pair2_major, 0, BENCH_DMA_BLOCK_BYTES);
-    cache_msync_range(pair2_major, BENCH_DMA_BLOCK_BYTES,
-                      ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-
     ppa_srm_oper_config_t config = {
         .in.buffer = raw,
         .in.pic_w = BENCH_RGB565_IN_WIDTH_PIXELS,
@@ -1023,8 +1019,6 @@ static esp_err_t ppa_rgb565_native_to_pair2_major(
     const int64_t start = esp_timer_get_time();
     const esp_err_t ret = ppa_do_scale_rotate_mirror(client, &config);
     *ppa_us = (uint64_t)(esp_timer_get_time() - start);
-    cache_msync_range(pair2_major, BENCH_DMA_BLOCK_BYTES,
-                      ESP_CACHE_MSYNC_FLAG_DIR_M2C);
     return ret;
 }
 
@@ -1044,10 +1038,6 @@ static esp_err_t ppa_rgb565_submit_native_to_pair2_major(
 
     while (xSemaphoreTake(wait_ctx->done_sem, 0) == pdTRUE) {
     }
-
-    memset(pair2_major, 0, BENCH_DMA_BLOCK_BYTES);
-    cache_msync_range_marked(pair2_major, BENCH_DMA_BLOCK_BYTES,
-                             ESP_CACHE_MSYNC_FLAG_DIR_C2M, markers);
 
     ppa_srm_oper_config_t config = {
         .in.buffer = raw,
@@ -1095,8 +1085,6 @@ static esp_err_t ppa_rgb565_wait_pair2_major(
         return ESP_ERR_TIMEOUT;
     }
     bench_pipeline_marker_clear(markers != NULL ? markers->ppa_mask : 0U);
-    cache_msync_range_marked(pair2_major, BENCH_DMA_BLOCK_BYTES,
-                             ESP_CACHE_MSYNC_FLAG_DIR_M2C, markers);
     return ESP_OK;
 }
 
