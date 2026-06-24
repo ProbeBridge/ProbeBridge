@@ -149,6 +149,62 @@ python .\flash_pair_word_bench.py --build-only
 la_encoder_p4_pair_word_bench.bin binary size 0x2f630 bytes
 ```
 
+## PPA row/lane direct token encode
+
+Changed the RGB565 PPA test from encoder-side pair timeline reconstruction to
+direct row/lane token encoding.
+
+New geometry:
+
+```text
+BENCH_RGB565_GROUPS_PER_ROW = 8
+input  RGB565 image = 32 x 504 pixels
+output RGB565 image = 504 x 32 pixels
+row_lanes = 64
+row_words = 63
+stage_bytes = 65536
+```
+
+The encoder now writes `BENCH_RAW_LAYOUT_PPA_ROW_LANES` frames. Each stream is
+one PPA output row byte-lane. For example, row/lane data is compressed in the
+PPA output order directly, without rebuilding the original pair/time order in
+the encoder. The frame carries `BENCH_FRAME_FLAG_PPA_ROW_LANES`; the verifier
+decodes each stream and maps it back to the original bitscrambler native raw
+layout with:
+
+```text
+group = col * BENCH_RGB565_GROUPS_PER_ROW + phase
+pair = pair2 * 2 + lane
+```
+
+Build and board test:
+
+```text
+python .\flash_pair_word_bench.py --build-only
+python .\flash_pair_word_bench.py -p COM23
+```
+
+Serial result, random16 input, 1 second logical capture:
+
+```text
+ppa_rgb565 variant=cw_horizontal_mirror rotation=270ccw mirror_x=1 mirror_y=0 ret=0x0 us=1217 verify=ok
+frame_len=33200 slot_count=947 initial_rle_mask=0x00 initial_raw_mask=0xffffffff entropy_raw_mask=0x00
+result name=ppa_rgb565_pipeline duration_us=1000000 ring_bytes=31457280 frames=2481 wraps=2 bytes=82369200 loads=10003392 total_us=1945787 ppa_us=255239 encode_us=1429899 dma_us=251576 total_mib_s=40.371 last_rle_mask=0x00 last_raw_mask=0xffffffff entropy_raw_mask=0x00 checksum=0x2f47c964 verify=ok
+complete=ok verify=0
+```
+
+Comparison against the previous 4-group-row pair2 reconstruction run:
+
+```text
+previous encode_us = 1821820
+row/lane encode_us = 1429899
+encoder reduction = 391921 us over 2481 frames, about 158 us/frame
+```
+
+The improvement comes from removing encoder-side row gather/reconstruction.
+The tradeoff is a slightly larger high-entropy frame (`33200` bytes) due to
+64 stream headers/tokens instead of 8 pair headers.
+
 ## PPA RGB565 tiled transpose
 
 The first RGB565 PPA test used the native block as a very narrow image:

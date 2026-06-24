@@ -32,7 +32,7 @@
 #define BENCH_SAMPLE_COUNT (BENCH_GROUP_COUNT * 4U)
 #define BENCH_WORD_GROUPS 8U
 #define BENCH_WORD_COUNT (BENCH_GROUP_COUNT / BENCH_WORD_GROUPS)
-#define BENCH_RGB565_GROUPS_PER_ROW 4U
+#define BENCH_RGB565_GROUPS_PER_ROW 8U
 #define BENCH_RGB565_PAIR2_COUNT (BENCH_PAIR_COUNT / 2U)
 #define BENCH_RGB565_IN_WIDTH_PIXELS \
     (BENCH_RGB565_PAIR2_COUNT * BENCH_RGB565_GROUPS_PER_ROW)
@@ -41,6 +41,9 @@
 #define BENCH_RGB565_OUT_WIDTH BENCH_RGB565_IN_HEIGHT
 #define BENCH_RGB565_OUT_HEIGHT BENCH_RGB565_IN_WIDTH_PIXELS
 #define BENCH_RGB565_OUT_STRIDE_BYTES (BENCH_RGB565_OUT_WIDTH * 2U)
+#define BENCH_PPA_ROW_LANE_COUNT (BENCH_RGB565_OUT_HEIGHT * 2U)
+#define BENCH_PPA_ROW_WORD_COUNT \
+    (BENCH_RGB565_OUT_WIDTH / BENCH_WORD_RLE_UNIT_BYTES)
 #define BENCH_CACHE_LINE_SIZE 64U
 #define BENCH_PSRAM_RING_BYTES (30U * 1024U * 1024U)
 #define BENCH_TEST_DURATION_US 1000000ULL
@@ -57,13 +60,14 @@
     (BENCH_RAW_SAMPLE_BLOCK_COUNT - BENCH_PPA_OUTPUT_BLOCK_COUNT)
 #define BENCH_PPA_OUTPUT1_BLOCK_INDEX \
     (BENCH_PPA_OUTPUT0_BLOCK_INDEX + 1U)
-#define BENCH_STAGE_BYTES 32640U
+#define BENCH_STAGE_BYTES 65536U
 #define BENCH_FRAME_HEADER_BYTES 48U
 #define BENCH_PAIR_HEADER_BYTES 12U
 #define BENCH_WORD_RLE_UNIT_BYTES 8U
 #define BENCH_WORD_RLE_MAX_VARINT_BYTES 5U
 #define BENCH_FRAME_MAGIC 0x3150525AU
 #define BENCH_FRAME_FLAG_PAIR_LAYOUT 0x00000002U
+#define BENCH_FRAME_FLAG_PPA_ROW_LANES 0x00000004U
 #define BENCH_ENCODING_RAW 0U
 #define BENCH_ENCODING_WORD_RLE 2U
 #define BENCH_ENCODING_TOKEN_MIXED 3U
@@ -124,6 +128,7 @@ typedef enum {
     BENCH_RAW_LAYOUT_NATIVE = 0,
     BENCH_RAW_LAYOUT_PAIR_MAJOR8,
     BENCH_RAW_LAYOUT_PAIR2_MAJOR16,
+    BENCH_RAW_LAYOUT_PPA_ROW_LANES,
 } bench_raw_layout_t;
 
 typedef struct {
@@ -610,6 +615,51 @@ static bool verify_pair_word_against_native(const char *name,
     return true;
 }
 
+static bool verify_ppa_row_lane_word_against_native(const char *name,
+                                                    uint32_t slot,
+                                                    uint32_t sequence,
+                                                    uint32_t stream,
+                                                    uint32_t word,
+                                                    uint64_t value,
+                                                    const uint8_t *raw_native)
+{
+    const uint32_t row = stream >> 1U;
+    const uint32_t lane = stream & 1U;
+    const uint32_t phase = row / BENCH_RGB565_PAIR2_COUNT;
+    const uint32_t pair2 = row % BENCH_RGB565_PAIR2_COUNT;
+    const uint32_t pair = pair2 * 2U + lane;
+    const uint32_t col_base = word * BENCH_WORD_RLE_UNIT_BYTES;
+
+    if (stream >= BENCH_PPA_ROW_LANE_COUNT ||
+        word >= BENCH_PPA_ROW_WORD_COUNT ||
+        col_base + BENCH_WORD_RLE_UNIT_BYTES > BENCH_RGB565_OUT_WIDTH ||
+        phase >= BENCH_RGB565_GROUPS_PER_ROW ||
+        pair >= BENCH_PAIR_COUNT) {
+        printf("verify_failed name=%s slot=%" PRIu32 " sequence=%" PRIu32
+               " stream=%" PRIu32 " invalid_word=%" PRIu32 "\n",
+               name, slot, sequence, stream, word);
+        return false;
+    }
+
+    for (uint32_t i = 0; i < BENCH_WORD_RLE_UNIT_BYTES; i++) {
+        const uint32_t col = col_base + i;
+        const uint32_t group = col * BENCH_RGB565_GROUPS_PER_ROW + phase;
+        const uint8_t actual = (uint8_t)(value >> (i * 8U));
+        const uint8_t expected = raw_native[group * BENCH_PAIR_COUNT + pair];
+        if (actual != expected) {
+            printf("verify_failed name=%s slot=%" PRIu32
+                   " sequence=%" PRIu32 " stream=%" PRIu32
+                   " row=%" PRIu32 " lane=%" PRIu32
+                   " pair=%" PRIu32 " group=%" PRIu32
+                   " actual=0x%02x expected=0x%02x\n",
+                   name, slot, sequence, stream, row, lane, pair, group,
+                   actual, expected);
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool verify_token_pair_against_native(const char *name,
                                              uint32_t slot,
                                              uint32_t sequence,
@@ -673,6 +723,69 @@ static bool verify_token_pair_against_native(const char *name,
     return true;
 }
 
+static bool verify_token_ppa_row_lane_against_native(const char *name,
+                                                     uint32_t slot,
+                                                     uint32_t sequence,
+                                                     uint32_t stream,
+                                                     const uint8_t *payload,
+                                                     uint32_t encoded_len,
+                                                     const uint8_t *raw_native)
+{
+    uint32_t offset = 0U;
+    uint32_t word = 0U;
+
+    while (offset < encoded_len && word < BENCH_PPA_ROW_WORD_COUNT) {
+        if (offset + 2U > encoded_len) {
+            return false;
+        }
+        const uint16_t token = rd16(payload + offset);
+        offset += 2U;
+        const uint32_t len = token & BENCH_TOKEN_LEN_MASK;
+        if (len == 0U) {
+            return false;
+        }
+
+        if ((token & BENCH_TOKEN_RUN_FLAG) != 0U) {
+            if (offset + BENCH_WORD_RLE_UNIT_BYTES > encoded_len) {
+                return false;
+            }
+            const uint64_t value = rd64(payload + offset);
+            offset += BENCH_WORD_RLE_UNIT_BYTES;
+            for (uint32_t i = 0; i < len; i++) {
+                if (!verify_ppa_row_lane_word_against_native(
+                        name, slot, sequence, stream, word, value,
+                        raw_native)) {
+                    return false;
+                }
+                word++;
+            }
+        } else {
+            if (offset + len * BENCH_WORD_RLE_UNIT_BYTES > encoded_len) {
+                return false;
+            }
+            for (uint32_t i = 0; i < len; i++) {
+                const uint64_t value = rd64(payload + offset);
+                offset += BENCH_WORD_RLE_UNIT_BYTES;
+                if (!verify_ppa_row_lane_word_against_native(
+                        name, slot, sequence, stream, word, value,
+                        raw_native)) {
+                    return false;
+                }
+                word++;
+            }
+        }
+    }
+
+    if (offset != encoded_len || word != BENCH_PPA_ROW_WORD_COUNT) {
+        printf("verify_failed name=%s slot=%" PRIu32 " sequence=%" PRIu32
+               " stream=%" PRIu32 " token_offset=%" PRIu32
+               " encoded_len=%" PRIu32 " words=%" PRIu32 "\n",
+               name, slot, sequence, stream, offset, encoded_len, word);
+        return false;
+    }
+    return true;
+}
+
 static bool verify_frame_against_native_raw(const char *name,
                                             uint32_t slot,
                                             const uint8_t *frame,
@@ -690,6 +803,7 @@ static bool verify_frame_against_native_raw(const char *name,
     const uint32_t sequence = rd32(frame + 8U);
     const uint32_t sample_count = rd32(frame + 20U);
     const uint32_t payload_len = rd32(frame + 24U);
+    const uint32_t flags = rd32(frame + 28U);
     if (sample_count != BENCH_SAMPLE_COUNT ||
         payload_len + BENCH_FRAME_HEADER_BYTES != frame_len) {
         printf("verify_failed name=%s slot=%" PRIu32
@@ -700,43 +814,61 @@ static bool verify_frame_against_native_raw(const char *name,
     }
 
     uint32_t off = BENCH_FRAME_HEADER_BYTES;
-    uint32_t seen_mask = 0U;
-    for (uint32_t pair_index = 0; pair_index < BENCH_PAIR_COUNT; pair_index++) {
+    uint64_t seen_mask = 0U;
+    const bool ppa_row_lanes =
+        (flags & BENCH_FRAME_FLAG_PPA_ROW_LANES) != 0U;
+    const uint32_t stream_count =
+        ppa_row_lanes ? BENCH_PPA_ROW_LANE_COUNT : BENCH_PAIR_COUNT;
+    if (stream_count > 64U) {
+        return false;
+    }
+    for (uint32_t stream_index = 0; stream_index < stream_count;
+         stream_index++) {
         if (off + BENCH_PAIR_HEADER_BYTES > frame_len) {
             return false;
         }
         const uint8_t *pair_header = frame + off;
-        const uint32_t pair = pair_header[0];
+        const uint32_t stream = pair_header[0];
         const uint32_t encoding = pair_header[1];
         const uint32_t encoded_len = rd32(pair_header + 4U);
         off += BENCH_PAIR_HEADER_BYTES;
-        if (pair >= BENCH_PAIR_COUNT ||
-            (seen_mask & (1UL << pair)) != 0U ||
+        if (stream >= stream_count ||
+            (seen_mask & (1ULL << stream)) != 0U ||
             off + encoded_len > frame_len) {
             return false;
         }
-        seen_mask |= (1UL << pair);
+        seen_mask |= (1ULL << stream);
 
         if (encoding != BENCH_ENCODING_TOKEN_MIXED) {
             printf("verify_failed name=%s slot=%" PRIu32
-                   " sequence=%" PRIu32 " pair=%" PRIu32
+                   " sequence=%" PRIu32 " stream=%" PRIu32
                    " encoding=%" PRIu32 "\n",
-                   name, slot, sequence, pair, encoding);
+                   name, slot, sequence, stream, encoding);
             return false;
         }
 
-        if (!verify_token_pair_against_native(name, slot, sequence, pair,
-                                              frame + off, encoded_len,
-                                              raw_native)) {
-            return false;
+        if (ppa_row_lanes) {
+            if (!verify_token_ppa_row_lane_against_native(
+                    name, slot, sequence, stream, frame + off, encoded_len,
+                    raw_native)) {
+                return false;
+            }
+        } else {
+            if (!verify_token_pair_against_native(name, slot, sequence, stream,
+                                                  frame + off, encoded_len,
+                                                  raw_native)) {
+                return false;
+            }
         }
         off += encoded_len;
     }
 
-    if (off != frame_len || seen_mask != 0xFFU) {
+    const uint64_t expected_mask =
+        stream_count == 64U ? UINT64_MAX : ((1ULL << stream_count) - 1ULL);
+    if (off != frame_len || seen_mask != expected_mask) {
         printf("verify_failed name=%s slot=%" PRIu32
                " off=%" PRIu32 " frame_len=%" PRIu32
-               " seen_mask=0x%02" PRIx32 "\n",
+               " seen_mask=0x%016" PRIx64 "\n",
                name, slot, off, frame_len, seen_mask);
         return false;
     }
@@ -1235,6 +1367,20 @@ load_pair_word_pair2_tiled16(const uint8_t *pair2_major,
            ((uint64_t)r1[2U] << 40U) |
            ((uint64_t)r2[2U] << 48U) |
            ((uint64_t)r3[2U] << 56U);
+}
+
+static inline IRAM_ATTR BENCH_ALWAYS_INLINE uint64_t
+load_ppa_row_lane_word(const uint8_t *row, uint32_t lane, uint32_t word)
+{
+    const uint8_t *p = row + lane + word * BENCH_WORD_RLE_UNIT_BYTES * 2U;
+    return (uint64_t)p[0U] |
+           ((uint64_t)p[2U] << 8U) |
+           ((uint64_t)p[4U] << 16U) |
+           ((uint64_t)p[6U] << 24U) |
+           ((uint64_t)p[8U] << 32U) |
+           ((uint64_t)p[10U] << 40U) |
+           ((uint64_t)p[12U] << 48U) |
+           ((uint64_t)p[14U] << 56U);
 }
 
 static inline IRAM_ATTR BENCH_ALWAYS_INLINE void
@@ -1842,6 +1988,142 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
     return tokens != 0U && offset != 0U;
 }
 
+static bool IRAM_ATTR emit_pair_token_mixed_ppa_row_lane(
+    const uint8_t *row,
+    uint32_t lane,
+    uint8_t *dst,
+    uint32_t capacity,
+    uint32_t *encoded_len,
+    uint8_t *initial_level,
+    uint32_t *token_count,
+    bool *has_raw,
+    bool *has_run,
+    uint64_t *loads)
+{
+    uint64_t current = load_ppa_row_lane_word(row, lane, 0U);
+    uint32_t word = 0U;
+    uint32_t offset = 0U;
+    uint32_t tokens = 0U;
+    uint64_t local_loads = 1U;
+    bool local_has_raw = false;
+    bool local_has_run = false;
+
+    *encoded_len = 0U;
+    *initial_level = (uint8_t)(current & 1U);
+    *token_count = 0U;
+    *has_raw = false;
+    *has_run = false;
+
+    if (capacity < (2U + BENCH_PPA_ROW_WORD_COUNT *
+                              BENCH_WORD_RLE_UNIT_BYTES)) {
+        return false;
+    }
+
+    while (word < BENCH_PPA_ROW_WORD_COUNT) {
+        uint64_t next = 0U;
+        bool has_next = false;
+
+        if (word + 1U < BENCH_PPA_ROW_WORD_COUNT) {
+            next = load_ppa_row_lane_word(row, lane, word + 1U);
+            local_loads++;
+            has_next = true;
+        }
+
+        if (has_next && next == current) {
+            uint32_t run = 2U;
+            uint64_t run_next = 0U;
+            bool run_has_next = false;
+            word += 2U;
+
+            while (word < BENCH_PPA_ROW_WORD_COUNT) {
+                const uint64_t value =
+                    load_ppa_row_lane_word(row, lane, word);
+                local_loads++;
+                if (value != current) {
+                    run_next = value;
+                    run_has_next = true;
+                    break;
+                }
+                run++;
+                word++;
+            }
+
+            if (offset + 10U > capacity) {
+                return false;
+            }
+            put_u16(dst + offset, (uint16_t)(BENCH_TOKEN_RUN_FLAG | run));
+            offset += 2U;
+            put_u64(dst + offset, current);
+            offset += 8U;
+            tokens++;
+            local_has_run = true;
+
+            if (word < BENCH_PPA_ROW_WORD_COUNT) {
+                current =
+                    run_has_next ? run_next :
+                                   load_ppa_row_lane_word(row, lane, word);
+                local_loads += run_has_next ? 0U : 1U;
+            }
+            continue;
+        }
+
+        const uint32_t raw_header = offset;
+        uint32_t raw_len = 0U;
+        if (offset + 2U > capacity) {
+            return false;
+        }
+        offset += 2U;
+        tokens++;
+        local_has_raw = true;
+
+        put_u64(dst + offset, current);
+        offset += 8U;
+        raw_len++;
+        word++;
+
+        if (has_next) {
+            current = next;
+        }
+
+        while (word < BENCH_PPA_ROW_WORD_COUNT) {
+            if (word + 1U >= BENCH_PPA_ROW_WORD_COUNT) {
+                if (offset + 8U > capacity) {
+                    return false;
+                }
+                put_u64(dst + offset, current);
+                offset += 8U;
+                raw_len++;
+                word++;
+                break;
+            }
+
+            next = load_ppa_row_lane_word(row, lane, word + 1U);
+            local_loads++;
+            if (next == current) {
+                break;
+            }
+
+            if (offset + 8U > capacity) {
+                return false;
+            }
+            put_u64(dst + offset, current);
+            offset += 8U;
+            raw_len++;
+            word++;
+            current = next;
+        }
+
+        put_u16(dst + raw_header, (uint16_t)raw_len);
+    }
+
+    *loads += local_loads;
+    *encoded_len = offset;
+    *token_count = tokens;
+    *has_raw = local_has_raw;
+    *has_run = local_has_run;
+    return tokens != 0U && offset != 0U;
+}
+
 static bool emit_pair_raw(const uint8_t *raw,
                           uint32_t pair,
                           uint8_t *dst,
@@ -2136,6 +2418,88 @@ static bool IRAM_ATTR encode_prle_frame_pair2_major16(
     return true;
 }
 
+static bool IRAM_ATTR encode_prle_frame_ppa_row_lanes(
+    const uint8_t * restrict ppa_rows,
+    uint8_t * restrict dst,
+    uint32_t capacity,
+    uint32_t sequence,
+    uint32_t * restrict frame_len,
+    uint32_t * restrict rle_mask,
+    uint32_t * restrict raw_mask,
+    uint32_t * restrict entropy_raw_mask,
+    uint64_t * restrict loads)
+{
+    if (capacity < BENCH_FRAME_HEADER_BYTES ||
+        (BENCH_RGB565_OUT_WIDTH % BENCH_WORD_RLE_UNIT_BYTES) != 0U ||
+        BENCH_PPA_ROW_LANE_COUNT > 64U) {
+        return false;
+    }
+
+    *frame_len = 0U;
+    *rle_mask = 0U;
+    *raw_mask = 0U;
+    *entropy_raw_mask = 0U;
+
+    uint32_t off = BENCH_FRAME_HEADER_BYTES;
+    for (uint32_t stream = 0; stream < BENCH_PPA_ROW_LANE_COUNT; stream++) {
+        if (off + BENCH_PAIR_HEADER_BYTES > capacity) {
+            return false;
+        }
+        uint8_t *pair_header = dst + off;
+        off += BENCH_PAIR_HEADER_BYTES;
+
+        const uint32_t row = stream >> 1U;
+        const uint32_t lane = stream & 1U;
+        const uint8_t *row_base =
+            ppa_rows + row * BENCH_RGB565_OUT_STRIDE_BYTES;
+        bool has_token_raw = false;
+        bool has_token_run = false;
+        uint32_t encoded_len = 0U;
+        uint8_t initial_level = 0U;
+        uint32_t run_count = 0U;
+
+        if (!emit_pair_token_mixed_ppa_row_lane(
+                row_base, lane, dst + off, capacity - off, &encoded_len,
+                &initial_level, &run_count, &has_token_raw, &has_token_run,
+                loads)) {
+            return false;
+        }
+        if (stream < 32U) {
+            if (has_token_raw) {
+                *raw_mask |= (1UL << stream);
+            }
+            if (has_token_run) {
+                *rle_mask |= (1UL << stream);
+            }
+        }
+        write_pair_header(pair_header, (uint8_t)stream,
+                          BENCH_ENCODING_TOKEN_MIXED, initial_level,
+                          BENCH_WORD_RLE_UNIT_BYTES, encoded_len, run_count);
+
+        if (encoded_len == 0U || encoded_len > capacity - off) {
+            return false;
+        }
+        off += encoded_len;
+    }
+
+    put_u32(dst + 0U, BENCH_FRAME_MAGIC);
+    put_u16(dst + 4U, 1U);
+    put_u16(dst + 6U, BENCH_FRAME_HEADER_BYTES);
+    put_u32(dst + 8U, sequence);
+    put_u32(dst + 12U, 40000000U);
+    put_u32(dst + 16U, 0xFFU);
+    put_u32(dst + 20U, BENCH_SAMPLE_COUNT);
+    put_u32(dst + 24U, off - BENCH_FRAME_HEADER_BYTES);
+    put_u32(dst + 28U,
+            BENCH_FRAME_FLAG_PAIR_LAYOUT | BENCH_FRAME_FLAG_PPA_ROW_LANES);
+    put_u32(dst + 32U, BENCH_DMA_BLOCK_BYTES);
+    put_u32(dst + 36U, BENCH_RGB565_GROUPS_PER_ROW);
+    put_u64(dst + 40U, (uint64_t)sequence * BENCH_DMA_BLOCK_BYTES);
+
+    *frame_len = off;
+    return true;
+}
+
 static bool IRAM_ATTR encode_prle_frame_layout(
     const uint8_t * restrict raw,
     bench_raw_layout_t raw_layout,
@@ -2155,6 +2519,10 @@ static bool IRAM_ATTR encode_prle_frame_layout(
                                             entropy_raw_mask, loads);
     case BENCH_RAW_LAYOUT_PAIR2_MAJOR16:
         return encode_prle_frame_pair2_major16(raw, dst, capacity, sequence,
+                                               frame_len, rle_mask, raw_mask,
+                                               entropy_raw_mask, loads);
+    case BENCH_RAW_LAYOUT_PPA_ROW_LANES:
+        return encode_prle_frame_ppa_row_lanes(raw, dst, capacity, sequence,
                                                frame_len, rle_mask, raw_mask,
                                                entropy_raw_mask, loads);
     case BENCH_RAW_LAYOUT_NATIVE:
@@ -2574,7 +2942,7 @@ static esp_err_t run_1s_ppa_rgb565_single_core(
         bench_marker_set(&encode_marker);
         const bool encoded =
             encode_prle_frame_layout(raw_sample_2pair_block,
-                                     BENCH_RAW_LAYOUT_PAIR2_MAJOR16, stage,
+                                     BENCH_RAW_LAYOUT_PPA_ROW_LANES, stage,
                                      BENCH_STAGE_BYTES, sequence, &frame_len,
                                      &rle_mask, &raw_mask, &entropy_raw_mask,
                                      &loads);
@@ -2759,7 +3127,7 @@ static esp_err_t run_1s_ppa_rgb565_pipeline_single_task(
         bench_pipeline_marker_set(markers.encode_mask);
         const bool encoded =
             encode_prle_frame_layout(ppa_outputs[current_buf],
-                                     BENCH_RAW_LAYOUT_PAIR2_MAJOR16, stage,
+                                     BENCH_RAW_LAYOUT_PPA_ROW_LANES, stage,
                                      BENCH_STAGE_BYTES, sequence, &frame_len,
                                      &rle_mask, &raw_mask, &entropy_raw_mask,
                                      &loads);
@@ -3168,9 +3536,11 @@ void app_main(void)
     SemaphoreHandle_t ppa_done_sem = xSemaphoreCreateBinary();
     uint32_t *slot_sequence = NULL;
 
-    printf("la_encoder_p4_rgb565_pipeline_single_task duration_us=%u frame_count=%u"
+    printf("la_encoder_p4_rgb565_pipeline_row_lanes duration_us=%u frame_count=%u"
            " ring_bytes=%u block_bytes=%u raw_blocks=%u input_blocks=%u"
            " output_blocks=%u/%u stage_bytes=%u groups=%u words_per_pair=%u"
+           " rgb565_groups_per_row=%u ppa_out=%ux%u row_lanes=%u"
+           " row_words=%u"
            " speed_opt=1 phase_timing=%u dst_c2m=%u input=%s seed=0x%08x"
            " token_mixed=%u\n",
            (unsigned)BENCH_TEST_DURATION_US, (unsigned)BENCH_TEST_FRAME_COUNT,
@@ -3179,6 +3549,9 @@ void app_main(void)
            BENCH_PPA_INPUT_BLOCK_COUNT, BENCH_PPA_OUTPUT0_BLOCK_INDEX,
            BENCH_PPA_OUTPUT1_BLOCK_INDEX,
            BENCH_STAGE_BYTES, BENCH_GROUP_COUNT, BENCH_WORD_COUNT,
+           BENCH_RGB565_GROUPS_PER_ROW, BENCH_RGB565_OUT_WIDTH,
+           BENCH_RGB565_OUT_HEIGHT, BENCH_PPA_ROW_LANE_COUNT,
+           BENCH_PPA_ROW_WORD_COUNT,
            BENCH_MEASURE_PHASE_TIMING,
            BENCH_DMA2D_SYNC_DST_BEFORE_COPY,
            BENCH_INPUT_RANDOM ? "random16" : "counter16",
@@ -3237,7 +3610,7 @@ void app_main(void)
     uint32_t raw_mask = 0U;
     uint32_t entropy_raw_mask = 0U;
     if (!encode_prle_frame_layout(raw_sample_2pair_block0,
-                                  BENCH_RAW_LAYOUT_PAIR2_MAJOR16, stage,
+                                  BENCH_RAW_LAYOUT_PPA_ROW_LANES, stage,
                                   BENCH_STAGE_BYTES, 1U, &frame_len,
                                   &rle_mask, &raw_mask, &entropy_raw_mask,
                                   &loads)) {
