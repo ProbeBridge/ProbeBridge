@@ -149,6 +149,65 @@ python .\flash_pair_word_bench.py --build-only
 la_encoder_p4_pair_word_bench.bin binary size 0x2f630 bytes
 ```
 
+## PPA RGB565 tiled transpose
+
+The first RGB565 PPA test used the native block as a very narrow image:
+
+```text
+input  width=4, height=4032
+output width=4032, height=4
+```
+
+This verified correctly, but the PPA stage was too slow for a 32 KiB block. The
+likely cause is inefficient SRM macroblock handling for a 4-pixel-wide strip,
+plus the fixed driver/cache-sync overhead per blocking transaction.
+
+Changed the RGB565 view to keep the same 32256-byte block size while giving PPA
+a wider input:
+
+```text
+input  width=16, height=1008
+output width=1008, height=16
+```
+
+Each input row now holds four native LA groups. The PPA output row is:
+
+```text
+row = (group & 3) * 4 + pair2
+col = group >> 2
+```
+
+The encoder path no longer treats PPA output as a contiguous pair2 row. It uses
+`load_pair_word_pair2_tiled16()` to gather one 64-bit pair-word from the tiled
+16-row output. The decoded-frame verifier still compares against the original
+native raw sample blocks, not against the PPA output.
+
+Board test on ESP32-P4 COM23, random16 input, 1 s logical data, single core:
+
+```text
+ppa_rgb565 variant=cw_horizontal_mirror rotation=270ccw mirror_x=1 mirror_y=0 ret=0x0 us=1189 verify=ok
+ppa_rgb565_selected ret=0x0 valid=1 rotation=270ccw mirror_x=1 mirror_y=0 ppa_us=1189
+result name=ppa_rgb565_single duration_us=1000000 ring_bytes=31457280 frames=2481 wraps=2 bytes=80424096 loads=10003392 total_us=2916327 ppa_us=749201 encode_us=1782671 dma_us=247411 total_mib_s=26.300 last_rle_mask=0x00 last_raw_mask=0xff entropy_raw_mask=0x00 checksum=0xad136e40 verify=ok
+complete=ok verify=0
+```
+
+Comparison with the previous narrow RGB565 layout:
+
+```text
+previous probe ppa_us: 1904 us
+current  probe ppa_us: 1189 us
+
+previous 1 s PPA total: 2438872 us
+current  1 s PPA total:  749201 us
+
+previous total_us: 4211468 us
+current  total_us: 2916327 us
+```
+
+The wider tiled layout substantially reduces PPA cost. The remaining bottleneck
+is now the encoder gather/token path (`encode_us=1782671 us`), not the PPA
+transaction itself.
+
 ## PPA GRAY8 transpose probe
 
 Added a PPA SRM probe that treats the native bitscrambler block as a GRAY8

@@ -32,6 +32,15 @@
 #define BENCH_SAMPLE_COUNT (BENCH_GROUP_COUNT * 4U)
 #define BENCH_WORD_GROUPS 8U
 #define BENCH_WORD_COUNT (BENCH_GROUP_COUNT / BENCH_WORD_GROUPS)
+#define BENCH_RGB565_GROUPS_PER_ROW 4U
+#define BENCH_RGB565_PAIR2_COUNT (BENCH_PAIR_COUNT / 2U)
+#define BENCH_RGB565_IN_WIDTH_PIXELS \
+    (BENCH_RGB565_PAIR2_COUNT * BENCH_RGB565_GROUPS_PER_ROW)
+#define BENCH_RGB565_IN_HEIGHT \
+    (BENCH_GROUP_COUNT / BENCH_RGB565_GROUPS_PER_ROW)
+#define BENCH_RGB565_OUT_WIDTH BENCH_RGB565_IN_HEIGHT
+#define BENCH_RGB565_OUT_HEIGHT BENCH_RGB565_IN_WIDTH_PIXELS
+#define BENCH_RGB565_OUT_STRIDE_BYTES (BENCH_RGB565_OUT_WIDTH * 2U)
 #define BENCH_CACHE_LINE_SIZE 64U
 #define BENCH_PSRAM_RING_BYTES (30U * 1024U * 1024U)
 #define BENCH_TEST_DURATION_US 1000000ULL
@@ -659,10 +668,13 @@ static bool verify_pair2_major_rgb565_layout(const uint8_t *raw,
                                              uint16_t *actual,
                                              uint16_t *expected)
 {
-    for (uint32_t pair2 = 0; pair2 < BENCH_PAIR_COUNT / 2U; pair2++) {
+    for (uint32_t pair2 = 0; pair2 < BENCH_RGB565_PAIR2_COUNT; pair2++) {
         for (uint32_t group = 0; group < BENCH_GROUP_COUNT; group++) {
+            const uint32_t phase = group & (BENCH_RGB565_GROUPS_PER_ROW - 1U);
+            const uint32_t chunk = group / BENCH_RGB565_GROUPS_PER_ROW;
+            const uint32_t row = phase * BENCH_RGB565_PAIR2_COUNT + pair2;
             const uint32_t out_off =
-                (pair2 * BENCH_GROUP_COUNT + group) * 2U;
+                (row * BENCH_RGB565_OUT_WIDTH + chunk) * 2U;
             const uint32_t in_off = group * BENCH_PAIR_COUNT + pair2 * 2U;
             const uint16_t a = (uint16_t)pair2_major[out_off] |
                                ((uint16_t)pair2_major[out_off + 1U] << 8U);
@@ -695,17 +707,17 @@ static esp_err_t ppa_rgb565_native_to_pair2_major(
 
     ppa_srm_oper_config_t config = {
         .in.buffer = raw,
-        .in.pic_w = BENCH_PAIR_COUNT / 2U,
-        .in.pic_h = BENCH_GROUP_COUNT,
-        .in.block_w = BENCH_PAIR_COUNT / 2U,
-        .in.block_h = BENCH_GROUP_COUNT,
+        .in.pic_w = BENCH_RGB565_IN_WIDTH_PIXELS,
+        .in.pic_h = BENCH_RGB565_IN_HEIGHT,
+        .in.block_w = BENCH_RGB565_IN_WIDTH_PIXELS,
+        .in.block_h = BENCH_RGB565_IN_HEIGHT,
         .in.block_offset_x = 0,
         .in.block_offset_y = 0,
         .in.srm_cm = PPA_SRM_COLOR_MODE_RGB565,
         .out.buffer = pair2_major,
         .out.buffer_size = BENCH_DMA_BLOCK_BYTES,
-        .out.pic_w = BENCH_GROUP_COUNT,
-        .out.pic_h = BENCH_PAIR_COUNT / 2U,
+        .out.pic_w = BENCH_RGB565_OUT_WIDTH,
+        .out.pic_h = BENCH_RGB565_OUT_HEIGHT,
         .out.block_offset_x = 0,
         .out.block_offset_y = 0,
         .out.srm_cm = PPA_SRM_COLOR_MODE_RGB565,
@@ -965,16 +977,36 @@ load_pair_word_contiguous(const uint8_t *p)
 }
 
 static inline IRAM_ATTR BENCH_ALWAYS_INLINE uint64_t
-load_pair_word_pair2_major16(const uint8_t *p)
+load_pair_word_pair2_tiled16(const uint8_t *pair2_major,
+                             uint32_t pair,
+                             uint32_t word)
 {
-    return (uint64_t)p[0U] |
-           ((uint64_t)p[2U] << 8U) |
-           ((uint64_t)p[4U] << 16U) |
-           ((uint64_t)p[6U] << 24U) |
-           ((uint64_t)p[8U] << 32U) |
-           ((uint64_t)p[10U] << 40U) |
-           ((uint64_t)p[12U] << 48U) |
-           ((uint64_t)p[14U] << 56U);
+    const uint32_t pair2 = pair >> 1U;
+    const uint32_t lane = pair & 1U;
+    const uint32_t chunk = (word * BENCH_WORD_GROUPS) /
+                           BENCH_RGB565_GROUPS_PER_ROW;
+    const uint8_t *base = pair2_major + lane;
+    const uint8_t *r0 = base + (0U * BENCH_RGB565_PAIR2_COUNT + pair2) *
+                                   BENCH_RGB565_OUT_STRIDE_BYTES +
+                        chunk * 2U;
+    const uint8_t *r1 = base + (1U * BENCH_RGB565_PAIR2_COUNT + pair2) *
+                                   BENCH_RGB565_OUT_STRIDE_BYTES +
+                        chunk * 2U;
+    const uint8_t *r2 = base + (2U * BENCH_RGB565_PAIR2_COUNT + pair2) *
+                                   BENCH_RGB565_OUT_STRIDE_BYTES +
+                        chunk * 2U;
+    const uint8_t *r3 = base + (3U * BENCH_RGB565_PAIR2_COUNT + pair2) *
+                                   BENCH_RGB565_OUT_STRIDE_BYTES +
+                        chunk * 2U;
+
+    return (uint64_t)r0[0U] |
+           ((uint64_t)r1[0U] << 8U) |
+           ((uint64_t)r2[0U] << 16U) |
+           ((uint64_t)r3[0U] << 24U) |
+           ((uint64_t)r0[2U] << 32U) |
+           ((uint64_t)r1[2U] << 40U) |
+           ((uint64_t)r2[2U] << 48U) |
+           ((uint64_t)r3[2U] << 56U);
 }
 
 static inline IRAM_ATTR BENCH_ALWAYS_INLINE void
@@ -1458,10 +1490,7 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
     bool *has_run,
     uint64_t *loads)
 {
-    const uint8_t *p =
-        pair2_major + ((pair >> 1U) * BENCH_GROUP_COUNT * 2U) +
-        (pair & 1U);
-    uint64_t current = load_pair_word_pair2_major16(p);
+    uint64_t current = load_pair_word_pair2_tiled16(pair2_major, pair, 0U);
     uint32_t word = 0U;
     uint32_t offset = 0U;
     uint32_t tokens = 0U;
@@ -1470,7 +1499,7 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
     bool local_has_run = false;
 
     *encoded_len = 0U;
-    *initial_level = p[0] & 1U;
+    *initial_level = (uint8_t)(current & 1U);
     *token_count = 0U;
     *has_raw = false;
     *has_run = false;
@@ -1484,7 +1513,7 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
         bool has_next = false;
 
         if (word + 1U < BENCH_WORD_COUNT) {
-            next = load_pair_word_pair2_major16(p + 16U);
+            next = load_pair_word_pair2_tiled16(pair2_major, pair, word + 1U);
             local_loads++;
             has_next = true;
         }
@@ -1494,10 +1523,10 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
             uint64_t run_next = 0U;
             bool run_has_next = false;
             word += 2U;
-            p += 32U;
 
             while (word < BENCH_WORD_COUNT) {
-                const uint64_t value = load_pair_word_pair2_major16(p);
+                const uint64_t value =
+                    load_pair_word_pair2_tiled16(pair2_major, pair, word);
                 local_loads++;
                 if (value != current) {
                     run_next = value;
@@ -1506,7 +1535,6 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
                 }
                 run++;
                 word++;
-                p += 16U;
             }
 
             if (offset + 10U > capacity) {
@@ -1521,7 +1549,9 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
 
             if (word < BENCH_WORD_COUNT) {
                 current =
-                    run_has_next ? run_next : load_pair_word_pair2_major16(p);
+                    run_has_next ? run_next :
+                                   load_pair_word_pair2_tiled16(
+                                       pair2_major, pair, word);
                 local_loads += run_has_next ? 0U : 1U;
             }
             continue;
@@ -1540,7 +1570,6 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
         offset += 8U;
         raw_len++;
         word++;
-        p += 16U;
 
         if (has_next) {
             current = next;
@@ -1555,11 +1584,10 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
                 offset += 8U;
                 raw_len++;
                 word++;
-                p += 16U;
                 break;
             }
 
-            next = load_pair_word_pair2_major16(p + 16U);
+            next = load_pair_word_pair2_tiled16(pair2_major, pair, word + 1U);
             local_loads++;
             if (next == current) {
                 break;
@@ -1572,7 +1600,6 @@ static bool IRAM_ATTR emit_pair_token_mixed_pair2_major16(
             offset += 8U;
             raw_len++;
             word++;
-            p += 16U;
             current = next;
         }
 
