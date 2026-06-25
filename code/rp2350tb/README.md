@@ -7,6 +7,8 @@ This project builds an independent RP2350/Pico 2 firmware that drives a
 
 - `GP0..GP15`: 16-bit data, bit 0 on `GP0`.
 - `GP22`: `tx_clk`.
+- `GP28`: burst marker, high just before the finite burst starts and low after
+  the burst drains.
 
 ## Output Modes
 
@@ -37,9 +39,13 @@ The configured edge selects the PIO instruction where data changes:
 - Rising edge: `out pins, 16 side 1`.
 - Falling edge: `out pins, 16 side 0`.
 
-Two chained DMA channels alternate between two 4096-word buffers so the CPU can
-refill the completed buffer while the other buffer is being transmitted. At the
-default 1 MHz `tx_clk`, each buffer gives about 4.096 ms of refill time.
+The firmware uses finite bursts. A single DMA channel feeds the PIO TX FIFO in
+up to 32768-word blocks, and the marker returns low after the DMA block and PIO
+FIFO drain. This avoids the earlier unbounded high-rate output case where USB
+CDC/HID could stop responding while the core kept refilling DMA forever. At
+50 MHz one full 32768-word block lasts about 655 us. The PIO loop is two
+instructions per word, so a 150 MHz system clock can generate a 50 MHz
+`tx_clk` with `clkdiv=1.5`.
 
 ## HID Commands
 
@@ -64,6 +70,14 @@ Payload commands:
 - `0x22 STOP`.
 - `0x23 STATUS`.
 - `0x24 SEED`: `cmd, seed_le32`.
+
+The USB CDC console also accepts newline-terminated commands, which are used by
+the automated capture tests:
+
+- `cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words]`
+- `start`
+- `stop`
+- `status`
 
 Mode values:
 
@@ -106,9 +120,13 @@ build/pico2/parallel_tx_hid.uf2
 
 ## Capture Notes
 
-For the Kingst LA5016 path used in this workspace, `sigrok-cli --scan` reports
-logic channels as `CH0..CH15` plus `PWM1/PWM2`. In the first counter16
-verification, the connected `tx_clk` line was visible as `CH15`.
+For the Kingst LA5016 path used in this workspace, capture `CH0..CH15` so the
+waveform evidence includes data, marker, and clock. The current validation
+wiring is:
+
+- `CH0..CH13`: `txd[0..13]`.
+- `CH14`: `GP28` marker trigger.
+- `CH15`: `tx_clk`.
 
 After every `.sr` capture, convert to DSView `.dsl` with:
 

@@ -13,8 +13,11 @@
 
 #define HID_RESP_STATUS 0xa3u
 #define HID_RESP_ACK    0xacu
+#define CONSOLE_LINE_MAX 96u
 
 static parallel_tx_t tx;
+static char console_line[CONSOLE_LINE_MAX];
+static uint32_t console_line_len;
 
 static uint16_t read_le16(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8u);
@@ -65,6 +68,9 @@ static void send_status(void) {
     write_le32(&response[24], status.dma_blocks);
     response[28] = status.dma_busy ? 1u : 0u;
     response[29] = status.pio_fifo_empty ? 1u : 0u;
+    write_le32(&response[30], status.config.burst_words);
+    write_le32(&response[34], status.samples_sent);
+    write_le32(&response[38], status.samples_remaining);
     usb_hid_boot_send_app_report(response, sizeof(response));
 }
 
@@ -80,14 +86,16 @@ static void handle_config(const uint8_t *report, uint16_t size) {
         .clk_hz = read_le32(&report[3]),
         .seed = read_le32(&report[7]),
         .counter_start = read_le16(&report[11]),
+        .burst_words = size >= 17u ? read_le32(&report[13]) : PARALLEL_TX_BUFFER_WORDS,
     };
     parallel_tx_set_config(&tx, &config);
-    printf("config mode=%u edge=%u clk=%lu seed=0x%08lx counter_start=0x%04x\r\n",
+    printf("config mode=%u edge=%u clk=%lu seed=0x%08lx counter_start=0x%04x burst_words=%lu\r\n",
            (unsigned)config.mode,
            (unsigned)config.edge,
            config.clk_hz,
            config.seed,
-           config.counter_start);
+           config.counter_start,
+           config.burst_words);
     send_ack(HID_CMD_CONFIG, 0u);
 }
 
@@ -136,6 +144,94 @@ static void process_hid_report(const uint8_t *report, uint16_t size) {
     }
 }
 
+static void print_status(void) {
+    parallel_tx_status_t status;
+    parallel_tx_get_status(&tx, &status);
+    printf("running=%u mode=%u edge=%u clk=%lu seed=0x%08lx rng=0x%08lx counter=0x%04x burst=%lu loaded=%lu sent=%lu remaining=%lu blocks=%lu dma=%u fifo_empty=%u\r\n",
+           status.running,
+           (unsigned)status.config.mode,
+           (unsigned)status.config.edge,
+           status.config.clk_hz,
+           status.config.seed,
+           status.rng_state,
+           status.counter_value,
+           status.config.burst_words,
+           status.samples_loaded,
+           status.samples_sent,
+           status.samples_remaining,
+           status.dma_blocks,
+           status.dma_busy,
+           status.pio_fifo_empty);
+}
+
+static void handle_console_line(const char *line) {
+    unsigned mode;
+    unsigned edge;
+    unsigned long clk_hz;
+    unsigned long seed;
+    unsigned counter_start;
+    unsigned long burst_words = PARALLEL_TX_BUFFER_WORDS;
+
+    if (strcmp(line, "start") == 0 || strcmp(line, "1") == 0) {
+        parallel_tx_start(&tx);
+        printf("start\r\n");
+        return;
+    }
+    if (strcmp(line, "stop") == 0 || strcmp(line, "0") == 0) {
+        parallel_tx_stop(&tx);
+        printf("stop\r\n");
+        return;
+    }
+    if (strcmp(line, "status") == 0 || strcmp(line, "s") == 0) {
+        print_status();
+        return;
+    }
+    int cfg_fields = sscanf(line, "cfg %u %u %lu %lx %x %lu",
+                            &mode, &edge, &clk_hz, &seed, &counter_start, &burst_words);
+    if (cfg_fields == 5 || cfg_fields == 6) {
+        parallel_tx_config_t config = {
+            .mode = (parallel_tx_mode_t)mode,
+            .edge = (parallel_tx_edge_t)edge,
+            .clk_hz = (uint32_t)clk_hz,
+            .seed = (uint32_t)seed,
+            .counter_start = (uint16_t)counter_start,
+            .burst_words = (uint32_t)burst_words,
+        };
+        parallel_tx_set_config(&tx, &config);
+        printf("config mode=%u edge=%u clk=%lu seed=0x%08lx counter_start=0x%04x burst_words=%lu\r\n",
+               (unsigned)config.mode,
+               (unsigned)config.edge,
+               config.clk_hz,
+               config.seed,
+               config.counter_start,
+               config.burst_words);
+        return;
+    }
+    if (line[0] != '\0') {
+        printf("unknown command: %s\r\n", line);
+    }
+}
+
+static void poll_console(void) {
+    int ch;
+    while ((ch = getchar_timeout_us(0)) != PICO_ERROR_TIMEOUT) {
+        if (ch == '\r' || ch == '\n') {
+            console_line[console_line_len] = '\0';
+            handle_console_line(console_line);
+            console_line_len = 0;
+        } else if (ch == '\b' || ch == 0x7f) {
+            if (console_line_len > 0) {
+                console_line_len--;
+            }
+        } else if (console_line_len + 1u < CONSOLE_LINE_MAX) {
+            console_line[console_line_len++] = (char)ch;
+        } else {
+            console_line_len = 0;
+            printf("console line too long\r\n");
+        }
+    }
+}
+
 int main(void) {
     stdio_init_all();
     sleep_ms(1200);
@@ -148,7 +244,9 @@ int main(void) {
            PARALLEL_TX_DATA_BASE_PIN,
            PARALLEL_TX_DATA_BASE_PIN + PARALLEL_TX_DATA_PIN_COUNT - 1u,
            PARALLEL_TX_CLK_PIN);
+    printf("marker: GP%u high during finite burst\r\n", PARALLEL_TX_MARKER_PIN);
     printf("HID commands: 0x20 config, 0x21 start, 0x22 stop, 0x23 status, 0x24 seed\r\n");
+    printf("CDC commands: cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words], start, stop, status\r\n");
 
     while (true) {
         uint8_t report[64];
@@ -157,30 +255,8 @@ int main(void) {
             process_hid_report(report, size);
         }
 
-        int ch = getchar_timeout_us(0);
-        if (ch == 's') {
-            send_status();
-            parallel_tx_status_t status;
-            parallel_tx_get_status(&tx, &status);
-            printf("running=%u mode=%u edge=%u clk=%lu seed=0x%08lx rng=0x%08lx counter=0x%04x loaded=%lu blocks=%lu dma=%u fifo_empty=%u\r\n",
-                   status.running,
-                   (unsigned)status.config.mode,
-                   (unsigned)status.config.edge,
-                   status.config.clk_hz,
-                   status.config.seed,
-                   status.rng_state,
-                   status.counter_value,
-                   status.samples_loaded,
-                   status.dma_blocks,
-                   status.dma_busy,
-                   status.pio_fifo_empty);
-        } else if (ch == '1') {
-            parallel_tx_start(&tx);
-            printf("start\r\n");
-        } else if (ch == '0') {
-            parallel_tx_stop(&tx);
-            printf("stop\r\n");
-        }
+        poll_console();
+        parallel_tx_task(&tx);
 
         usb_hid_boot_task();
         tight_loop_contents();

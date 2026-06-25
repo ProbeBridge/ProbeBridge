@@ -11,18 +11,18 @@
 
 static parallel_tx_t *irq_ctx;
 
-static uint16_t rising_instructions[4];
-static uint16_t falling_instructions[4];
+static uint16_t rising_instructions[2];
+static uint16_t falling_instructions[2];
 
 static const struct pio_program rising_program = {
     .instructions = rising_instructions,
-    .length = 4,
+    .length = 2,
     .origin = -1,
 };
 
 static const struct pio_program falling_program = {
     .instructions = falling_instructions,
-    .length = 4,
+    .length = 2,
     .origin = -1,
 };
 
@@ -54,40 +54,39 @@ static void normalize_config(parallel_tx_config_t *config) {
     if (config->seed == 0) {
         config->seed = 1;
     }
+    if (config->burst_words == 0) {
+        config->burst_words = PARALLEL_TX_BUFFER_WORDS;
+    }
 }
 
 static void build_programs(void) {
     rising_instructions[0] = pio_encode_pull(false, true) | pio_encode_sideset(1, 0);
     rising_instructions[1] = pio_encode_out(pio_pins, 16) | pio_encode_sideset(1, 1);
-    rising_instructions[2] = pio_encode_nop() | pio_encode_sideset(1, 1);
-    rising_instructions[3] = pio_encode_nop() | pio_encode_sideset(1, 0);
 
     falling_instructions[0] = pio_encode_pull(false, true) | pio_encode_sideset(1, 1);
     falling_instructions[1] = pio_encode_out(pio_pins, 16) | pio_encode_sideset(1, 0);
-    falling_instructions[2] = pio_encode_nop() | pio_encode_sideset(1, 0);
-    falling_instructions[3] = pio_encode_nop() | pio_encode_sideset(1, 1);
 }
 
-static void fill_buffer(parallel_tx_t *ctx, uint buffer_index) {
+static void fill_buffer(parallel_tx_t *ctx, uint buffer_index, uint32_t word_count) {
     uint32_t *buffer = ctx->buffer[buffer_index];
 
     if (ctx->config.mode == PARALLEL_TX_MODE_RANDOM16) {
-        for (uint32_t i = 0; i < PARALLEL_TX_BUFFER_WORDS; ++i) {
+        for (uint32_t i = 0; i < word_count; ++i) {
             ctx->rng_state = parallel_tx_random_next(ctx->rng_state);
             buffer[i] = ctx->rng_state & 0xffffu;
         }
     } else {
-        for (uint32_t i = 0; i < PARALLEL_TX_BUFFER_WORDS; ++i) {
+        for (uint32_t i = 0; i < word_count; ++i) {
             buffer[i] = ctx->counter_value;
             ctx->counter_value++;
         }
     }
-    ctx->samples_loaded += PARALLEL_TX_BUFFER_WORDS;
+    ctx->samples_loaded += word_count;
 }
 
 static float compute_clkdiv(uint32_t clk_hz) {
     const float sys_hz = (float)clock_get_hz(clk_sys);
-    float clkdiv = sys_hz / ((float)clk_hz * 4.0f);
+    float clkdiv = sys_hz / ((float)clk_hz * 2.0f);
     if (clkdiv < 1.0f) {
         clkdiv = 1.0f;
     }
@@ -119,6 +118,12 @@ static void release_pins_to_sio(void) {
     gpio_set_dir(PARALLEL_TX_CLK_PIN, GPIO_OUT);
 }
 
+static void init_marker_pin(void) {
+    gpio_init(PARALLEL_TX_MARKER_PIN);
+    gpio_put(PARALLEL_TX_MARKER_PIN, 0);
+    gpio_set_dir(PARALLEL_TX_MARKER_PIN, GPIO_OUT);
+}
+
 static void configure_sm(parallel_tx_t *ctx) {
     const uint offset =
         ctx->config.edge == PARALLEL_TX_EDGE_RISING ? ctx->offset_rising : ctx->offset_falling;
@@ -134,7 +139,7 @@ static void configure_sm(parallel_tx_t *ctx) {
     sm_config_set_out_shift(&c, true, false, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
     sm_config_set_clkdiv(&c, compute_clkdiv(ctx->config.clk_hz));
-    sm_config_set_wrap(&c, offset, offset + 3u);
+    sm_config_set_wrap(&c, offset, offset + 1u);
 
     pio_sm_init(ctx->pio, ctx->sm, offset, &c);
     pio_sm_set_consecutive_pindirs(
@@ -147,47 +152,66 @@ static void configure_sm(parallel_tx_t *ctx) {
         ((1u << PARALLEL_TX_DATA_PIN_COUNT) - 1u) << PARALLEL_TX_DATA_BASE_PIN);
 }
 
-static void configure_dma_channel(parallel_tx_t *ctx, uint index, bool start) {
-    const uint chan = (uint)ctx->dma_chan[index];
-    const uint next = (uint)ctx->dma_chan[index ^ 1u];
+static void configure_dma_channel(parallel_tx_t *ctx, uint32_t word_count, bool start) {
+    const uint chan = (uint)ctx->dma_chan[0];
     dma_channel_config cfg = dma_channel_get_default_config(chan);
     channel_config_set_transfer_data_size(&cfg, DMA_SIZE_32);
     channel_config_set_read_increment(&cfg, true);
     channel_config_set_write_increment(&cfg, false);
     channel_config_set_dreq(&cfg, pio_get_dreq(ctx->pio, ctx->sm, true));
-    channel_config_set_chain_to(&cfg, next);
     dma_channel_configure(
         chan,
         &cfg,
         &ctx->pio->txf[ctx->sm],
-        ctx->buffer[index],
-        PARALLEL_TX_BUFFER_WORDS,
+        ctx->buffer[0],
+        word_count,
         start);
+    ctx->active_dma_words = word_count;
+}
+
+static uint32_t next_block_words(parallel_tx_t *ctx) {
+    uint32_t words = ctx->samples_remaining;
+    if (words > PARALLEL_TX_BUFFER_WORDS) {
+        words = PARALLEL_TX_BUFFER_WORDS;
+    }
+    ctx->samples_remaining -= words;
+    return words;
+}
+
+static void finish_from_irq(parallel_tx_t *ctx) {
+    ctx->running = false;
+    ctx->finishing = true;
 }
 
 static void dma_irq0_handler(void) {
     parallel_tx_t *ctx = irq_ctx;
-    if (ctx == NULL || ctx->dma_chan[0] < 0 || ctx->dma_chan[1] < 0) {
+    if (ctx == NULL || ctx->dma_chan[0] < 0) {
         return;
     }
 
-    for (uint i = 0; i < 2u; ++i) {
-        const uint chan = (uint)ctx->dma_chan[i];
-        const uint32_t mask = 1u << chan;
-        if ((dma_hw->ints0 & mask) == 0) {
-            continue;
-        }
-        dma_hw->ints0 = mask;
-
-        if (!ctx->running) {
-            continue;
-        }
-
-        ctx->dma_blocks++;
-        fill_buffer(ctx, i);
-        dma_channel_set_read_addr(chan, ctx->buffer[i], false);
-        dma_channel_set_trans_count(chan, PARALLEL_TX_BUFFER_WORDS, false);
+    const uint chan = (uint)ctx->dma_chan[0];
+    const uint32_t mask = 1u << chan;
+    if ((dma_hw->ints0 & mask) == 0) {
+        return;
     }
+    dma_hw->ints0 = mask;
+
+    if (!ctx->running) {
+        return;
+    }
+
+    ctx->dma_blocks++;
+    ctx->samples_sent += ctx->active_dma_words;
+    ctx->active_dma_words = 0;
+
+    uint32_t words = next_block_words(ctx);
+    if (words == 0) {
+        finish_from_irq(ctx);
+        return;
+    }
+
+    fill_buffer(ctx, 0, words);
+    configure_dma_channel(ctx, words, true);
 }
 
 void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
@@ -195,20 +219,21 @@ void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
     ctx->pio = pio;
     ctx->sm = sm;
     ctx->dma_chan[0] = dma_claim_unused_channel(true);
-    ctx->dma_chan[1] = dma_claim_unused_channel(true);
+    ctx->dma_chan[1] = -1;
     ctx->config.mode = PARALLEL_TX_MODE_COUNTER16;
     ctx->config.edge = PARALLEL_TX_EDGE_RISING;
     ctx->config.clk_hz = PARALLEL_TX_DEFAULT_CLK_HZ;
     ctx->config.seed = 1;
+    ctx->config.burst_words = PARALLEL_TX_BUFFER_WORDS;
 
     build_programs();
+    init_marker_pin();
     init_pins_for_pio(pio);
     ctx->offset_rising = pio_add_program(pio, &rising_program);
     ctx->offset_falling = pio_add_program(pio, &falling_program);
 
     irq_ctx = ctx;
     dma_channel_set_irq0_enabled((uint)ctx->dma_chan[0], true);
-    dma_channel_set_irq0_enabled((uint)ctx->dma_chan[1], true);
     irq_set_exclusive_handler(DMA_IRQ_0, dma_irq0_handler);
     irq_set_enabled(DMA_IRQ_0, true);
 
@@ -236,15 +261,23 @@ void parallel_tx_start(parallel_tx_t *ctx) {
     ctx->rng_state = ctx->config.seed;
     ctx->counter_value = ctx->config.counter_start;
     ctx->samples_loaded = 0;
+    ctx->samples_sent = 0;
+    ctx->samples_remaining = ctx->config.burst_words;
+    ctx->active_dma_words = 0;
+    ctx->finishing = false;
+    ctx->marker_active = true;
     ctx->dma_blocks = 0;
 
     init_pins_for_pio(ctx->pio);
     configure_sm(ctx);
-    fill_buffer(ctx, 0);
-    fill_buffer(ctx, 1);
-    configure_dma_channel(ctx, 0, false);
-    configure_dma_channel(ctx, 1, false);
+    uint32_t words0 = next_block_words(ctx);
+    if (words0 == 0) {
+        return;
+    }
+    fill_buffer(ctx, 0, words0);
+    configure_dma_channel(ctx, words0, false);
     ctx->running = true;
+    gpio_put(PARALLEL_TX_MARKER_PIN, 1);
     pio_sm_set_enabled(ctx->pio, ctx->sm, true);
     dma_channel_start((uint)ctx->dma_chan[0]);
 }
@@ -260,7 +293,27 @@ void parallel_tx_stop(parallel_tx_t *ctx) {
     pio_sm_set_enabled(ctx->pio, ctx->sm, false);
     pio_sm_clear_fifos(ctx->pio, ctx->sm);
     pio_sm_restart(ctx->pio, ctx->sm);
+    gpio_put(PARALLEL_TX_MARKER_PIN, 0);
+    ctx->finishing = false;
+    ctx->marker_active = false;
     release_pins_to_sio();
+}
+
+void parallel_tx_task(parallel_tx_t *ctx) {
+    if (!ctx->finishing) {
+        return;
+    }
+    if (ctx->dma_chan[0] >= 0 && dma_channel_is_busy((uint)ctx->dma_chan[0])) {
+        return;
+    }
+    if (!pio_sm_is_tx_fifo_empty(ctx->pio, ctx->sm)) {
+        return;
+    }
+    pio_sm_set_enabled(ctx->pio, ctx->sm, false);
+    pio_sm_restart(ctx->pio, ctx->sm);
+    gpio_put(PARALLEL_TX_MARKER_PIN, 0);
+    ctx->finishing = false;
+    ctx->marker_active = false;
 }
 
 void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status) {
@@ -269,6 +322,8 @@ void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status) {
     status->rng_state = ctx->rng_state;
     status->counter_value = ctx->counter_value;
     status->samples_loaded = ctx->samples_loaded;
+    status->samples_sent = ctx->samples_sent;
+    status->samples_remaining = ctx->samples_remaining;
     status->dma_blocks = ctx->dma_blocks;
     status->dma_busy =
         (ctx->dma_chan[0] >= 0 && dma_channel_is_busy((uint)ctx->dma_chan[0])) ||
