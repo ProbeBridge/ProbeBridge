@@ -58,7 +58,8 @@ typedef struct {
     uint32_t samples_loaded;
     volatile uint32_t samples_sent;
     volatile uint32_t samples_remaining;
-    volatile uint32_t active_dma_words;
+    volatile uint32_t active_dma_words[2];
+    volatile uint32_t active_dma_channels;
     volatile bool finishing;
     volatile bool marker_active;
     uint32_t dma_blocks;

@@ -76,6 +76,13 @@ def configure_burst(port: str, *, edge: int, freq_hz: int, burst_words: int) -> 
 
 
 def capture_sr(args: argparse.Namespace, driver: str, port: str, sr_path: Path, edge: int) -> tuple[str, str, str]:
+    capture_samples = args.samples
+    if args.counter_period_words:
+        samplerate_hz = parse_rate(args.samplerate)
+        freq_hz = int(round(args.current_freq_hz))
+        samples_per_word = samplerate_hz / freq_hz
+        post_trigger_ratio = max(0.01, (100.0 - float(args.capture_ratio)) / 100.0)
+        capture_samples = int(args.counter_period_words * samples_per_word / post_trigger_ratio + args.sample_margin)
     cmd = [
         "sigrok-cli",
         "--driver",
@@ -91,7 +98,7 @@ def capture_sr(args: argparse.Namespace, driver: str, port: str, sr_path: Path, 
         "--triggers",
         f"{args.trigger_channel}={args.trigger_edge}",
         "--samples",
-        str(args.samples),
+        str(capture_samples),
         "--output-file",
         str(sr_path),
     ]
@@ -116,10 +123,86 @@ def capture_sr(args: argparse.Namespace, driver: str, port: str, sr_path: Path, 
     return stdout or "", stderr or "", serial_log
 
 
-def convert_to_dsl(sr_path: Path) -> Path:
+def channel_index(channel_names: list[str], channel: str) -> int:
+    lowered = channel.lower()
+    for idx, name in enumerate(channel_names):
+        if name.lower() == lowered:
+            return idx
+    raise ValueError(f"channel {channel!r} not found in {channel_names}")
+
+
+def make_parallel_decoder_json(
+    sr_path: Path,
+    *,
+    channel_names: list[str],
+    clock_channel: str,
+    data_bits: int,
+    sample_edge: str,
+) -> Path:
+    clk = channel_index(channel_names, clock_channel)
+
+    channels = [{"clk": clk}]
+    for bit in range(data_bits):
+        channels.append({f"d{bit}": channel_index(channel_names, f"CH{bit}")})
+    decoders = [{
+        "id": "parallel",
+        "channel": channels,
+        "options": {
+            "clock_edge": sample_edge,
+            "reset_polarity": "low-active",
+            "wordsize": 0,
+            "endianness": "little",
+        },
+        "version": 2,
+        "label": f"Parallel D0-D{data_bits - 1}",
+        "stacked decoders": [],
+        "view_index": 0,
+        "show": {"parallel": True},
+    }]
+
+    json_path = sr_path.with_suffix(".dsview_decoders.json")
+    json_path.write_text(json.dumps(decoders, indent=2), encoding="utf-8")
+    return json_path
+
+
+def infer_edge_from_name(path: Path) -> str:
+    if "_falling_" in path.stem:
+        return "falling"
+    return "rising"
+
+
+def stable_sample_edge(data_change_edge: str) -> str:
+    return "falling" if data_change_edge == "rising" else "rising"
+
+
+def convert_to_dsl(
+    sr_path: Path,
+    *,
+    clock_channel: str = "CH15",
+    data_bits: int = 14,
+    sample_edge: str | None = None,
+) -> Path:
     dsl_path = sr_path.with_suffix(".dsl")
+    _, probes, _ = load_sr(sr_path)
+    decoder_json = make_parallel_decoder_json(
+        sr_path,
+        channel_names=probes,
+        clock_channel=clock_channel,
+        data_bits=data_bits,
+        sample_edge=sample_edge or stable_sample_edge(infer_edge_from_name(sr_path)),
+    )
     subprocess.run(
-        [sys.executable, str(DSL_CONVERTER), str(sr_path), "-o", str(dsl_path), "--force"],
+        [
+            sys.executable,
+            str(DSL_CONVERTER),
+            str(sr_path),
+            "-o",
+            str(dsl_path),
+            "--force",
+            "--no-default-decoders",
+            "--decoder-json",
+            str(decoder_json),
+        ],
         cwd=ROOT,
         check=True,
     )
@@ -136,7 +219,11 @@ def load_sr(sr_path: Path) -> tuple[float, list[str], list[int]]:
         unitsize = int(dev["unitsize"])
         total_probes = int(dev["total probes"])
         probes = [dev[f"probe{i}"] for i in range(1, total_probes + 1)]
-        raw = zf.read("logic-1-1")
+        logic_names = sorted(
+            (name for name in zf.namelist() if name.startswith("logic-1-")),
+            key=lambda name: int(name.rsplit("-", 1)[1]),
+        )
+        raw = b"".join(zf.read(name) for name in logic_names)
 
     samples = [
         int.from_bytes(raw[i:i + unitsize], "little")
@@ -306,6 +393,162 @@ def verify_capture(
     return result
 
 
+def run_sigrok_parallel_half(sr_path: Path, *, clock_channel: str, start_bit: int, bit_count: int, edge_name: str) -> list[dict[str, int]]:
+    decoder_parts = [f"parallel:clk={clock_channel}"]
+    for bit in range(bit_count):
+        decoder_parts.append(f"d{bit}=CH{start_bit + bit}")
+    decoder_parts.append(f"clock_edge={edge_name}")
+    decoder_spec = ":".join(decoder_parts)
+    cp = subprocess.run(
+        [
+            "sigrok-cli",
+            "-i",
+            str(sr_path),
+            "-P",
+            decoder_spec,
+            "--protocol-decoder-samplenum",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    text = (cp.stdout or "") + (cp.stderr or "")
+    rows: list[dict[str, int]] = []
+    for line in text.splitlines():
+        match = re.search(r"(\d+)-(\d+)\s+parallel-\d+:\s+([0-9a-fA-F]+)", line)
+        if not match:
+            continue
+        rows.append({
+            "start_sample": int(match.group(1)),
+            "end_sample": int(match.group(2)),
+            "value": int(match.group(3), 16),
+        })
+    if not rows:
+        raise RuntimeError(f"sigrok parallel decoder produced no rows for {sr_path}\n{text}")
+    return rows
+
+
+def sigrok_parallel_decode_verify(
+    sr_path: Path,
+    *,
+    clock_channel: str,
+    data_bits: int,
+    sample_edge: str,
+    counter_start: int,
+) -> dict[str, object]:
+    low_bits = min(data_bits, 8)
+    high_bits = max(0, data_bits - low_bits)
+    low_rows = run_sigrok_parallel_half(
+        sr_path,
+        clock_channel=clock_channel,
+        start_bit=0,
+        bit_count=low_bits,
+        edge_name=sample_edge,
+    )
+    if high_bits:
+        high_rows = run_sigrok_parallel_half(
+            sr_path,
+            clock_channel=clock_channel,
+            start_bit=8,
+            bit_count=high_bits,
+            edge_name=sample_edge,
+        )
+    else:
+        high_rows = [{"start_sample": row["start_sample"], "end_sample": row["end_sample"], "value": 0} for row in low_rows]
+
+    count = min(len(low_rows), len(high_rows))
+    data_mask = (1 << data_bits) - 1
+    words = [
+        (low_rows[idx]["value"] | (high_rows[idx]["value"] << 8)) & data_mask
+        for idx in range(count)
+    ]
+
+    alignment_scores = []
+    max_skip = min(8, max(0, count - 16))
+    for skip in range(max_skip + 1):
+        counter_error_count = 0
+        increment_error_count = 0
+        for idx, word in enumerate(words[skip:]):
+            expected = (counter_start + idx) & data_mask
+            if word != expected:
+                counter_error_count += 1
+        for idx in range(skip, count - 1):
+            if words[idx + 1] != ((words[idx] + 1) & data_mask):
+                increment_error_count += 1
+        alignment_scores.append({
+            "skip_rows": skip,
+            "counter_errors": counter_error_count,
+            "increment_errors": increment_error_count,
+        })
+    best_alignment = min(
+        alignment_scores,
+        key=lambda row: (row["counter_errors"], row["increment_errors"], row["skip_rows"]),
+    )
+    skip_rows = int(best_alignment["skip_rows"])
+
+    rows = []
+    increment_errors = int(best_alignment["increment_errors"])
+    counter_errors = int(best_alignment["counter_errors"])
+    first_errors = []
+    for idx, word in enumerate(words):
+        used = idx >= skip_rows
+        expected = (counter_start + idx - skip_rows) & data_mask if used else None
+        ok = bool(used and word == expected)
+        if used and not ok and len(first_errors) < 16:
+            first_errors.append({
+                "index": idx,
+                "word": word,
+                "expected": expected,
+            })
+        rows.append({
+            "index": idx,
+            "start_sample": low_rows[idx]["start_sample"],
+            "end_sample": low_rows[idx]["end_sample"],
+            "low": low_rows[idx]["value"],
+            "high": high_rows[idx]["value"],
+            "word": word,
+            "expected": expected,
+            "used": used,
+            "pass": ok,
+        })
+
+    csv_path = sr_path.with_suffix(".parallel_decode.csv")
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=["index", "start_sample", "end_sample", "low", "high", "word", "expected", "used", "pass"],
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+    result = {
+        "sr": str(sr_path),
+        "clock_channel": clock_channel,
+        "data_bits": data_bits,
+        "data_change_edge": infer_edge_from_name(sr_path),
+        "sample_edge": sample_edge,
+        "low_decoder_bits": low_bits,
+        "high_decoder_bits": high_bits,
+        "note": "data_change_edge is the firmware edge where data changes; sample_edge is the sigrok/DSView parallel decoder clock_edge. sigrok-cli parallel decoder is run as D0-D7 and D8-D13 halves to avoid this local decoder build's >8-bit binary output overflow; DSView DSL embeds one D0-D13 parallel decoder.",
+        "low_rows": len(low_rows),
+        "high_rows": len(high_rows),
+        "checked_words": count,
+        "used_words": count - skip_rows,
+        "skip_rows": skip_rows,
+        "alignment_scores": alignment_scores,
+        "increment_errors": increment_errors,
+        "counter_errors": counter_errors,
+        "first_errors": first_errors,
+        "first_words_hex": [f"0x{row['word']:04x}" for row in rows[:16]],
+        "csv": str(csv_path),
+        "pass": count >= 16 and increment_errors == 0 and counter_errors == 0,
+    }
+    json_path = sr_path.with_suffix(".parallel_decode.json")
+    json_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def write_summary(out_dir: Path, rows: list[dict[str, object]]) -> None:
     json_path = out_dir / "summary.json"
     csv_path = out_dir / "summary.csv"
@@ -362,8 +605,13 @@ def reanalyze_existing(args: argparse.Namespace, out_dir: Path) -> int:
         edge_name = match.group(1)
         mhz = int(match.group(2))
         dsl_path = sr_path.with_suffix(".dsl")
-        if not dsl_path.exists():
-            dsl_path = convert_to_dsl(sr_path)
+        if args.regenerate_dsl or not dsl_path.exists():
+            dsl_path = convert_to_dsl(
+                sr_path,
+                clock_channel=args.clock_channel,
+                data_bits=args.data_bits,
+                sample_edge=stable_sample_edge(edge_name),
+            )
         result = verify_capture(
             sr_path,
             clock_channel=args.clock_channel,
@@ -375,6 +623,14 @@ def reanalyze_existing(args: argparse.Namespace, out_dir: Path) -> int:
             counter_start=args.counter_start,
             skip_edges=args.skip_edges,
         )
+        if args.sigrok_parallel_verify:
+            result["sigrok_parallel"] = sigrok_parallel_decode_verify(
+                sr_path,
+                clock_channel=args.clock_channel,
+                data_bits=args.data_bits,
+                sample_edge=stable_sample_edge(edge_name),
+                counter_start=args.counter_start,
+            )
         rows.append({
             "freq_mhz": mhz,
             "edge": edge_name,
@@ -403,6 +659,18 @@ def main() -> int:
     parser.add_argument("--edges", default="rising,falling")
     parser.add_argument("--samplerate", default="500MHz")
     parser.add_argument("--samples", type=int, default=200000)
+    parser.add_argument(
+        "--counter-period-words",
+        type=int,
+        default=0,
+        help="override --samples to capture this many transmitted counter words, e.g. 65536 for one counter16 period",
+    )
+    parser.add_argument(
+        "--sample-margin",
+        type=int,
+        default=4096,
+        help="extra logic-analyzer samples added when --counter-period-words is used",
+    )
     parser.add_argument("--burst-words", type=int, default=8192)
     parser.add_argument("--channels", default="CH0,CH1,CH2,CH3,CH4,CH5,CH6,CH7,CH8,CH9,CH10,CH11,CH12,CH13,CH14,CH15")
     parser.add_argument("--clock-channel", default="CH15")
@@ -421,7 +689,36 @@ def main() -> int:
     parser.add_argument("--skip-edges", type=int, default=0)
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--reanalyze-dir", default="")
+    parser.add_argument("--regenerate-dsl", action="store_true")
+    parser.add_argument("--sigrok-parallel-verify", action="store_true")
+    parser.add_argument("--parallel-decode-sr", default="")
+    parser.add_argument(
+        "--parallel-decode-edge",
+        choices=["rising", "falling"],
+        default="",
+        help="sigrok/DSView parallel decoder sampling edge; this is not the firmware data-change edge",
+    )
     args = parser.parse_args()
+
+    if args.parallel_decode_sr:
+        sr_path = Path(args.parallel_decode_sr)
+        data_change_edge = infer_edge_from_name(sr_path)
+        sample_edge = args.parallel_decode_edge or stable_sample_edge(data_change_edge)
+        dsl_path = convert_to_dsl(
+            sr_path,
+            clock_channel=args.clock_channel,
+            data_bits=args.data_bits,
+            sample_edge=sample_edge,
+        )
+        result = sigrok_parallel_decode_verify(
+            sr_path,
+            clock_channel=args.clock_channel,
+            data_bits=args.data_bits,
+            sample_edge=sample_edge,
+            counter_start=args.counter_start,
+        )
+        print(json.dumps({"dsl": str(dsl_path), **result}, indent=2))
+        return 0 if result["pass"] else 1
 
     if args.reanalyze_dir:
         return reanalyze_existing(args, Path(args.reanalyze_dir))
@@ -452,6 +749,7 @@ def main() -> int:
             (out_dir / f"{base}.serial.log").write_text(serial_log, encoding="utf-8")
 
             print(f"[{edge_name} {mhz}MHz] capture")
+            args.current_freq_hz = freq_hz
             stdout, stderr, start_log = capture_sr(args, driver, port, sr_path, edge)
             with (out_dir / f"{base}.serial.log").open("a", encoding="utf-8") as f:
                 f.write(start_log)
@@ -459,7 +757,12 @@ def main() -> int:
             (out_dir / f"{base}.sigrok.stderr.txt").write_text(stderr, encoding="utf-8")
 
             print(f"[{edge_name} {mhz}MHz] convert dsl")
-            dsl_path = convert_to_dsl(sr_path)
+            dsl_path = convert_to_dsl(
+                sr_path,
+                clock_channel=args.clock_channel,
+                data_bits=args.data_bits,
+                sample_edge=stable_sample_edge(edge_name),
+            )
 
             print(f"[{edge_name} {mhz}MHz] verify")
             result = verify_capture(
@@ -473,6 +776,14 @@ def main() -> int:
                 counter_start=args.counter_start,
                 skip_edges=args.skip_edges,
             )
+            if args.sigrok_parallel_verify:
+                result["sigrok_parallel"] = sigrok_parallel_decode_verify(
+                    sr_path,
+                    clock_channel=args.clock_channel,
+                    data_bits=args.data_bits,
+                    sample_edge=stable_sample_edge(edge_name),
+                    counter_start=args.counter_start,
+                )
             row = {
                 "freq_mhz": mhz,
                 "edge": edge_name,
