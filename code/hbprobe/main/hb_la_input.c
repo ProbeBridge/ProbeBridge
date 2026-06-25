@@ -43,6 +43,7 @@ static bitscrambler_handle_t s_rx_bitscrambler;
 static uint8_t s_runtime_bs_program[HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES];
 static uint8_t *s_payload;
 static uint32_t s_payload_bytes;
+static uint32_t s_payload_block_count;
 static volatile bool s_active;
 static volatile bool s_stop_requested;
 static hb_la_input_stats_t s_stats;
@@ -249,33 +250,47 @@ static void hb_la_input_destroy_parlio(void)
     }
 }
 
-static esp_err_t hb_la_input_create_parlio(const hb_la_config_t *config)
+static esp_err_t hb_la_input_create_parlio(uint32_t sample_rate_hz,
+                                           uint32_t max_recv_size,
+                                           uint32_t eof_data_len,
+                                           uint32_t data_width,
+                                           bool use_external_clk,
+                                           gpio_num_t clk_in_gpio,
+                                           parlio_sample_edge_t sample_edge)
 {
-    const bool use_external_clk =
-        config->rx_clock_mode == HB_LA_RX_CLOCK_EXTERNAL;
-    const parlio_sample_edge_t sample_edge =
-        config->rx_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ?
-        PARLIO_SAMPLE_EDGE_NEG : PARLIO_SAMPLE_EDGE_POS;
+    if (data_width == 0U) {
+        data_width = HB_LA_CHANNEL_COUNT;
+    }
+    ESP_RETURN_ON_FALSE(data_width <= HB_LA_CHANNEL_COUNT &&
+                        data_width <= PARLIO_RX_UNIT_MAX_DATA_WIDTH,
+                        ESP_ERR_INVALID_ARG, TAG, "invalid PARLIO data width");
+    if (max_recv_size == 0U) {
+        max_recv_size = HB_LA_RAW_BLOCK_BYTES;
+    }
+    max_recv_size = hb_la_cache_sync_len(max_recv_size);
+    if (eof_data_len == 0U || eof_data_len > max_recv_size) {
+        eof_data_len = max_recv_size;
+    }
     parlio_rx_unit_config_t rx_cfg = {
         .trans_queue_depth = 4,
-        .max_recv_size = s_payload_bytes,
+        .max_recv_size = max_recv_size,
         .dma_burst_size = 64,
-        .data_width = HB_LA_CHANNEL_COUNT,
+        .data_width = data_width,
         .clk_src = use_external_clk ? PARLIO_CLK_SRC_EXTERNAL : PARLIO_CLK_SRC_DEFAULT,
-        .ext_clk_freq_hz = use_external_clk ? config->sample_rate_hz : 0,
-        .exp_clk_freq_hz = config->sample_rate_hz,
-        .clk_in_gpio_num = use_external_clk ? (gpio_num_t)config->rx_clk_gpio : GPIO_NUM_NC,
+        .ext_clk_freq_hz = use_external_clk ? sample_rate_hz : 0,
+        .exp_clk_freq_hz = sample_rate_hz,
+        .clk_in_gpio_num = use_external_clk ? clk_in_gpio : GPIO_NUM_NC,
         .clk_out_gpio_num = use_external_clk ? GPIO_NUM_NC : HB_LA_RX_CLK_OUT_GPIO,
         .valid_gpio_num = GPIO_NUM_NC,
         .flags = {
-            .free_clk = use_external_clk ? false : true,
+            .free_clk = use_external_clk ? 0 : 1,
             .clk_gate_en = false,
         },
     };
     for (uint32_t i = 0; i < PARLIO_RX_UNIT_MAX_DATA_WIDTH; i++) {
         rx_cfg.data_gpio_nums[i] = GPIO_NUM_NC;
     }
-    for (uint32_t i = 0; i < HB_LA_CHANNEL_COUNT; i++) {
+    for (uint32_t i = 0; i < data_width; i++) {
         rx_cfg.data_gpio_nums[i] = s_la_data_gpios[i];
     }
 
@@ -289,7 +304,7 @@ static esp_err_t hb_la_input_create_parlio(const hb_la_config_t *config)
     parlio_rx_soft_delimiter_config_t delimiter_cfg = {
         .sample_edge = sample_edge,
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
-        .eof_data_len = HB_LA_RAW_BLOCK_BYTES,
+        .eof_data_len = eof_data_len,
         .timeout_ticks = 0,
     };
     ESP_GOTO_ON_ERROR(parlio_new_rx_soft_delimiter(&delimiter_cfg,
@@ -393,7 +408,7 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
         const uint32_t completed = s_direct_completed_blocks;
         const uint32_t encoded = hb_la_encoder_completed_blocks();
         const uint32_t outstanding = completed - encoded;
-        if (outstanding >= HB_LA_RAW_BLOCK_COUNT) {
+        if (outstanding >= s_payload_block_count) {
             s_stats.direct_overwrite_risk_count++;
             s_stats.raw_overflow++;
             s_stop_requested = true;
@@ -401,7 +416,7 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
         }
 
         const uint32_t block_idx =
-            s_direct_next_block_idx < HB_LA_RAW_BLOCK_COUNT ?
+            s_direct_next_block_idx < s_payload_block_count ?
             s_direct_next_block_idx : 0U;
         hb_la_raw_work_item_t item = {
             .idx = block_idx,
@@ -428,7 +443,7 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
             s_stats.raw_queue_high_watermark = queue_depth;
         }
         s_direct_next_block_idx++;
-        if (s_direct_next_block_idx >= HB_LA_RAW_BLOCK_COUNT) {
+        if (s_direct_next_block_idx >= s_payload_block_count) {
             s_direct_next_block_idx = 0U;
         }
         s_direct_next_block_byte += HB_LA_RAW_BLOCK_BYTES;
@@ -445,6 +460,58 @@ esp_err_t hb_la_input_init(void)
     return ESP_OK;
 }
 
+static bool hb_la_input_payload_bytes_valid(uint32_t payload_bytes)
+{
+    if (payload_bytes == 0U) {
+        return true;
+    }
+    if ((payload_bytes % HB_LA_RAW_BLOCK_BYTES) != 0U) {
+        return false;
+    }
+    const uint32_t blocks = payload_bytes / HB_LA_RAW_BLOCK_BYTES;
+    return blocks >= HB_LA_RAW_BLOCK_MIN_COUNT &&
+           blocks <= HB_LA_RAW_BLOCK_COUNT;
+}
+
+static esp_err_t hb_la_input_alloc_payload(const hb_la_config_t *config)
+{
+    uint32_t requested_blocks = HB_LA_RAW_BLOCK_COUNT;
+    if (config != NULL && config->direct_payload_bytes != 0U) {
+        ESP_RETURN_ON_FALSE(
+            hb_la_input_payload_bytes_valid(config->direct_payload_bytes),
+            ESP_ERR_INVALID_ARG, TAG, "invalid direct payload bytes");
+        requested_blocks = config->direct_payload_bytes / HB_LA_RAW_BLOCK_BYTES;
+    }
+
+    if (s_payload != NULL && s_payload_block_count == requested_blocks) {
+        memset(s_payload, 0, s_payload_bytes);
+        return ESP_OK;
+    }
+
+    heap_caps_free(s_payload);
+    s_payload = NULL;
+    s_payload_bytes = 0U;
+    s_payload_block_count = 0U;
+
+    for (uint32_t blocks = requested_blocks; blocks >= HB_LA_RAW_BLOCK_MIN_COUNT; blocks--) {
+        const uint32_t payload_bytes = blocks * HB_LA_RAW_BLOCK_BYTES;
+        s_payload = heap_caps_aligned_calloc(HB_LA_CACHE_LINE_BYTES, 1,
+                                             payload_bytes,
+                                             MALLOC_CAP_INTERNAL |
+                                             MALLOC_CAP_DMA |
+                                             MALLOC_CAP_8BIT);
+        if (s_payload != NULL) {
+            s_payload_bytes = payload_bytes;
+            s_payload_block_count = blocks;
+            return ESP_OK;
+        }
+        if (blocks == HB_LA_RAW_BLOCK_MIN_COUNT) {
+            break;
+        }
+    }
+    return ESP_ERR_NO_MEM;
+}
+
 static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
                                           bool debug_capture_only,
                                           uint32_t debug_target_bytes)
@@ -459,21 +526,12 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
     hb_la_input_stop();
     s_sample_rate_hz = sample_rate_hz;
 
-    const uint32_t payload_bytes = HB_LA_RAW_BLOCK_BYTES * HB_LA_RAW_BLOCK_COUNT;
-    if (s_payload == NULL) {
-        s_payload = heap_caps_aligned_calloc(HB_LA_CACHE_LINE_BYTES, 1,
-                                             payload_bytes,
-                                             MALLOC_CAP_INTERNAL |
-                                             MALLOC_CAP_DMA |
-                                             MALLOC_CAP_8BIT);
-        ESP_RETURN_ON_FALSE(s_payload != NULL, ESP_ERR_NO_MEM, TAG,
-                            "no internal PARLIO raw payload memory");
-        s_payload_bytes = payload_bytes;
-    } else {
-        memset(s_payload, 0, s_payload_bytes);
-    }
+    ESP_RETURN_ON_ERROR(hb_la_input_alloc_payload(config), TAG,
+                        "allocate PARLIO raw payload failed");
 
     memset(&s_stats, 0, sizeof(s_stats));
+    s_stats.direct_payload_bytes = s_payload_bytes;
+    s_stats.direct_block_count = s_payload_block_count;
     s_direct_warmup_bytes = (uint64_t)s_payload_bytes *
                             HB_LA_PRLE_DIRECT_WARMUP_RINGS;
     s_direct_next_block_byte = 0ULL;
@@ -485,7 +543,7 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
     s_debug_capture_target_bytes = 0U;
     if (debug_capture_only) {
         if (debug_target_bytes == 0U ||
-            debug_target_bytes > payload_bytes - HB_LA_RAW_BLOCK_BYTES) {
+            debug_target_bytes > s_payload_bytes - HB_LA_RAW_BLOCK_BYTES) {
             debug_target_bytes = HB_LA_RAW_BLOCK_BYTES;
         }
         debug_target_bytes &= ~(uint32_t)7U;
@@ -496,7 +554,19 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
     }
     s_stop_requested = false;
 
-    ESP_RETURN_ON_ERROR(hb_la_input_create_parlio(config), TAG,
+    const bool use_external_clk =
+        config->rx_clock_mode == HB_LA_RX_CLOCK_EXTERNAL;
+    const parlio_sample_edge_t sample_edge =
+        config->rx_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ?
+        PARLIO_SAMPLE_EDGE_NEG : PARLIO_SAMPLE_EDGE_POS;
+    ESP_RETURN_ON_ERROR(hb_la_input_create_parlio(
+                            sample_rate_hz,
+                            s_payload_bytes,
+                            HB_LA_RAW_BLOCK_BYTES,
+                            HB_LA_CHANNEL_COUNT,
+                            use_external_clk,
+                            (gpio_num_t)config->rx_clk_gpio,
+                            sample_edge), TAG,
                         "create PARLIO failed");
     ESP_RETURN_ON_ERROR(hb_la_input_start_bitscrambler(config), TAG,
                         "start BitScrambler failed");
@@ -524,8 +594,9 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
         hb_la_input_force_rx_clk_output();
     }
     ESP_LOGI(TAG, "PARLIO RX started rate=%" PRIu32 " payload=%" PRIu32
-             " eof=%u clock=%s gpio=%" PRIu32 " edge=%s debug=%u target=%" PRIu32,
-             sample_rate_hz, s_payload_bytes, HB_LA_RAW_BLOCK_BYTES,
+             " blocks=%" PRIu32 " eof=%u clock=%s gpio=%" PRIu32
+             " edge=%s debug=%u target=%" PRIu32,
+             sample_rate_hz, s_payload_bytes, s_payload_block_count, HB_LA_RAW_BLOCK_BYTES,
              config->rx_clock_mode == HB_LA_RX_CLOCK_EXTERNAL ? "external" : "internal",
              config->rx_clk_gpio,
              config->rx_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ? "neg" : "pos",
@@ -564,6 +635,7 @@ void hb_la_input_release(void)
     heap_caps_free(s_payload);
     s_payload = NULL;
     s_payload_bytes = 0U;
+    s_payload_block_count = 0U;
 }
 
 void hb_la_input_get_stats(hb_la_input_stats_t *stats)

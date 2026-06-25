@@ -1231,7 +1231,8 @@ void hb_la_encoder_get_info(hbprobe_la_prle_bench_info_t *info,
     info->channel_mask = s_config.valid_logical_mask;
     info->rx_bytes = HB_LA_RAW_BLOCK_BYTES;
     info->raw_block_bytes = HB_LA_RAW_BLOCK_BYTES;
-    info->raw_block_count = HB_LA_RAW_BLOCK_COUNT;
+    info->raw_block_count = input.direct_block_count ?
+        input.direct_block_count : HB_LA_RAW_BLOCK_COUNT;
     info->psram_buffer_bytes = s_psram_bytes;
     info->psram_write_offset = s_psram_write_index * HB_LA_PRLE_PSRAM_BLOCK_BYTES;
     info->psram_wrap_count = s_psram_wrap_count;
@@ -1239,9 +1240,11 @@ void hb_la_encoder_get_info(hbprobe_la_prle_bench_info_t *info,
     info->psram_segment_count = s_psram_block_count;
     info->psram_segment_index = s_psram_write_index;
     info->direct_mode = HB_LA_PRLE_MODE_DIRECT_INTERNAL_BLOCK;
-    info->direct_payload_bytes = HB_LA_RAW_BLOCK_BYTES * HB_LA_RAW_BLOCK_COUNT;
+    info->direct_payload_bytes = input.direct_payload_bytes ?
+        input.direct_payload_bytes : (HB_LA_RAW_BLOCK_BYTES * HB_LA_RAW_BLOCK_COUNT);
     info->direct_block_bytes = HB_LA_RAW_BLOCK_BYTES;
-    info->direct_block_count = HB_LA_RAW_BLOCK_COUNT;
+    info->direct_block_count = input.direct_block_count ?
+        input.direct_block_count : HB_LA_RAW_BLOCK_COUNT;
     info->direct_completed_blocks = input.direct_completed_blocks;
     info->direct_encoded_blocks = completed;
     info->direct_overwrite_risk_count = input.direct_overwrite_risk_count;

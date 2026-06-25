@@ -21,6 +21,7 @@ static hb_la_config_t s_la_config = {
     .requested_active_channels = HB_LA_CHANNEL_COUNT,
     .active_channels = HB_LA_CHANNEL_COUNT,
     .psram_bytes = HB_LA_PRLE_DEFAULT_PSRAM_BYTES,
+    .direct_payload_bytes = 0U,
     .target_bytes = 0ULL,
     .requested_pair_raw_mask = 0U,
     .raw_pair_mask = 0U,
@@ -368,9 +369,10 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "LA product path started rate=%" PRIu32
-             " raw_blocks=%u raw_block_bytes=%u psram=%" PRIu32,
+             " raw_blocks=%u raw_block_bytes=%u direct_payload=%" PRIu32
+             " psram=%" PRIu32,
              sample_rate_hz, HB_LA_RAW_BLOCK_COUNT, HB_LA_RAW_BLOCK_BYTES,
-             s_la_config.psram_bytes);
+             s_la_config.direct_payload_bytes, s_la_config.psram_bytes);
     return ESP_OK;
 }
 
@@ -478,11 +480,18 @@ static esp_err_t hbprobe_la_prle_config(uint32_t selector, uint32_t value)
         return value == HB_LA_PRLE_MODE_DIRECT_INTERNAL_BLOCK ?
             ESP_OK : ESP_ERR_NOT_SUPPORTED;
     case 5:
-        if (value == 0U ||
-            value == (HB_LA_RAW_BLOCK_BYTES * HB_LA_RAW_BLOCK_COUNT)) {
-            return ESP_OK;
+        if (value != 0U) {
+            if ((value % HB_LA_RAW_BLOCK_BYTES) != 0U) {
+                return ESP_ERR_NOT_SUPPORTED;
+            }
+            const uint32_t blocks = value / HB_LA_RAW_BLOCK_BYTES;
+            if (blocks < HB_LA_RAW_BLOCK_MIN_COUNT ||
+                blocks > HB_LA_RAW_BLOCK_COUNT) {
+                return ESP_ERR_NOT_SUPPORTED;
+            }
         }
-        return ESP_ERR_NOT_SUPPORTED;
+        s_la_config.direct_payload_bytes = value;
+        return hbprobe_la_apply_config();
     case 6:
     case 7:
         return value == 0U ? ESP_OK : ESP_ERR_NOT_SUPPORTED;

@@ -18,6 +18,7 @@ extern "C" {
 #define HB_LA_DEFAULT_CHANNEL_MASK 0x0000FFFFU
 #define HB_LA_RAW_BLOCK_BYTES 32256U
 #define HB_LA_RAW_BLOCK_COUNT 5U
+#define HB_LA_RAW_BLOCK_MIN_COUNT 2U
 #define HB_LA_CACHE_LINE_BYTES 64U
 #define HB_LA_FRAME_HEADER_BYTES 48U
 #define HB_LA_CHANNEL_HEADER_BYTES 12U
@@ -66,6 +67,7 @@ typedef struct {
     uint32_t requested_active_channels;
     uint32_t active_channels;
     uint32_t psram_bytes;
+    uint32_t direct_payload_bytes;
     uint64_t target_bytes;
     uint32_t requested_pair_raw_mask;
     uint32_t raw_pair_mask;
@@ -106,6 +108,8 @@ typedef struct {
     uint32_t direct_origin_valid;
     uint32_t direct_origin_offset;
     uint32_t direct_last_submit_offset;
+    uint32_t direct_payload_bytes;
+    uint32_t direct_block_count;
     uint32_t raw_queue_high_watermark;
     bool stop_requested;
 } hb_la_input_stats_t;
