@@ -1,0 +1,624 @@
+#include "hb_la_internal.h"
+
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "driver/bitscrambler.h"
+#include "driver/gpio.h"
+#include "driver/parlio_rx.h"
+#include "esp_attr.h"
+#include "esp_cache.h"
+#include "esp_check.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_rom_gpio.h"
+#include "hal/bitscrambler_peri_select.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/gpio_struct.h"
+
+static const char *TAG = "hb_la_input";
+
+#define HB_LA_RX_CLK_OUT_GPIO GPIO_NUM_23
+#define HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES 120U
+#define HB_LA_PRLE_BS_IN_LOW 94U
+#define HB_LA_PRLE_BS_READ_NONE 0U
+#define HB_LA_PRLE_BS_READ_32 3U
+#define HB_LA_PRLE_BS_WRITE_NONE 0U
+#define HB_LA_PRLE_BS_WRITE_32 3U
+#define HB_LA_PRLE_BS_OPCODE_NOP 0x00C00000UL
+#define HB_LA_PRLE_BS_OPCODE_JMP_LOOP 0x0001005FUL
+
+static const gpio_num_t s_la_data_gpios[HB_LA_CHANNEL_COUNT] = {
+    GPIO_NUM_39, GPIO_NUM_40, GPIO_NUM_41, GPIO_NUM_42,
+    GPIO_NUM_43, GPIO_NUM_44, GPIO_NUM_45, GPIO_NUM_46,
+    GPIO_NUM_47, GPIO_NUM_48, GPIO_NUM_49, GPIO_NUM_50,
+    GPIO_NUM_52, GPIO_NUM_53, GPIO_NUM_54, GPIO_NUM_11,
+};
+
+static parlio_rx_unit_handle_t s_rx_unit;
+static parlio_rx_delimiter_handle_t s_rx_delimiter;
+static bitscrambler_handle_t s_rx_bitscrambler;
+static uint8_t s_runtime_bs_program[HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES];
+static uint8_t *s_payload;
+static uint32_t s_payload_bytes;
+static volatile bool s_active;
+static volatile bool s_stop_requested;
+static hb_la_input_stats_t s_stats;
+static uint32_t s_sample_rate_hz;
+static uint64_t s_direct_warmup_bytes;
+static uint64_t s_direct_next_block_byte;
+static uint32_t s_direct_next_block_idx;
+static uint32_t s_direct_origin_offset;
+static bool s_direct_origin_valid;
+static uint32_t s_direct_completed_blocks;
+static uint32_t s_debug_capture_target_bytes;
+static bool s_debug_capture_only;
+
+static bool hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
+                                   const parlio_rx_event_data_t *edata,
+                                   void *user_data);
+
+static void hb_la_input_msync_m2c(const void *ptr, uint32_t len)
+{
+    if (ptr == NULL || len == 0U) {
+        return;
+    }
+    const uintptr_t start = (uintptr_t)ptr & ~(uintptr_t)(HB_LA_CACHE_LINE_BYTES - 1U);
+    const uintptr_t end = ((uintptr_t)ptr + len + HB_LA_CACHE_LINE_BYTES - 1U) &
+                          ~(uintptr_t)(HB_LA_CACHE_LINE_BYTES - 1U);
+    (void)esp_cache_msync((void *)start, end - start, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+}
+
+static void hb_la_input_force_rx_clk_output(void)
+{
+    const gpio_num_t clk_gpio = HB_LA_RX_CLK_OUT_GPIO;
+    gpio_reset_pin(clk_gpio);
+    gpio_set_pull_mode(clk_gpio, GPIO_FLOATING);
+    gpio_set_drive_capability(clk_gpio, GPIO_DRIVE_CAP_3);
+    esp_rom_gpio_connect_out_signal(clk_gpio, PARLIO_RX_CLK_PAD_OUT_IDX,
+                                    false, false);
+    GPIO.func_out_sel_cfg[clk_gpio].oen_sel = 1;
+    GPIO.enable_w1ts.val = BIT(clk_gpio);
+}
+
+static void hb_la_bs_add_bits(uint8_t *program, uint32_t *byte_pos,
+                              uint8_t *cur_byte, uint32_t *bit_pos,
+                              uint32_t value, uint32_t bits)
+{
+    for (uint32_t i = 0; i < bits; i++) {
+        *cur_byte >>= 1;
+        if (value & 1U) {
+            *cur_byte |= 0x80U;
+        }
+        value >>= 1;
+        (*bit_pos)++;
+        if (*bit_pos == 8U) {
+            program[(*byte_pos)++] = *cur_byte;
+            *cur_byte = 0U;
+            *bit_pos = 0U;
+        }
+    }
+}
+
+static bool hb_la_bs_emit_instruction(uint8_t *program, uint32_t *byte_pos,
+                                      const uint8_t mux[32], uint32_t opcode,
+                                      uint32_t read_width,
+                                      uint32_t write_width)
+{
+    const uint32_t start = *byte_pos;
+    uint8_t cur_byte = 0U;
+    uint32_t bit_pos = 0U;
+    for (uint32_t i = 0; i < 32U; i++) {
+        hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, mux[i], 7U);
+    }
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, opcode, 26U);
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, read_width, 2U);
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, write_width, 2U);
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
+    hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 31U);
+    return bit_pos == 0U && (*byte_pos - start) == 36U;
+}
+
+static esp_err_t hb_la_input_build_runtime_bitscrambler(
+    const hb_la_config_t *config)
+{
+    if (config == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t *program = s_runtime_bs_program;
+    memset(program, 0, HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES);
+    program[0] = 1U;
+    program[1] = 0U;
+    program[2] = 3U;
+    program[3] = 3U;
+    program[4] = 0U;
+    program[5] = 0U;
+    program[6] = 2U;
+    program[7] = 1U;
+    program[8] = 0U;
+    program[9] = 0U;
+    program[10] = 0U;
+    program[11] = 0U;
+
+    uint32_t byte_pos = 12U;
+    for (uint32_t inst = 0; inst < 2U; inst++) {
+        uint8_t mux[32];
+        for (uint32_t out = 0; out < 32U; out++) {
+            const uint32_t global_bit = inst * 32U + out;
+            /*
+             * Keep this runtime-generated mux in sync with the dd25c1b PRLE
+             * channel-map fix: direct PARLIO/BitScrambler payload reaches the
+             * block encoder rotated by one pair byte, so the generated program
+             * pre-rotates pair lanes and still selects physical pins from the
+             * resolved logical-to-physical map.
+             */
+            const uint32_t output_pair = global_bit / 8U;
+            const uint32_t pair_bit = global_bit & 7U;
+            const uint32_t logical_pair =
+                (output_pair + (HB_LA_PAIR_COUNT - 1U)) &
+                (HB_LA_PAIR_COUNT - 1U);
+            const uint32_t logical_ch = logical_pair * 2U + (pair_bit >> 2U);
+            const uint32_t phase = pair_bit & 3U;
+            uint8_t physical = config->logical_to_physical[logical_ch];
+            if (physical >= HB_LA_CHANNEL_COUNT) {
+                physical = (uint8_t)logical_ch;
+            }
+            mux[out] = (uint8_t)(phase * HB_LA_CHANNEL_COUNT + physical);
+        }
+        if (!hb_la_bs_emit_instruction(program, &byte_pos, mux,
+                                       HB_LA_PRLE_BS_OPCODE_NOP,
+                                       inst == 0U ?
+                                       HB_LA_PRLE_BS_READ_NONE :
+                                       HB_LA_PRLE_BS_READ_32,
+                                       HB_LA_PRLE_BS_WRITE_32)) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+    }
+
+    uint8_t mux_low[32];
+    memset(mux_low, HB_LA_PRLE_BS_IN_LOW, sizeof(mux_low));
+    if (!hb_la_bs_emit_instruction(program, &byte_pos, mux_low,
+                                   HB_LA_PRLE_BS_OPCODE_JMP_LOOP,
+                                   HB_LA_PRLE_BS_READ_32,
+                                   HB_LA_PRLE_BS_WRITE_NONE)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return byte_pos == HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES ?
+        ESP_OK : ESP_ERR_INVALID_SIZE;
+}
+
+static esp_err_t hb_la_input_start_bitscrambler(const hb_la_config_t *config)
+{
+    if (s_rx_bitscrambler != NULL) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_ERROR(hb_la_input_build_runtime_bitscrambler(config), TAG,
+                        "build runtime BitScrambler program failed");
+
+    bitscrambler_config_t bs_cfg = {
+        .dir = BITSCRAMBLER_DIR_RX,
+        .attach_to = SOC_BITSCRAMBLER_ATTACH_PARL_IO,
+    };
+    esp_err_t ret = bitscrambler_new(&bs_cfg, &s_rx_bitscrambler);
+    ESP_GOTO_ON_ERROR(ret, err, TAG, "create RX BitScrambler failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_enable(s_rx_bitscrambler), err, TAG,
+                      "enable RX BitScrambler failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_load_program(s_rx_bitscrambler,
+                                                s_runtime_bs_program),
+                      err, TAG, "load RX BitScrambler program failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_reset(s_rx_bitscrambler), err, TAG,
+                      "reset RX BitScrambler failed");
+    ESP_GOTO_ON_ERROR(bitscrambler_start(s_rx_bitscrambler), err, TAG,
+                      "start RX BitScrambler failed");
+    return ESP_OK;
+
+err:
+    if (s_rx_bitscrambler != NULL) {
+        (void)bitscrambler_reset(s_rx_bitscrambler);
+        (void)bitscrambler_disable(s_rx_bitscrambler);
+        bitscrambler_free(s_rx_bitscrambler);
+        s_rx_bitscrambler = NULL;
+    }
+    return ret;
+}
+
+static void hb_la_input_stop_bitscrambler(void)
+{
+    if (s_rx_bitscrambler == NULL) {
+        return;
+    }
+    (void)bitscrambler_reset(s_rx_bitscrambler);
+    (void)bitscrambler_disable(s_rx_bitscrambler);
+    bitscrambler_free(s_rx_bitscrambler);
+    s_rx_bitscrambler = NULL;
+}
+
+static void hb_la_input_destroy_parlio(void)
+{
+    if (s_rx_delimiter != NULL) {
+        (void)parlio_del_rx_delimiter(s_rx_delimiter);
+        s_rx_delimiter = NULL;
+    }
+    if (s_rx_unit != NULL) {
+        (void)parlio_del_rx_unit(s_rx_unit);
+        s_rx_unit = NULL;
+    }
+}
+
+static esp_err_t hb_la_input_create_parlio(const hb_la_config_t *config)
+{
+    const bool use_external_clk =
+        config->rx_clock_mode == HB_LA_RX_CLOCK_EXTERNAL;
+    const parlio_sample_edge_t sample_edge =
+        config->rx_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ?
+        PARLIO_SAMPLE_EDGE_NEG : PARLIO_SAMPLE_EDGE_POS;
+    parlio_rx_unit_config_t rx_cfg = {
+        .trans_queue_depth = 4,
+        .max_recv_size = s_payload_bytes,
+        .dma_burst_size = 64,
+        .data_width = HB_LA_CHANNEL_COUNT,
+        .clk_src = use_external_clk ? PARLIO_CLK_SRC_EXTERNAL : PARLIO_CLK_SRC_DEFAULT,
+        .ext_clk_freq_hz = use_external_clk ? config->sample_rate_hz : 0,
+        .exp_clk_freq_hz = config->sample_rate_hz,
+        .clk_in_gpio_num = use_external_clk ? (gpio_num_t)config->rx_clk_gpio : GPIO_NUM_NC,
+        .clk_out_gpio_num = use_external_clk ? GPIO_NUM_NC : HB_LA_RX_CLK_OUT_GPIO,
+        .valid_gpio_num = GPIO_NUM_NC,
+        .flags = {
+            .free_clk = use_external_clk ? false : true,
+            .clk_gate_en = false,
+        },
+    };
+    for (uint32_t i = 0; i < PARLIO_RX_UNIT_MAX_DATA_WIDTH; i++) {
+        rx_cfg.data_gpio_nums[i] = GPIO_NUM_NC;
+    }
+    for (uint32_t i = 0; i < HB_LA_CHANNEL_COUNT; i++) {
+        rx_cfg.data_gpio_nums[i] = s_la_data_gpios[i];
+    }
+
+    esp_err_t ret = parlio_new_rx_unit(&rx_cfg, &s_rx_unit);
+    ESP_GOTO_ON_ERROR(ret, err, TAG, "new PARLIO RX unit failed");
+    if (!use_external_clk) {
+        ESP_GOTO_ON_ERROR(gpio_output_enable(HB_LA_RX_CLK_OUT_GPIO), err, TAG,
+                          "enable PARLIO RX clock GPIO failed");
+    }
+
+    parlio_rx_soft_delimiter_config_t delimiter_cfg = {
+        .sample_edge = sample_edge,
+        .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
+        .eof_data_len = HB_LA_RAW_BLOCK_BYTES,
+        .timeout_ticks = 0,
+    };
+    ESP_GOTO_ON_ERROR(parlio_new_rx_soft_delimiter(&delimiter_cfg,
+                                                  &s_rx_delimiter),
+                      err, TAG, "new PARLIO delimiter failed");
+
+    parlio_rx_event_callbacks_t callbacks = {
+        .on_partial_receive = hb_la_input_partial_cb,
+    };
+    ESP_GOTO_ON_ERROR(parlio_rx_unit_register_event_callbacks(s_rx_unit,
+                                                              &callbacks, NULL),
+                      err, TAG, "register PARLIO callback failed");
+    return ESP_OK;
+
+err:
+    hb_la_input_destroy_parlio();
+    return ret;
+}
+
+static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
+                                             const parlio_rx_event_data_t *edata,
+                                             void *user_data)
+{
+    (void)rx_unit;
+    (void)user_data;
+    BaseType_t hp_task_woken = pdFALSE;
+
+    if (!s_active) {
+        return false;
+    }
+    if (edata == NULL || edata->data == NULL || edata->recv_bytes == 0U) {
+        s_stats.raw_overflow++;
+        return false;
+    }
+
+    const uint32_t recv_bytes = (uint32_t)edata->recv_bytes;
+    s_stats.bytes_observed += recv_bytes;
+    s_stats.partial_callback_count++;
+    s_stats.partial_total_bytes += recv_bytes;
+    if (s_stats.partial_min_bytes == 0U || recv_bytes < s_stats.partial_min_bytes) {
+        s_stats.partial_min_bytes = recv_bytes;
+    }
+    if (recv_bytes > s_stats.partial_max_bytes) {
+        s_stats.partial_max_bytes = recv_bytes;
+    }
+
+    const uintptr_t data_addr = (uintptr_t)edata->data;
+    const uintptr_t data_end = data_addr + edata->recv_bytes;
+    const uintptr_t payload_addr = (uintptr_t)s_payload;
+    const uintptr_t payload_end = payload_addr + s_payload_bytes;
+    if (s_payload == NULL || s_payload_bytes == 0U || data_end < data_addr ||
+        data_addr < payload_addr || data_end > payload_end) {
+        s_stats.direct_edata_out_of_range_count++;
+    }
+
+    if (s_debug_capture_only) {
+        if (s_debug_capture_target_bytes == 0U ||
+            s_debug_capture_target_bytes > s_payload_bytes) {
+            s_debug_capture_target_bytes = HB_LA_RAW_BLOCK_BYTES;
+        }
+        if (s_stats.bytes_observed >= s_debug_capture_target_bytes) {
+            s_stop_requested = true;
+        }
+        return false;
+    }
+
+    if (!s_direct_origin_valid && s_payload != NULL && s_payload_bytes != 0U &&
+        data_addr >= payload_addr && data_addr < payload_end) {
+        const uint32_t origin_offset = (uint32_t)(data_addr - payload_addr);
+        uint32_t next_start = origin_offset;
+        if ((next_start % HB_LA_RAW_BLOCK_BYTES) != 0U) {
+            next_start = ((next_start / HB_LA_RAW_BLOCK_BYTES) + 1U) *
+                         HB_LA_RAW_BLOCK_BYTES;
+            if (next_start >= s_payload_bytes) {
+                next_start = 0U;
+            }
+        }
+        uint32_t next_end = next_start + HB_LA_RAW_BLOCK_BYTES;
+        if (next_end >= s_payload_bytes) {
+            next_end -= s_payload_bytes;
+        }
+        uint32_t first_distance =
+            (next_end + s_payload_bytes - origin_offset) % s_payload_bytes;
+        if (first_distance == 0U) {
+            first_distance = s_payload_bytes;
+        }
+        s_direct_origin_offset = origin_offset;
+        s_direct_next_block_idx = next_start / HB_LA_RAW_BLOCK_BYTES;
+        s_direct_next_block_byte = s_direct_warmup_bytes + first_distance;
+        s_direct_origin_valid = true;
+        s_stats.direct_origin_valid = 1U;
+        s_stats.direct_origin_offset = origin_offset;
+    }
+
+    while (s_direct_origin_valid &&
+           s_stats.bytes_observed >= s_direct_next_block_byte) {
+        if (hb_la_encoder_stop_requested()) {
+            s_stop_requested = true;
+            break;
+        }
+        const uint32_t completed = s_direct_completed_blocks;
+        const uint32_t encoded = hb_la_encoder_completed_blocks();
+        const uint32_t outstanding = completed - encoded;
+        if (outstanding >= HB_LA_RAW_BLOCK_COUNT) {
+            s_stats.direct_overwrite_risk_count++;
+            s_stats.raw_overflow++;
+            s_stop_requested = true;
+            break;
+        }
+
+        const uint32_t block_idx =
+            s_direct_next_block_idx < HB_LA_RAW_BLOCK_COUNT ?
+            s_direct_next_block_idx : 0U;
+        hb_la_raw_work_item_t item = {
+            .idx = block_idx,
+            .sequence = completed,
+            .data = s_payload + block_idx * HB_LA_RAW_BLOCK_BYTES,
+            .len = HB_LA_RAW_BLOCK_BYTES,
+        };
+        s_stats.direct_last_submit_offset = block_idx * HB_LA_RAW_BLOCK_BYTES;
+        if (!hb_la_encoder_submit_block_from_isr(&item, &hp_task_woken)) {
+            if (hb_la_encoder_stop_requested()) {
+                s_stop_requested = true;
+                break;
+            }
+            s_stats.raw_overflow++;
+            s_stop_requested = true;
+            break;
+        }
+
+        s_direct_completed_blocks = completed + 1U;
+        s_stats.direct_completed_blocks = s_direct_completed_blocks;
+        uint32_t queue_depth = s_direct_completed_blocks -
+                               hb_la_encoder_completed_blocks();
+        if (queue_depth > s_stats.raw_queue_high_watermark) {
+            s_stats.raw_queue_high_watermark = queue_depth;
+        }
+        s_direct_next_block_idx++;
+        if (s_direct_next_block_idx >= HB_LA_RAW_BLOCK_COUNT) {
+            s_direct_next_block_idx = 0U;
+        }
+        s_direct_next_block_byte += HB_LA_RAW_BLOCK_BYTES;
+    }
+
+    if (hb_la_encoder_stop_requested()) {
+        s_stop_requested = true;
+    }
+    return hp_task_woken == pdTRUE;
+}
+
+esp_err_t hb_la_input_init(void)
+{
+    return ESP_OK;
+}
+
+static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
+                                          bool debug_capture_only,
+                                          uint32_t debug_target_bytes)
+{
+    if (config == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint32_t sample_rate_hz = config->sample_rate_hz;
+    if (sample_rate_hz == 0U) {
+        sample_rate_hz = HB_LA_DEFAULT_SAMPLE_RATE_HZ;
+    }
+    hb_la_input_stop();
+    s_sample_rate_hz = sample_rate_hz;
+
+    const uint32_t payload_bytes = HB_LA_RAW_BLOCK_BYTES * HB_LA_RAW_BLOCK_COUNT;
+    if (s_payload == NULL) {
+        s_payload = heap_caps_aligned_calloc(HB_LA_CACHE_LINE_BYTES, 1,
+                                             payload_bytes,
+                                             MALLOC_CAP_INTERNAL |
+                                             MALLOC_CAP_DMA |
+                                             MALLOC_CAP_8BIT);
+        ESP_RETURN_ON_FALSE(s_payload != NULL, ESP_ERR_NO_MEM, TAG,
+                            "no internal PARLIO raw payload memory");
+        s_payload_bytes = payload_bytes;
+    } else {
+        memset(s_payload, 0, s_payload_bytes);
+    }
+
+    memset(&s_stats, 0, sizeof(s_stats));
+    s_direct_warmup_bytes = (uint64_t)s_payload_bytes *
+                            HB_LA_PRLE_DIRECT_WARMUP_RINGS;
+    s_direct_next_block_byte = 0ULL;
+    s_direct_next_block_idx = 0U;
+    s_direct_origin_offset = 0U;
+    s_direct_origin_valid = false;
+    s_direct_completed_blocks = 0U;
+    s_debug_capture_only = debug_capture_only;
+    s_debug_capture_target_bytes = 0U;
+    if (debug_capture_only) {
+        if (debug_target_bytes == 0U ||
+            debug_target_bytes > payload_bytes - HB_LA_RAW_BLOCK_BYTES) {
+            debug_target_bytes = HB_LA_RAW_BLOCK_BYTES;
+        }
+        debug_target_bytes &= ~(uint32_t)7U;
+        if (debug_target_bytes == 0U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_debug_capture_target_bytes = debug_target_bytes;
+    }
+    s_stop_requested = false;
+
+    ESP_RETURN_ON_ERROR(hb_la_input_create_parlio(config), TAG,
+                        "create PARLIO failed");
+    ESP_RETURN_ON_ERROR(hb_la_input_start_bitscrambler(config), TAG,
+                        "start BitScrambler failed");
+    ESP_RETURN_ON_ERROR(parlio_rx_unit_enable(s_rx_unit, true), TAG,
+                        "enable PARLIO RX failed");
+    ESP_RETURN_ON_ERROR(parlio_rx_soft_delimiter_start_stop(s_rx_unit,
+                                                            s_rx_delimiter,
+                                                            true),
+                        TAG, "start PARLIO delimiter failed");
+
+    parlio_receive_config_t recv_cfg = {
+        .delimiter = s_rx_delimiter,
+        .flags.partial_rx_en = true,
+        .flags.indirect_mount = false,
+    };
+    s_active = true;
+    esp_err_t ret = parlio_rx_unit_receive(s_rx_unit, s_payload,
+                                           s_payload_bytes, &recv_cfg);
+    if (ret != ESP_OK) {
+        s_active = false;
+        hb_la_input_stop();
+        return ret;
+    }
+    if (config->rx_clock_mode != HB_LA_RX_CLOCK_EXTERNAL) {
+        hb_la_input_force_rx_clk_output();
+    }
+    ESP_LOGI(TAG, "PARLIO RX started rate=%" PRIu32 " payload=%" PRIu32
+             " eof=%u clock=%s gpio=%" PRIu32 " edge=%s debug=%u target=%" PRIu32,
+             sample_rate_hz, s_payload_bytes, HB_LA_RAW_BLOCK_BYTES,
+             config->rx_clock_mode == HB_LA_RX_CLOCK_EXTERNAL ? "external" : "internal",
+             config->rx_clk_gpio,
+             config->rx_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ? "neg" : "pos",
+             debug_capture_only ? 1U : 0U, s_debug_capture_target_bytes);
+    return ESP_OK;
+}
+
+esp_err_t hb_la_input_start(const hb_la_config_t *config)
+{
+    return hb_la_input_start_common(config, false, 0U);
+}
+
+esp_err_t hb_la_input_debug_start(const hb_la_config_t *config,
+                                  uint32_t target_bytes)
+{
+    return hb_la_input_start_common(config, true, target_bytes);
+}
+
+void hb_la_input_stop(void)
+{
+    s_active = false;
+    if (s_rx_unit != NULL && s_rx_delimiter != NULL) {
+        (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter,
+                                                  false);
+    }
+    if (s_rx_unit != NULL) {
+        (void)parlio_rx_unit_disable(s_rx_unit);
+    }
+    hb_la_input_stop_bitscrambler();
+    hb_la_input_destroy_parlio();
+}
+
+void hb_la_input_release(void)
+{
+    hb_la_input_stop();
+    heap_caps_free(s_payload);
+    s_payload = NULL;
+    s_payload_bytes = 0U;
+}
+
+void hb_la_input_get_stats(hb_la_input_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    *stats = s_stats;
+    stats->stop_requested = s_stop_requested;
+}
+
+void hb_la_input_get_debug_capture_info(hbprobe_la_debug_capture_info_t *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    hb_la_input_stats_t stats = { 0 };
+    hb_la_input_get_stats(&stats);
+    memset(info, 0, sizeof(*info));
+    uint32_t requested_len = s_debug_capture_target_bytes;
+    if (requested_len == 0U || requested_len > s_payload_bytes) {
+        requested_len = s_payload_bytes;
+    }
+    uint32_t captured_len = requested_len;
+    if (stats.bytes_observed < captured_len) {
+        captured_len = (uint32_t)stats.bytes_observed;
+    }
+    info->magic = HBPROBE_LA_DEBUG_CAPTURE_MAGIC;
+    info->version = HB_LA_VERSION;
+    info->state = s_active ? 1U : 0U;
+    info->sample_rate_hz = s_sample_rate_hz;
+    info->requested_len = requested_len;
+    info->captured_len = captured_len;
+    info->captured = (s_payload != NULL && requested_len != 0U &&
+                      !s_active && stats.bytes_observed >= requested_len) ? 1U : 0U;
+    info->overflow = stats.raw_overflow;
+}
+
+uint32_t hb_la_input_read_debug_capture(uint32_t offset, uint8_t *dst,
+                                        uint32_t len)
+{
+    if (dst == NULL || len == 0U || s_payload == NULL ||
+        offset >= s_payload_bytes) {
+        return 0U;
+    }
+    uint32_t read_len = s_payload_bytes - offset;
+    if (read_len > len) {
+        read_len = len;
+    }
+    hb_la_input_msync_m2c(s_payload + offset, read_len);
+    memcpy(dst, s_payload + offset, read_len);
+    return read_len;
+}
+
+bool hb_la_input_stop_requested(void)
+{
+    return s_stop_requested;
+}

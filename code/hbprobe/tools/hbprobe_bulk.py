@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import zipfile
+from collections import Counter
 
 import usb.core
 import usb.util
@@ -228,7 +229,7 @@ LA_EP_IN_BENCH_MAGIC = 0x4C414550
 LA_EP_IN_BENCH_BLOCK_FMT = "<IHHQIIII"
 LA_EP_IN_BENCH_BLOCK_MAGIC = 0x42495045
 LA_EP_IN_BENCH_BLOCK_MAGIC_BYTES = struct.pack("<I", LA_EP_IN_BENCH_BLOCK_MAGIC)
-LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 260) + ("Q" * 12)
+LA_PRLE_BENCH_FMT = "<IHH" + ("I" * 263) + ("Q" * 12)
 LA_PRLE_BENCH_MAGIC = 0x4C415052
 LA_PRLE_CHANNEL_MAP_FMT = "<IHH" + ("I" * 11) + "16B16B"
 LA_PRLE_CHANNEL_MAP_MAGIC = 0x504D414C
@@ -258,6 +259,8 @@ LA_PRLE_BENCH_KEYS = (
     "direct_mode", "direct_payload_bytes", "direct_block_bytes",
     "direct_block_count", "direct_completed_blocks", "direct_encoded_blocks",
     "direct_overwrite_risk_count", "direct_edata_out_of_range_count",
+    "direct_origin_valid", "direct_origin_offset",
+    "direct_last_submit_offset",
     "dma2d_write_count", "dma2d_write_avg_us", "dma2d_write_max_us",
     "dma2d_last_error",
     "partial_callback_count", "partial_min_bytes",
@@ -2207,6 +2210,82 @@ def decode_la_prle_block_header(raw):
     return header
 
 
+def read_prle_psram_blocks(dev, status, timeout_ms=None):
+    header_size = struct.calcsize(LA_PRLE_BLOCK_HEADER_FMT)
+    block_bytes = int(status.get("psram_block_bytes") or LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE)
+    block_count = int(status.get("psram_block_count") or 0)
+    finalized = int(status.get("psram_block_finalized_count") or 0)
+    ready = int(status.get("psram_block_ready_count") or 0)
+    target_blocks = min(max(finalized, ready), block_count) if block_count else max(finalized, ready)
+    blocks_by_sequence = {}
+    stats = {
+        "requested_blocks": int(target_blocks),
+        "read_blocks": 0,
+        "bad_headers": 0,
+        "invalid_lengths": 0,
+        "short_blocks": 0,
+        "duplicate_sequences": 0,
+        "sequence_errors": 0,
+        "missing_sequences": 0,
+        "bytes": 0,
+        "payload_bytes": 0,
+        "first_sequence": None,
+        "last_sequence": None,
+    }
+    if block_bytes <= 0 or target_blocks <= 0:
+        return blocks_by_sequence, stats
+
+    for physical_block in range(target_blocks):
+        offset = physical_block * block_bytes
+        header_raw = ctrl_la_prle_bench_read(dev, offset, header_size, timeout_ms)
+        if len(header_raw) < header_size:
+            stats["short_blocks"] += 1
+            continue
+        try:
+            header = decode_la_prle_block_header(header_raw)
+        except RuntimeError:
+            stats["bad_headers"] += 1
+            continue
+        header_bytes = int(header["header_bytes"])
+        payload_bytes = int(header["payload_bytes"])
+        logical_len = header_bytes + payload_bytes
+        if (header_bytes < header_size or
+                int(header["block_bytes"]) < header_bytes or
+                payload_bytes > int(header["block_bytes"]) - header_bytes or
+                logical_len <= header_bytes):
+            stats["invalid_lengths"] += 1
+            continue
+        block = ctrl_la_prle_bench_read(dev, offset, logical_len, timeout_ms)
+        if len(block) < logical_len:
+            stats["short_blocks"] += 1
+            continue
+        sequence = int(header["sequence"])
+        if sequence in blocks_by_sequence:
+            stats["duplicate_sequences"] += 1
+        blocks_by_sequence[sequence] = bytes(block)
+        stats["read_blocks"] += 1
+        stats["bytes"] += len(block)
+        stats["payload_bytes"] += payload_bytes
+
+    sequences = sorted(blocks_by_sequence)
+    if sequences:
+        stats["first_sequence"] = int(sequences[0])
+        stats["last_sequence"] = int(sequences[-1])
+        expected = 0
+        missing = 0
+        sequence_errors = 0
+        for sequence in sequences:
+            if sequence != expected:
+                sequence_errors += 1
+                if sequence > expected:
+                    missing += sequence - expected
+                expected = sequence
+            expected += 1
+        stats["sequence_errors"] = int(sequence_errors)
+        stats["missing_sequences"] = int(missing)
+    return blocks_by_sequence, stats
+
+
 def decode_varint_u32(data, offset, end):
     value = 0
     shift = 0
@@ -2554,7 +2633,8 @@ def ctrl_la_debug_capture_info(dev):
 
 def ctrl_la_debug_capture_read(dev, offset, length):
     return bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_DEBUG_CAPTURE_READ,
-                                   offset & 0xFFFF, length & 0xFFFF, length))
+                                   (offset >> 16) & 0xFFFF,
+                                   offset & 0xFFFF, length))
 
 
 def ctrl_la_loopback_set(dev, enabled, value_mask):
@@ -2818,10 +2898,36 @@ def write_decoded_samples(samples, output_path):
             f.write(text)
 
 
+def decode_la_reordered_block_with_offset(raw, offset):
+    offset = int(offset)
+    if offset < 0 or offset >= 8:
+        raise ValueError("--raw-byte-offset must be 0..7")
+    view = raw[offset:]
+    view = view[:len(view) & ~7]
+    return decode_la_reordered_block(view)
+
+
+def best_static_debug_byte_offset(raw, expected, compare_mask):
+    best = None
+    for offset in range(8):
+        samples = decode_la_reordered_block_with_offset(raw, offset)
+        result = compare_la_static_mask(samples, expected, compare_mask)
+        bad = 0
+        if not result["ok"]:
+            bad = sum(1 for sample in samples
+                      if (sample & compare_mask) != (expected & compare_mask))
+        candidate = (bad, offset, len(samples))
+        if best is None or candidate < best:
+            best = candidate
+    return best[1]
+
+
 def la_debug_reorder_capture(args):
     dev = find_device(INTERFACE_LA, claim=False, configure=False)
     try:
         ctrl_la_debug_capture_clear(dev)
+        ctrl_la_raw_mem_set_clock(dev, args.rx_clock, args.rx_clk_gpio,
+                                  args.rx_sample_edge)
         ctrl_la_debug_capture_start(dev, args.sample_rate_hz)
         deadline = time.perf_counter() + args.timeout_ms / 1000.0
         info = ctrl_la_debug_capture_info(dev)
@@ -2832,7 +2938,13 @@ def la_debug_reorder_capture(args):
             raise RuntimeError(f"LA debug capture timed out: {info}")
 
         raw = read_la_debug_capture(dev, info["captured_len"], args.control_chunk_size)
-        samples = decode_la_reordered_block(raw)
+        byte_offset = int(args.raw_byte_offset)
+        if args.auto_byte_offset:
+            if args.expected_static_mask is None:
+                raise RuntimeError("--auto-byte-offset requires --expected-static-mask")
+            byte_offset = best_static_debug_byte_offset(
+                raw, args.expected_static_mask, args.compare_mask)
+        samples = decode_la_reordered_block_with_offset(raw, byte_offset)
 
         if args.raw_output:
             with open(args.raw_output, "wb") as f:
@@ -2841,6 +2953,7 @@ def la_debug_reorder_capture(args):
             write_decoded_samples(samples, args.decoded_output)
 
         print(f"capture info: {info}")
+        print(f"raw byte offset: {byte_offset}")
         print(f"decoded samples: {len(samples)}")
         preview = samples[:args.preview_samples]
         if preview:
@@ -3525,14 +3638,17 @@ def la_parlio_rle_psram_bench(args):
         raise SystemExit("--fake-usb-stream and --stream-usb are mutually exclusive")
     if args.stream_after_stop and not args.stream_usb:
         raise SystemExit("--stream-after-stop requires --stream-usb")
-    if (args.prle_output or args.sr_output) and not args.stream_usb:
-        raise SystemExit("--prle-output/--sr-output for this command require --stream-usb")
-    if args.validate_prle_continuity and not args.stream_usb:
-        raise SystemExit("--validate-prle-continuity requires --stream-usb")
-    if args.infer_gray_map and not args.stream_usb:
-        raise SystemExit("--infer-gray-map requires --stream-usb")
-    if trigger_window_requested(args) and not args.stream_usb:
-        raise SystemExit("--trigger pc/gpio sample search for PRLE requires --stream-usb")
+    host_prle_source_requested = bool(args.stream_usb or args.psram_readback)
+    if (args.prle_output or args.sr_output) and not host_prle_source_requested:
+        raise SystemExit(
+            "--prle-output/--sr-output for this command require "
+            "--stream-usb or --psram-readback")
+    if args.validate_prle_continuity and not host_prle_source_requested:
+        raise SystemExit("--validate-prle-continuity requires --stream-usb or --psram-readback")
+    if args.infer_gray_map and not host_prle_source_requested:
+        raise SystemExit("--infer-gray-map requires --stream-usb or --psram-readback")
+    if trigger_window_requested(args) and not host_prle_source_requested:
+        raise SystemExit("--trigger pc/gpio sample search for PRLE requires --stream-usb or --psram-readback")
     if (args.prle_async_stream and
             int(args.stream_chunk_size) == LA_PRLE_DEFAULT_STREAM_CHUNK_SIZE):
         args.stream_chunk_size = LA_PRLE_ASYNC_SAFE_STREAM_CHUNK_SIZE
@@ -3612,8 +3728,10 @@ def la_parlio_rle_psram_bench(args):
     prle_decode_info = None
     prle_continuity_info = None
     prle_continuity_frame_errors = None
+    prle_counter_ber_info = None
     prle_gray_map_info = None
     prle_trigger_info = None
+    prle_psram_readback_stats = None
     prle_output_path = args.prle_output or ""
     sr_output_path = args.sr_output or ""
     async_reader = None
@@ -3843,6 +3961,12 @@ def la_parlio_rle_psram_bench(args):
                     bit_mask=counter_mask,
                     max_repeat=max(1, int(args.counter_max_repeat)),
                 )
+                prle_counter_ber_info = validate_counter_ber_words(
+                    words,
+                    args.counter_kind,
+                    discard_samples=max(0, int(args.discard_samples)),
+                    bit_mask=counter_mask,
+                )
                 prle_continuity_frame_errors = annotate_prle_continuity_errors(
                     prle_continuity_info,
                     prle_decode_info.get("frame_infos", []) if prle_decode_info else [],
@@ -3855,6 +3979,163 @@ def la_parlio_rle_psram_bench(args):
                     discard_samples=max(0, int(args.discard_samples)),
                     max_samples=max(64, int(args.infer_gray_map_samples)),
                 )
+
+    if args.psram_readback:
+        readback_blocks, prle_psram_readback_stats = read_prle_psram_blocks(
+            dev, status, args.timeout_ms)
+        print(
+            "prle-psram-readback:",
+            f"blocks={prle_psram_readback_stats['read_blocks']}/"
+            f"{prle_psram_readback_stats['requested_blocks']}",
+            f"bytes={prle_psram_readback_stats['bytes']}",
+            f"payload={prle_psram_readback_stats['payload_bytes']}",
+            f"bad_headers={prle_psram_readback_stats['bad_headers']}",
+            f"invalid_lengths={prle_psram_readback_stats['invalid_lengths']}",
+            f"short_blocks={prle_psram_readback_stats['short_blocks']}",
+            f"duplicates={prle_psram_readback_stats['duplicate_sequences']}",
+            f"seq={prle_psram_readback_stats['first_sequence']}.."
+            f"{prle_psram_readback_stats['last_sequence']}",
+            f"seq_errors={prle_psram_readback_stats['sequence_errors']}",
+            f"missing={prle_psram_readback_stats['missing_sequences']}",
+        )
+        if args.prle_output and readback_blocks:
+            prle_output_path = write_prle_raw_blocks(
+                args.prle_output, readback_blocks)
+            print("prle-psram-readback-file:", f"prle={prle_output_path}")
+
+        readback_logic = None
+        readback_decode_info = None
+        if (readback_blocks and
+                (args.sr_output or args.validate_prle_continuity or
+                 args.infer_gray_map or trigger_window_requested(args))):
+            readback_logic, readback_decode_info = decode_prle_blocks_to_sigrok_logic(
+                readback_blocks,
+                strict=not args.infer_gray_map,
+                channel_map=prle_channel_map)
+            print(
+                "prle-readback-decode:",
+                f"blocks={readback_decode_info['blocks']}",
+                f"frames={readback_decode_info['frames']}",
+                f"samples={readback_decode_info['samples']}",
+                f"sample_rate={readback_decode_info['sample_rate_hz']}",
+                f"frame_seq_errors={len(readback_decode_info.get('frame_sequence_errors', []))}",
+                f"sr_output={sr_output_path}",
+                f"prle_output={prle_output_path}",
+            )
+            frame_infos = readback_decode_info.get("frame_infos", [])
+            if frame_infos:
+                preview_frames = frame_infos[:8]
+                frame_text = ";".join(
+                    "seq={frame_sequence} block={block_sequence}:{block_idx} "
+                    "samples={sample_base}-{sample_end} count={sample_count} "
+                    "obs={bytes_observed} raw={raw_bytes_encoded} "
+                    "first=0x{first_word:04x} last=0x{last_word:04x}".format(
+                        **dict(info,
+                               first_word=int(info.get("first_word") or 0),
+                               last_word=int(info.get("last_word") or 0)))
+                    for info in preview_frames)
+                print("prle-readback-frame-map:", frame_text)
+
+        if readback_logic is not None and args.sr_output:
+            sample_rate = (readback_decode_info["sample_rate_hz"] or
+                           int(args.sample_rate_hz))
+            sr_output_path = write_sigrok_sr(args.sr_output, readback_logic,
+                                             sample_rate, 16)
+            rc = run_sigrok_decoder(sr_output_path, args.sigrok_decode)
+            if rc:
+                raise SystemExit(rc)
+
+        if (readback_logic is not None and
+                (args.validate_prle_continuity or args.infer_gray_map or
+                 trigger_window_requested(args))):
+            readback_words = list(iter_sigrok_logic_words(readback_logic))
+            if trigger_window_requested(args):
+                trigger_base = sr_output_path or prle_output_path or (
+                    f"capture/prle_psram_trigger_ch{args.trigger_channel}_"
+                    f"{int(args.sample_rate_hz) // 1000}k_"
+                    f"{time.strftime('%Y%m%d_%H%M%S')}.prle"
+                )
+                prle_trigger_info = write_trigger_window_outputs_from_words(
+                    readback_words,
+                    status,
+                    args,
+                    waveform_output_path(trigger_base),
+                    "prle-psram-readback",
+                    sample_offset=0,
+                )
+                status["host_trigger_info"] = prle_trigger_info
+            if args.validate_prle_continuity:
+                counter_mask = resolve_counter_mask(args, prle_channel_map)
+                prle_continuity_info = validate_prle_continuity_words(
+                    readback_words,
+                    args.counter_kind,
+                    discard_samples=max(0, int(args.discard_samples)),
+                    bit_mask=counter_mask,
+                    max_repeat=max(1, int(args.counter_max_repeat)),
+                )
+                prle_counter_ber_info = validate_counter_ber_words(
+                    readback_words,
+                    args.counter_kind,
+                    discard_samples=max(0, int(args.discard_samples)),
+                    bit_mask=counter_mask,
+                )
+                prle_continuity_frame_errors = annotate_prle_continuity_errors(
+                    prle_continuity_info,
+                    readback_decode_info.get("frame_infos", []) if readback_decode_info else [],
+                )
+                print(
+                    "prle-continuity:",
+                    f"kind={prle_continuity_info['kind']}",
+                    f"ok={int(prle_continuity_info['ok'])}",
+                    f"mask=0x{int(prle_continuity_info.get('bit_mask', 0xffff)):04x}",
+                    f"low_contiguous={int(bool(prle_continuity_info.get('low_contiguous')))}",
+                    f"width={int(prle_continuity_info.get('low_contiguous_width') or 0)}",
+                    f"max_repeat={int(prle_continuity_info.get('max_repeat') or 1)}",
+                    f"samples={prle_continuity_info['total_samples']}",
+                    f"checked={prle_continuity_info['checked_samples']}",
+                    f"bad={prle_continuity_info['bad_count']}",
+                    f"duplicates={prle_continuity_info['duplicate_count']}",
+                    f"jumps={prle_continuity_info['jump_count']}",
+                    f"gray_hamming_bad={prle_continuity_info['gray_hamming_bad_count']}",
+                    f"binary_step_bad={prle_continuity_info.get('binary_step_bad_count', 0)}",
+                    f"transition_mask=0x{prle_continuity_info['transition_mask']:04x}",
+                    f"missing_required=0x{prle_continuity_info['missing_required_transition_mask']:04x}",
+                    f"masked_moved={int(bool(prle_continuity_info.get('all_masked_channels_moved')))}",
+                    f"preview={','.join(prle_continuity_info['preview_hex'][:8])}",
+                )
+                if prle_continuity_frame_errors:
+                    print("prle-continuity-frame-errors:",
+                          prle_continuity_frame_errors[:8])
+                print(
+                    "prle-ber:",
+                    f"kind={prle_counter_ber_info['kind']}",
+                    f"ok={int(prle_counter_ber_info['ok'])}",
+                    f"mask=0x{int(prle_counter_ber_info['bit_mask']):04x}",
+                    f"phase=0x{int(prle_counter_ber_info['phase']):04x}",
+                    f"phase_support={prle_counter_ber_info['phase_support_count']}/"
+                    f"{prle_counter_ber_info['phase_probe_count']}",
+                    f"samples={prle_counter_ber_info['checked_samples']}",
+                    f"sample_errors={prle_counter_ber_info['sample_error_count']}",
+                    f"bit_errors={prle_counter_ber_info['bit_error_count']}/"
+                    f"{prle_counter_ber_info['total_bits']}",
+                    f"ber={prle_counter_ber_info['bit_error_rate']:.3e}",
+                    f"ber_ppm={prle_counter_ber_info['bit_error_rate_ppm']}",
+                )
+                if prle_counter_ber_info.get("errors"):
+                    print("prle-ber-first-errors:",
+                          prle_counter_ber_info["errors"][:8])
+                status["host_prle_continuity"] = prle_continuity_info
+                status["host_prle_counter_ber"] = prle_counter_ber_info
+            if args.infer_gray_map:
+                if args.counter_kind != "gray16":
+                    raise SystemExit("--infer-gray-map currently requires --counter-kind gray16")
+                prle_gray_map_info = infer_gray16_bit_map(
+                    readback_words,
+                    discard_samples=max(0, int(args.discard_samples)),
+                    max_samples=max(64, int(args.infer_gray_map_samples)),
+                )
+                status["host_prle_gray_map"] = prle_gray_map_info
+        status["host_prle_psram_readback"] = prle_psram_readback_stats
 
     status["host_prle_channel_map"] = prle_channel_map
     print("la-parlio-rle-psram-stop:", status)
@@ -3881,6 +4162,9 @@ def la_parlio_rle_psram_bench(args):
         f"{status.get('direct_encoded_blocks')}",
         f"overwrite_risk={status.get('direct_overwrite_risk_count')}",
         f"edata_oor={status.get('direct_edata_out_of_range_count')}",
+        f"origin={status.get('direct_origin_valid')}:"
+        f"{status.get('direct_origin_offset')}",
+        f"last_submit={status.get('direct_last_submit_offset')}",
         f"dma2d_count={status.get('dma2d_write_count')}",
         f"dma2d_avg/max={status.get('dma2d_write_avg_us')}/"
         f"{status.get('dma2d_write_max_us')}us",
@@ -4238,6 +4522,26 @@ def la_parlio_rle_psram_bench(args):
                 print("prle-continuity-frame-errors:",
                       prle_continuity_frame_errors[:8])
             status["host_prle_continuity"] = prle_continuity_info
+        if prle_counter_ber_info is not None:
+            print(
+                "prle-ber:",
+                f"kind={prle_counter_ber_info['kind']}",
+                f"ok={int(prle_counter_ber_info['ok'])}",
+                f"mask=0x{int(prle_counter_ber_info['bit_mask']):04x}",
+                f"phase=0x{int(prle_counter_ber_info['phase']):04x}",
+                f"phase_support={prle_counter_ber_info['phase_support_count']}/"
+                f"{prle_counter_ber_info['phase_probe_count']}",
+                f"samples={prle_counter_ber_info['checked_samples']}",
+                f"sample_errors={prle_counter_ber_info['sample_error_count']}",
+                f"bit_errors={prle_counter_ber_info['bit_error_count']}/"
+                f"{prle_counter_ber_info['total_bits']}",
+                f"ber={prle_counter_ber_info['bit_error_rate']:.3e}",
+                f"ber_ppm={prle_counter_ber_info['bit_error_rate_ppm']}",
+            )
+            if prle_counter_ber_info.get("errors"):
+                print("prle-ber-first-errors:",
+                      prle_counter_ber_info["errors"][:8])
+            status["host_prle_counter_ber"] = prle_counter_ber_info
         if prle_gray_map_info is not None:
             expected_to_observed = ",".join(
                 str(bit) if bit >= 0 else "-"
@@ -5634,6 +5938,102 @@ def validate_counter_words(words, kind, discard_samples=16, max_reported_errors=
         "errors": errors,
         "ok": bool(low_contiguous) and bad_count == 0 and
               missing_required_mask == 0 and checked > 0,
+    }
+
+
+def validate_counter_ber_words(words, kind, discard_samples=16,
+                               max_reported_errors=16, bit_mask=0xFFFF,
+                               phase_probe_samples=65536):
+    if kind not in ("counter16", "gray16"):
+        raise ValueError(f"unsupported counter BER kind: {kind}")
+    bit_mask &= 0xFFFF
+    if bit_mask == 0:
+        bit_mask = 0xFFFF
+    if kind == "gray16" and bit_mask != 0xFFFF:
+        raise ValueError("masked gray16 BER validation is not supported")
+    low_width = low_contiguous_mask_width(bit_mask)
+    if low_width is None:
+        raise ValueError("counter BER validation requires a low-contiguous bit mask")
+    counter_mask = (1 << low_width) - 1
+    bit_count = bit_mask.bit_count()
+
+    checked_words = []
+    for sample_index, word in enumerate(words):
+        if sample_index < discard_samples:
+            continue
+        checked_words.append((sample_index, word & bit_mask))
+
+    if not checked_words:
+        return {
+            "kind": kind,
+            "bit_mask": bit_mask,
+            "discard_samples": int(discard_samples),
+            "checked_samples": 0,
+            "sample_error_count": 0,
+            "bit_error_count": 0,
+            "total_bits": 0,
+            "bit_error_rate": 0.0,
+            "bit_error_rate_ppm": 0,
+            "sample_error_rate_ppm": 0,
+            "phase": 0,
+            "phase_support_count": 0,
+            "phase_probe_count": 0,
+            "errors": [],
+            "ok": False,
+        }
+
+    phase_votes = Counter()
+    probe_count = min(len(checked_words), max(1, int(phase_probe_samples)))
+    for rel_index, (_, word) in enumerate(checked_words[:probe_count]):
+        observed_binary = gray16_to_binary(word) if kind == "gray16" else word
+        phase_votes[(observed_binary - rel_index) & counter_mask] += 1
+    phase, phase_support = phase_votes.most_common(1)[0]
+
+    sample_errors = 0
+    bit_errors = 0
+    errors = []
+    preview = []
+    for rel_index, (sample_index, word) in enumerate(checked_words):
+        counter_value = (phase + rel_index) & counter_mask
+        expected = (binary_to_gray16(counter_value)
+                    if kind == "gray16" else counter_value) & bit_mask
+        diff = (word ^ expected) & bit_mask
+        if len(preview) < 16:
+            preview.append(word)
+        if diff:
+            sample_errors += 1
+            diff_bits = diff.bit_count()
+            bit_errors += diff_bits
+            if len(errors) < max_reported_errors:
+                errors.append({
+                    "sample_index": int(sample_index),
+                    "relative_index": int(rel_index),
+                    "expected": int(expected),
+                    "actual": int(word),
+                    "xor": int(diff),
+                    "bit_errors": int(diff_bits),
+                })
+
+    checked = len(checked_words)
+    total_bits = checked * bit_count
+    ber = float(bit_errors) / float(total_bits) if total_bits else 0.0
+    return {
+        "kind": kind,
+        "bit_mask": bit_mask,
+        "discard_samples": int(discard_samples),
+        "checked_samples": int(checked),
+        "sample_error_count": int(sample_errors),
+        "bit_error_count": int(bit_errors),
+        "total_bits": int(total_bits),
+        "bit_error_rate": ber,
+        "bit_error_rate_ppm": int((bit_errors * 1000000) / total_bits) if total_bits else 0,
+        "sample_error_rate_ppm": int((sample_errors * 1000000) / checked) if checked else 0,
+        "phase": int(phase),
+        "phase_support_count": int(phase_support),
+        "phase_probe_count": int(probe_count),
+        "preview_hex": [f"0x{value:04x}" for value in preview],
+        "errors": errors,
+        "ok": bool(checked > 0 and bit_errors == 0),
     }
 
 
@@ -8486,6 +8886,10 @@ def main():
                         help="maximum per-channel validation error percentage")
     parser.add_argument("--control-chunk-size", type=int, default=1024,
                         help="control transfer chunk size for LA debug capture readback")
+    parser.add_argument("--raw-byte-offset", type=int, default=0,
+                        help="0..7 byte offset used when decoding LA debug raw output")
+    parser.add_argument("--auto-byte-offset", action="store_true",
+                        help="for static LA debug checks, scan 0..7 byte offsets and use the best match")
     parser.add_argument("--raw-output",
                         help="write raw BitScrambler output block to this file for la-debug-reorder")
     parser.add_argument("--decoded-output",
@@ -8537,6 +8941,8 @@ def main():
                         help="for la-parlio-rle-psram-bench, consume finalized PRLE PSRAM blocks without EP IN xfer")
     parser.add_argument("--stream-after-stop", action="store_true",
                         help="for PRLE bounded-full tests, start LA EP IN drain only after capture stops")
+    parser.add_argument("--psram-readback", action="store_true",
+                        help="for la-parlio-rle-psram-bench, read finalized PRLE PSRAM blocks over EP0 after capture stops")
     parser.add_argument("--stream-ep-count", type=int, choices=(1, 2), default=2,
                         help="LA EP IN count used by PRLE USB stream")
     parser.add_argument("--stream-chunk-size", type=int,

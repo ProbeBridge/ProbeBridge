@@ -894,6 +894,9 @@ typedef struct __attribute__((packed)) {
     uint32_t direct_encoded_blocks;
     uint32_t direct_overwrite_risk_count;
     uint32_t direct_edata_out_of_range_count;
+    uint32_t direct_origin_valid;
+    uint32_t direct_origin_offset;
+    uint32_t direct_last_submit_offset;
     uint32_t dma2d_write_count;
     uint32_t dma2d_write_avg_us;
     uint32_t dma2d_write_max_us;
