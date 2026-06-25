@@ -794,6 +794,8 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_status(rhport, request);
     case HBPROBE_REQ_LA_RESET:
         (void)hbprobe_la_stop();
+        hb_la_parlio_raw_debug_stop();
+        hb_la_bs_verify_stop();
         hb_la_input_release();
         hb_la_encoder_release_capture();
         heap_caps_free(s_synthetic_raw);
@@ -848,6 +850,82 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         s_last_error = (uint32_t)ret;
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }
+    case HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_CONFIG: {
+        uint32_t selector = (request->wValue >> 12) & 0x0FU;
+        uint32_t value = ((uint32_t)(request->wValue & 0x0FFFU) << 16) |
+                         request->wIndex;
+        esp_err_t ret = hb_la_parlio_raw_debug_config(selector, value);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_START: {
+        if (s_active) {
+            (void)hbprobe_la_stop();
+        }
+        hb_la_bs_verify_stop();
+        hb_la_input_release();
+        hb_la_encoder_release_capture();
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) |
+                                  request->wIndex;
+        esp_err_t ret = hb_la_parlio_raw_debug_start(sample_rate_hz);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_INFO: {
+        static hbprobe_la_parlio_raw_debug_info_t info;
+        hb_la_parlio_raw_debug_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+    case HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_READ: {
+        uint32_t offset = ((uint32_t)request->wValue << 16) | request->wIndex;
+        uint32_t length = request->wLength;
+        if (length > sizeof(s_read_bounce)) {
+            length = sizeof(s_read_bounce);
+        }
+        length = hb_la_parlio_raw_debug_read(offset, s_read_bounce, length);
+        return tud_control_xfer(rhport, request, s_read_bounce, (uint16_t)length);
+    }
+    case HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_CLEAR:
+        hb_la_parlio_raw_debug_stop();
+        return tud_control_status(rhport, request);
+    case HBPROBE_REQ_LA_BS_VERIFY_CONFIG: {
+        uint32_t selector = (request->wValue >> 12) & 0x0FU;
+        uint32_t value = ((uint32_t)(request->wValue & 0x0FFFU) << 16) |
+                         request->wIndex;
+        esp_err_t ret = hb_la_bs_verify_config(selector, value);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_BS_VERIFY_START: {
+        if (s_active) {
+            (void)hbprobe_la_stop();
+        }
+        hb_la_parlio_raw_debug_stop();
+        hb_la_input_release();
+        hb_la_encoder_release_capture();
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) |
+                                  request->wIndex;
+        esp_err_t ret = hb_la_bs_verify_start(sample_rate_hz);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_BS_VERIFY_INFO: {
+        static hbprobe_la_bs_verify_info_t info;
+        hb_la_bs_verify_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+    case HBPROBE_REQ_LA_BS_VERIFY_READ: {
+        uint32_t offset = ((uint32_t)request->wValue << 16) | request->wIndex;
+        uint32_t length = request->wLength;
+        if (length > sizeof(s_read_bounce)) {
+            length = sizeof(s_read_bounce);
+        }
+        length = hb_la_bs_verify_read(offset, s_read_bounce, length);
+        return tud_control_xfer(rhport, request, s_read_bounce, (uint16_t)length);
+    }
+    case HBPROBE_REQ_LA_BS_VERIFY_CLEAR:
+        hb_la_bs_verify_stop();
+        return tud_control_status(rhport, request);
     case HBPROBE_REQ_LA_PRLE_BENCH_STATUS: {
         static hbprobe_la_prle_bench_info_t info;
         hb_la_input_stats_t input = { 0 };

@@ -132,6 +132,19 @@ void hb_la_input_get_debug_capture_info(hbprobe_la_debug_capture_info_t *info);
 uint32_t hb_la_input_read_debug_capture(uint32_t offset, uint8_t *dst,
                                         uint32_t len);
 
+esp_err_t hb_la_parlio_raw_debug_config(uint32_t selector, uint32_t value);
+esp_err_t hb_la_parlio_raw_debug_start(uint32_t sample_rate_hz);
+void hb_la_parlio_raw_debug_stop(void);
+void hb_la_parlio_raw_debug_get_info(hbprobe_la_parlio_raw_debug_info_t *info);
+uint32_t hb_la_parlio_raw_debug_read(uint32_t offset, uint8_t *dst,
+                                     uint32_t len);
+
+esp_err_t hb_la_bs_verify_config(uint32_t selector, uint32_t value);
+esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz);
+void hb_la_bs_verify_stop(void);
+void hb_la_bs_verify_get_info(hbprobe_la_bs_verify_info_t *info);
+uint32_t hb_la_bs_verify_read(uint32_t offset, uint8_t *dst, uint32_t len);
+
 esp_err_t hb_la_encoder_init(void);
 esp_err_t hb_la_encoder_config(const hb_la_config_t *config);
 esp_err_t hb_la_encoder_start(const hb_la_config_t *config);

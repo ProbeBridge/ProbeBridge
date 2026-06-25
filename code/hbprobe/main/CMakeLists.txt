@@ -6,6 +6,8 @@ idf_component_register(
         "hbprobe_dedicated_io.c"
         "hb_la_encoder.c"
         "hb_la_input.c"
+        "hb_la_bs_verify.c"
+        "hb_la_parlio_raw_debug.c"
         "hbprobe_la.c"
         "hbprobe_profile.c"
         "hbprobe_swo.c"

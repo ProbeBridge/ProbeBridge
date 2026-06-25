@@ -106,6 +106,16 @@
 #define HBPROBE_REQ_LA_PRLE_STREAM_STOP              0x67
 #define HBPROBE_REQ_LA_RAW_MEM_SET_CLOCK             0x68
 #define HBPROBE_REQ_LA_PRLE_CHANNEL_MAP              0x69
+#define HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_CONFIG       0x6A
+#define HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_START        0x6B
+#define HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_INFO         0x6C
+#define HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_READ         0x6D
+#define HBPROBE_REQ_LA_PARLIO_RAW_DEBUG_CLEAR        0x6E
+#define HBPROBE_REQ_LA_BS_VERIFY_CONFIG              0x6F
+#define HBPROBE_REQ_LA_BS_VERIFY_START               0x70
+#define HBPROBE_REQ_LA_BS_VERIFY_INFO                0x71
+#define HBPROBE_REQ_LA_BS_VERIFY_READ                0x72
+#define HBPROBE_REQ_LA_BS_VERIFY_CLEAR               0x73
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -600,6 +610,61 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_debug_capture_info_t;
 
 #define HBPROBE_LA_DEBUG_CAPTURE_MAGIC 0x4C414442u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t sample_rate_hz;
+    uint32_t requested_samples;
+    uint32_t captured_samples;
+    uint32_t captured_bytes;
+    uint32_t done;
+    uint32_t overflow;
+    uint32_t last_error;
+    uint32_t rx_clk_gpio;
+    uint32_t sample_edge;
+    uint32_t data_width;
+    uint32_t buffer_bytes;
+} hbprobe_la_parlio_raw_debug_info_t;
+
+#define HBPROBE_LA_PARLIO_RAW_DEBUG_MAGIC 0x4C415244u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t sample_rate_hz;
+    uint32_t requested_samples;
+    uint32_t captured_samples;
+    uint32_t captured_bytes;
+    uint32_t done;
+    uint32_t overflow;
+    uint32_t stop_requested;
+    uint32_t last_error;
+    uint32_t rx_clk_gpio;
+    uint32_t sample_edge;
+    uint32_t data_width;
+    uint32_t buffer_bytes;
+    uint32_t bytes_observed;
+    uint32_t partial_callback_count;
+    uint32_t partial_min_bytes;
+    uint32_t partial_max_bytes;
+    uint32_t requested_enabled_mask;
+    uint32_t requested_raw_mask;
+    uint32_t resolved_enabled_mask;
+    uint32_t resolved_raw_mask;
+    uint32_t valid_logical_mask;
+    uint32_t padding_logical_mask;
+    uint32_t active_channels;
+    uint32_t raw_pair_mask;
+    uint32_t map_version;
+    uint32_t map_error;
+    uint8_t logical_to_physical[16];
+    uint8_t physical_to_logical[16];
+} hbprobe_la_bs_verify_info_t;
+
+#define HBPROBE_LA_BS_VERIFY_MAGIC 0x4C425356u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
