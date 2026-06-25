@@ -15,6 +15,10 @@ static parallel_tx_t *irq_ctx;
 #define PARALLEL_TX_DRIVE_STRENGTH GPIO_DRIVE_STRENGTH_2MA
 #endif
 
+#ifndef PARALLEL_TX_SLEW_RATE
+#define PARALLEL_TX_SLEW_RATE GPIO_SLEW_RATE_SLOW
+#endif
+
 static uint16_t rising_instructions[2];
 static uint16_t falling_instructions[2];
 
@@ -109,9 +113,11 @@ static void init_pins_for_pio(PIO pio) {
          ++pin) {
         pio_gpio_init(pio, pin);
         gpio_set_drive_strength(pin, PARALLEL_TX_DRIVE_STRENGTH);
+        gpio_set_slew_rate(pin, PARALLEL_TX_SLEW_RATE);
     }
     pio_gpio_init(pio, PARALLEL_TX_CLK_PIN);
     gpio_set_drive_strength(PARALLEL_TX_CLK_PIN, PARALLEL_TX_DRIVE_STRENGTH);
+    gpio_set_slew_rate(PARALLEL_TX_CLK_PIN, PARALLEL_TX_SLEW_RATE);
 }
 
 static void release_pins_to_sio(void) {
@@ -122,11 +128,13 @@ static void release_pins_to_sio(void) {
         gpio_put(pin, 0);
         gpio_set_dir(pin, GPIO_OUT);
         gpio_set_drive_strength(pin, PARALLEL_TX_DRIVE_STRENGTH);
+        gpio_set_slew_rate(pin, PARALLEL_TX_SLEW_RATE);
     }
     gpio_init(PARALLEL_TX_CLK_PIN);
     gpio_put(PARALLEL_TX_CLK_PIN, 0);
     gpio_set_dir(PARALLEL_TX_CLK_PIN, GPIO_OUT);
     gpio_set_drive_strength(PARALLEL_TX_CLK_PIN, PARALLEL_TX_DRIVE_STRENGTH);
+    gpio_set_slew_rate(PARALLEL_TX_CLK_PIN, PARALLEL_TX_SLEW_RATE);
 }
 
 static void init_marker_pin(void) {
@@ -134,6 +142,7 @@ static void init_marker_pin(void) {
     gpio_put(PARALLEL_TX_MARKER_PIN, 0);
     gpio_set_dir(PARALLEL_TX_MARKER_PIN, GPIO_OUT);
     gpio_set_drive_strength(PARALLEL_TX_MARKER_PIN, PARALLEL_TX_DRIVE_STRENGTH);
+    gpio_set_slew_rate(PARALLEL_TX_MARKER_PIN, PARALLEL_TX_SLEW_RATE);
 }
 
 static void configure_sm(parallel_tx_t *ctx) {

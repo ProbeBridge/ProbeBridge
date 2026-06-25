@@ -78,6 +78,14 @@ the automated capture tests:
 - `start`
 - `stop`
 - `status`
+- `boot`: enter RP2350 USB bootrom disk mode.
+
+Host-side helper:
+
+```powershell
+python tools/enter_bootrom.py --transport hid
+python tools/enter_bootrom.py --transport cdc --port COM29
+```
 
 Mode values:
 

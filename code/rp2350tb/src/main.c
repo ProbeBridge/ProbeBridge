@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "parallel_tx.h"
+#include "pico/bootrom.h"
 #include "pico/stdlib.h"
 #include "usb_hid_boot.h"
 
@@ -186,6 +187,14 @@ static void handle_console_line(const char *line) {
         print_status();
         return;
     }
+    if (strcmp(line, "boot") == 0 ||
+        strcmp(line, "bootrom") == 0 ||
+        strcmp(line, "usb_boot") == 0 ||
+        strcmp(line, "reset_usb_boot") == 0) {
+        printf("bootrom\r\n");
+        reset_usb_boot(0, 0);
+        return;
+    }
     int cfg_fields = sscanf(line, "cfg %u %u %lu %lx %x %lu",
                             &mode, &edge, &clk_hz, &seed, &counter_start, &burst_words);
     if (cfg_fields == 5 || cfg_fields == 6) {
@@ -246,7 +255,7 @@ int main(void) {
            PARALLEL_TX_CLK_PIN);
     printf("marker: GP%u high during finite burst\r\n", PARALLEL_TX_MARKER_PIN);
     printf("HID commands: 0x20 config, 0x21 start, 0x22 stop, 0x23 status, 0x24 seed\r\n");
-    printf("CDC commands: cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words], start, stop, status\r\n");
+    printf("CDC commands: cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words], start, stop, status, boot\r\n");
 
     while (true) {
         uint8_t report[64];

@@ -20,14 +20,20 @@ static uint8_t app_report[USB_HID_BOOT_REPORT_SIZE];
 static uint16_t get_payload(uint8_t const *buffer,
                             uint16_t size,
                             uint8_t const **payload) {
-    static const uint8_t magic[8] = {'P', 'I', 'C', 'O', 'B', 'O', 'O', 'T'};
+    static const uint8_t magic_upper[8] = {'P', 'I', 'C', 'O', 'B', 'O', 'O', 'T'};
+    static const uint8_t magic_mixed[8] = {'P', 'I', 'C', 'O', 'B', 'o', 'o', 't'};
 
-    if (size >= 9 && memcmp(buffer, magic, sizeof(magic)) == 0) {
+    if (size >= 9 &&
+        (memcmp(buffer, magic_upper, sizeof(magic_upper)) == 0 ||
+         memcmp(buffer, magic_mixed, sizeof(magic_mixed)) == 0)) {
         *payload = buffer + 8;
         return (uint16_t)(size - 8);
     }
 
-    if (size >= 10 && buffer[0] == 0 && memcmp(buffer + 1, magic, sizeof(magic)) == 0) {
+    if (size >= 10 &&
+        buffer[0] == 0 &&
+        (memcmp(buffer + 1, magic_upper, sizeof(magic_upper)) == 0 ||
+         memcmp(buffer + 1, magic_mixed, sizeof(magic_mixed)) == 0)) {
         *payload = buffer + 9;
         return (uint16_t)(size - 9);
     }
