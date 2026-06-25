@@ -103,3 +103,15 @@ The script runs the local `tools/bin2uf2.py` converter and writes:
 ```text
 build/pico2/parallel_tx_hid.uf2
 ```
+
+## Capture Notes
+
+For the Kingst LA5016 path used in this workspace, `sigrok-cli --scan` reports
+logic channels as `CH0..CH15` plus `PWM1/PWM2`. In the first counter16
+verification, the connected `tx_clk` line was visible as `CH15`.
+
+After every `.sr` capture, convert to DSView `.dsl` with:
+
+```powershell
+python G:\agent_test_project\daplinkv2_hw\skill\sr_to_dsview_fast.py <capture.sr> -o <capture.dsl> --force
+```
