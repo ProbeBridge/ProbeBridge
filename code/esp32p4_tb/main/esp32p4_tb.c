@@ -57,6 +57,8 @@ static uint32_t s_last_error;
 static uint16_t s_static16_value;
 static gpio_drive_cap_t s_data_drive_cap = GPIO_DRIVE_CAP_1;
 static gpio_drive_cap_t s_clk_drive_cap = GPIO_DRIVE_CAP_1;
+static uint64_t s_gpio_debug_output_mask;
+static uint64_t s_gpio_debug_level_mask;
 
 static void tb_force_gpio_output_enable(gpio_num_t gpio_num)
 {
@@ -121,6 +123,122 @@ static void tb_stop(void)
     tb_release_payload();
     s_pattern = TB_PATTERN_NONE;
     s_frequency_hz = 0;
+}
+
+static bool tb_parse_gpio_ref(const char *text, gpio_num_t *gpio_num)
+{
+    if (text == NULL || gpio_num == NULL || text[0] == '\0') {
+        return false;
+    }
+    if ((text[0] == 'D' || text[0] == 'd') && text[1] != '\0') {
+        char *end = NULL;
+        uint32_t lane = (uint32_t)strtoul(text + 1, &end, 0);
+        if (end != text + 1 && *end == '\0' && lane < 16U) {
+            *gpio_num = s_data_gpios[lane];
+            return true;
+        }
+    }
+    if ((text[0] == 'C' || text[0] == 'c') &&
+        (text[1] == 'L' || text[1] == 'l') &&
+        (text[2] == 'K' || text[2] == 'k') &&
+        text[3] == '\0') {
+        *gpio_num = TB_TX_CLK_GPIO;
+        return true;
+    }
+    char *end = NULL;
+    uint32_t value = (uint32_t)strtoul(text, &end, 0);
+    if (end == text || *end != '\0' || value >= GPIO_NUM_MAX) {
+        return false;
+    }
+    *gpio_num = (gpio_num_t)value;
+    return true;
+}
+
+static esp_err_t tb_gpio_debug_set(gpio_num_t gpio_num, const char *mode,
+                                   gpio_drive_cap_t drive_cap)
+{
+    if (gpio_num < 0 || gpio_num >= GPIO_NUM_MAX || mode == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    tb_stop();
+    const uint64_t pin_mask = BIT64(gpio_num);
+    if (strcmp(mode, "input") == 0 || strcmp(mode, "in") == 0 ||
+        strcmp(mode, "z") == 0) {
+        gpio_reset_pin(gpio_num);
+        const gpio_config_t input_cfg = {
+            .pin_bit_mask = pin_mask,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        esp_err_t ret = gpio_config(&input_cfg);
+        if (ret == ESP_OK) {
+            s_gpio_debug_output_mask &= ~pin_mask;
+            s_gpio_debug_level_mask &= ~pin_mask;
+        }
+        return ret;
+    }
+
+    int level = -1;
+    if (strcmp(mode, "low") == 0 || strcmp(mode, "0") == 0) {
+        level = 0;
+    } else if (strcmp(mode, "high") == 0 || strcmp(mode, "1") == 0) {
+        level = 1;
+    } else if (strcmp(mode, "toggle") == 0 || strcmp(mode, "tog") == 0) {
+        if ((s_gpio_debug_output_mask & pin_mask) != 0U) {
+            level = (s_gpio_debug_level_mask & pin_mask) ? 0 : 1;
+        } else {
+            level = gpio_get_level(gpio_num) ? 0 : 1;
+        }
+    } else {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    gpio_reset_pin(gpio_num);
+    const gpio_config_t output_cfg = {
+        .pin_bit_mask = pin_mask,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    esp_err_t ret = gpio_config(&output_cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = gpio_set_drive_capability(gpio_num, drive_cap);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = gpio_set_level(gpio_num, level);
+    if (ret == ESP_OK) {
+        s_gpio_debug_output_mask |= pin_mask;
+        if (level != 0) {
+            s_gpio_debug_level_mask |= pin_mask;
+        } else {
+            s_gpio_debug_level_mask &= ~pin_mask;
+        }
+    }
+    return ret;
+}
+
+static esp_err_t tb_gpio_debug_set_all(const char *mode,
+                                       gpio_drive_cap_t drive_cap)
+{
+    esp_err_t first_error = ESP_OK;
+    for (uint32_t i = 0; i < 16U; i++) {
+        esp_err_t ret = tb_gpio_debug_set(s_data_gpios[i], mode, drive_cap);
+        if (first_error == ESP_OK && ret != ESP_OK) {
+            first_error = ret;
+        }
+    }
+    esp_err_t ret = tb_gpio_debug_set(TB_TX_CLK_GPIO, mode, drive_cap);
+    if (first_error == ESP_OK && ret != ESP_OK) {
+        first_error = ret;
+    }
+    return first_error;
 }
 
 static void tb_print_status(void)
@@ -561,6 +679,8 @@ static void tb_print_help(void)
     printf("  advmix16 <freq_hz> [data_drive] [clk_drive]\n");
     printf("  spi4 <freq_hz> [data_drive] [clk_drive]  # 4 SPI groups: 300k/7M/13M/19M SCLK\n");
     printf("  static16 <value> <freq_hz> [data_drive] [clk_drive]\n");
+    printf("  gpio <gpio|D0..D15|CLK> <input|low|high|toggle> [drive]\n");
+    printf("  gpio-all <input|low|high|toggle> [drive]\n");
     printf("notes:\n");
     printf("  freq_hz is PARLIO TX clock/sample rate; D0 toggles at freq_hz/2.\n");
     printf("  drive caps are 0..3; default data=1 clk=1 to reduce jumper-wire ringing.\n");
@@ -596,6 +716,79 @@ static void tb_handle_line(char *line)
     } else if (strcmp(cmd, "stop") == 0) {
         tb_stop();
         printf("ok stopped\n");
+    } else if (strcmp(cmd, "gpio") == 0) {
+        char *gpio_arg = arg;
+        while (*arg != '\0' && !isspace((unsigned char)*arg)) {
+            arg++;
+        }
+        if (*arg != '\0') {
+            *arg++ = '\0';
+        }
+        arg = tb_skip_spaces(arg);
+        char *mode_arg = arg;
+        while (*arg != '\0' && !isspace((unsigned char)*arg)) {
+            arg++;
+        }
+        if (*arg != '\0') {
+            *arg++ = '\0';
+        }
+        arg = tb_skip_spaces(arg);
+        gpio_num_t gpio_num = GPIO_NUM_NC;
+        if (!tb_parse_gpio_ref(gpio_arg, &gpio_num) || mode_arg[0] == '\0') {
+            printf("error usage: gpio <gpio|D0..D15|CLK> <input|low|high|toggle> [drive]\n");
+            return;
+        }
+        gpio_drive_cap_t drive_cap = s_data_drive_cap;
+        if (*arg != '\0') {
+            char *end = NULL;
+            uint32_t drive = (uint32_t)strtoul(arg, &end, 0);
+            if (arg == end || drive > 3U) {
+                printf("error invalid drive\n");
+                return;
+            }
+            drive_cap = (gpio_drive_cap_t)drive;
+        }
+        esp_err_t ret = tb_gpio_debug_set(gpio_num, mode_arg, drive_cap);
+        s_last_error = (uint32_t)ret;
+        if (ret == ESP_OK) {
+            printf("ok gpio gpio=%d mode=%s level=%d drive=%d\n",
+                   (int)gpio_num, mode_arg, gpio_get_level(gpio_num),
+                   (int)drive_cap);
+        } else {
+            printf("error gpio_failed gpio=%d mode=%s ret=0x%08" PRIx32 "\n",
+                   (int)gpio_num, mode_arg, (uint32_t)ret);
+        }
+    } else if (strcmp(cmd, "gpio-all") == 0) {
+        char *mode_arg = arg;
+        while (*arg != '\0' && !isspace((unsigned char)*arg)) {
+            arg++;
+        }
+        if (*arg != '\0') {
+            *arg++ = '\0';
+        }
+        arg = tb_skip_spaces(arg);
+        if (mode_arg[0] == '\0') {
+            printf("error usage: gpio-all <input|low|high|toggle> [drive]\n");
+            return;
+        }
+        gpio_drive_cap_t drive_cap = s_data_drive_cap;
+        if (*arg != '\0') {
+            char *end = NULL;
+            uint32_t drive = (uint32_t)strtoul(arg, &end, 0);
+            if (arg == end || drive > 3U) {
+                printf("error invalid drive\n");
+                return;
+            }
+            drive_cap = (gpio_drive_cap_t)drive;
+        }
+        esp_err_t ret = tb_gpio_debug_set_all(mode_arg, drive_cap);
+        s_last_error = (uint32_t)ret;
+        if (ret == ESP_OK) {
+            printf("ok gpio-all mode=%s drive=%d\n", mode_arg, (int)drive_cap);
+        } else {
+            printf("error gpio_all_failed mode=%s ret=0x%08" PRIx32 "\n",
+                   mode_arg, (uint32_t)ret);
+        }
     } else if (strcmp(cmd, "static16") == 0) {
         char *end = NULL;
         uint32_t value = (uint32_t)strtoul(arg, &end, 0);
