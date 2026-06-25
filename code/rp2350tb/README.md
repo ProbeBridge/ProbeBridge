@@ -39,6 +39,26 @@ The configured edge selects the PIO instruction where data changes:
 - Rising edge: `out pins, 16 side 1`.
 - Falling edge: `out pins, 16 side 0`.
 
+The firmware dynamically selects an integer PIO clock divider and adjusts
+`clk_sys` so `tx_clk` uses equal PIO instruction counts for high and low phases.
+Targets are clamped to 40 MHz. The planner keeps `clk_sys` at or below 160 MHz
+and as close to 150 MHz as possible:
+
+```text
+pio_clk = 2 * tx_clk
+tx_clk = clk_sys / pio_clkdiv / 2
+```
+
+Representative plans:
+
+| tx_clk | clk_sys | pio_clkdiv |
+| ---: | ---: | ---: |
+| 1 MHz | 150 MHz | 75 |
+| 10 MHz | 160 MHz | 8 |
+| 20 MHz | 160 MHz | 4 |
+| 27 MHz | 108 MHz | 2 |
+| 40 MHz | 160 MHz | 2 |
+
 The firmware uses finite bursts. A single DMA channel feeds the PIO TX FIFO in
 up to 32768-word blocks, and the marker returns low after the DMA block and PIO
 FIFO drain. This avoids the earlier unbounded high-rate output case where USB

@@ -48,7 +48,67 @@ static uint32_t sanitize_clk_hz(uint32_t clk_hz) {
     if (clk_hz == 0) {
         return PARALLEL_TX_DEFAULT_CLK_HZ;
     }
+    if (clk_hz > PARALLEL_TX_MAX_CLK_HZ) {
+        return PARALLEL_TX_MAX_CLK_HZ;
+    }
     return clk_hz;
+}
+
+static void select_clock_plan(uint32_t tx_clk_hz,
+                              uint32_t *sys_clk_hz,
+                              uint16_t *pio_clkdiv,
+                              uint32_t *actual_clk_hz) {
+    uint32_t best_sys_hz = 0;
+    uint32_t best_div = 1;
+    uint32_t best_error_hz = UINT32_MAX;
+    uint32_t best_actual_hz = tx_clk_hz;
+
+    if (tx_clk_hz == 0) {
+        tx_clk_hz = PARALLEL_TX_DEFAULT_CLK_HZ;
+    }
+
+    const uint32_t max_div = PARALLEL_TX_MAX_SYS_CLK_HZ / (2u * tx_clk_hz);
+    for (uint32_t div = 1; div <= max_div; ++div) {
+        const uint32_t candidate_sys_hz = 2u * tx_clk_hz * div;
+        const uint32_t error_hz =
+            candidate_sys_hz > PARALLEL_TX_TARGET_SYS_CLK_HZ
+                ? candidate_sys_hz - PARALLEL_TX_TARGET_SYS_CLK_HZ
+                : PARALLEL_TX_TARGET_SYS_CLK_HZ - candidate_sys_hz;
+
+        if (best_sys_hz == 0 ||
+            error_hz < best_error_hz ||
+            (error_hz == best_error_hz && candidate_sys_hz > best_sys_hz)) {
+            best_sys_hz = candidate_sys_hz;
+            best_div = div;
+            best_error_hz = error_hz;
+            best_actual_hz = tx_clk_hz;
+        }
+    }
+
+    if (best_sys_hz == 0) {
+        best_sys_hz = PARALLEL_TX_MAX_SYS_CLK_HZ;
+        best_div = 1;
+        best_actual_hz = best_sys_hz / 2u;
+    }
+
+    *sys_clk_hz = best_sys_hz;
+    *pio_clkdiv = (uint16_t)best_div;
+    *actual_clk_hz = best_actual_hz;
+}
+
+static void apply_clock_plan(parallel_tx_t *ctx) {
+    uint32_t sys_clk_hz;
+    uint16_t pio_clkdiv;
+    uint32_t actual_clk_hz;
+
+    select_clock_plan(ctx->config.clk_hz, &sys_clk_hz, &pio_clkdiv, &actual_clk_hz);
+    if (clock_get_hz(clk_sys) != sys_clk_hz) {
+        set_sys_clock_khz(sys_clk_hz / 1000u, true);
+    }
+
+    ctx->sys_clk_hz = clock_get_hz(clk_sys);
+    ctx->pio_clkdiv = pio_clkdiv;
+    ctx->actual_clk_hz = ctx->sys_clk_hz / (2u * (uint32_t)ctx->pio_clkdiv);
 }
 
 static void normalize_config(parallel_tx_config_t *config) {
@@ -93,18 +153,6 @@ static void fill_buffer(parallel_tx_t *ctx, uint buffer_index, uint32_t word_cou
         }
     }
     ctx->samples_loaded += word_count;
-}
-
-static float compute_clkdiv(uint32_t clk_hz) {
-    const float sys_hz = (float)clock_get_hz(clk_sys);
-    float clkdiv = sys_hz / ((float)clk_hz * 2.0f);
-    if (clkdiv < 1.0f) {
-        clkdiv = 1.0f;
-    }
-    if (clkdiv > 65535.0f) {
-        clkdiv = 65535.0f;
-    }
-    return clkdiv;
 }
 
 static void init_pins_for_pio(PIO pio) {
@@ -159,7 +207,7 @@ static void configure_sm(parallel_tx_t *ctx) {
     sm_config_set_sideset_pins(&c, PARALLEL_TX_CLK_PIN);
     sm_config_set_out_shift(&c, true, false, 32);
     sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
-    sm_config_set_clkdiv(&c, compute_clkdiv(ctx->config.clk_hz));
+    sm_config_set_clkdiv(&c, (float)ctx->pio_clkdiv);
     sm_config_set_wrap(&c, offset, offset + 1u);
 
     pio_sm_init(ctx->pio, ctx->sm, offset, &c);
@@ -251,6 +299,7 @@ void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
     ctx->config.clk_hz = PARALLEL_TX_DEFAULT_CLK_HZ;
     ctx->config.seed = 1;
     ctx->config.burst_words = PARALLEL_TX_BUFFER_WORDS;
+    apply_clock_plan(ctx);
 
     build_programs();
     init_marker_pin();
@@ -275,6 +324,7 @@ void parallel_tx_set_config(parallel_tx_t *ctx, const parallel_tx_config_t *conf
 
     ctx->config = *config;
     normalize_config(&ctx->config);
+    apply_clock_plan(ctx);
 
     if (restart) {
         parallel_tx_start(ctx);
@@ -285,6 +335,7 @@ void parallel_tx_start(parallel_tx_t *ctx) {
     parallel_tx_config_t config = ctx->config;
     normalize_config(&config);
     ctx->config = config;
+    apply_clock_plan(ctx);
     ctx->rng_state = ctx->config.seed;
     ctx->counter_value = ctx->config.counter_start;
     ctx->samples_loaded = 0;
@@ -362,6 +413,9 @@ void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status) {
     status->samples_sent = ctx->samples_sent;
     status->samples_remaining = ctx->samples_remaining;
     status->dma_blocks = ctx->dma_blocks;
+    status->sys_clk_hz = ctx->sys_clk_hz;
+    status->actual_clk_hz = ctx->actual_clk_hz;
+    status->pio_clkdiv = ctx->pio_clkdiv;
     status->dma_busy =
         (ctx->dma_chan[0] >= 0 && dma_channel_is_busy((uint)ctx->dma_chan[0])) ||
         (ctx->dma_chan[1] >= 0 && dma_channel_is_busy((uint)ctx->dma_chan[1]));

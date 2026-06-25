@@ -11,6 +11,9 @@
 #define PARALLEL_TX_CLK_PIN 22u
 #define PARALLEL_TX_MARKER_PIN 28u
 #define PARALLEL_TX_DEFAULT_CLK_HZ 1000000u
+#define PARALLEL_TX_MAX_CLK_HZ 40000000u
+#define PARALLEL_TX_TARGET_SYS_CLK_HZ 150000000u
+#define PARALLEL_TX_MAX_SYS_CLK_HZ 160000000u
 #define PARALLEL_TX_BUFFER_WORDS 32768u
 
 typedef enum {
@@ -41,6 +44,9 @@ typedef struct {
     uint32_t samples_sent;
     uint32_t samples_remaining;
     uint32_t dma_blocks;
+    uint32_t sys_clk_hz;
+    uint32_t actual_clk_hz;
+    uint16_t pio_clkdiv;
     bool dma_busy;
     bool pio_fifo_empty;
 } parallel_tx_status_t;
@@ -56,6 +62,9 @@ typedef struct {
     uint32_t rng_state;
     uint16_t counter_value;
     uint32_t samples_loaded;
+    uint32_t sys_clk_hz;
+    uint32_t actual_clk_hz;
+    uint16_t pio_clkdiv;
     volatile uint32_t samples_sent;
     volatile uint32_t samples_remaining;
     volatile uint32_t active_dma_words[2];

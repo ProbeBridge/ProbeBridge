@@ -274,6 +274,32 @@ def verify_capture(
     periods = [selected_edges[i + 1] - selected_edges[i] for i in range(len(selected_edges) - 1)]
     median_period = sorted(periods)[len(periods) // 2] if periods else 0
 
+    high_widths: list[int] = []
+    low_widths: list[int] = []
+    falling_pos = 0
+    for rise in rising:
+        if marker_bit is not None and ((samples[rise] >> marker_bit) & 1) == 0:
+            continue
+        while falling_pos < len(falling) and falling[falling_pos] <= rise:
+            falling_pos += 1
+        if falling_pos < len(falling):
+            high_widths.append(falling[falling_pos] - rise)
+    rising_pos = 0
+    for fall in falling:
+        if marker_bit is not None and ((samples[fall] >> marker_bit) & 1) == 0:
+            continue
+        while rising_pos < len(rising) and rising[rising_pos] <= fall:
+            rising_pos += 1
+        if rising_pos < len(rising):
+            low_widths.append(rising[rising_pos] - fall)
+    high_median = sorted(high_widths)[len(high_widths) // 2] if high_widths else 0
+    low_median = sorted(low_widths)[len(low_widths) // 2] if low_widths else 0
+    duty_pct = (
+        high_median / (high_median + low_median) * 100.0
+        if (high_median + low_median) > 0
+        else 0.0
+    )
+
     def sample_words(offset: int) -> list[int]:
         words: list[int] = []
         for edge_idx in selected_edges:
@@ -387,6 +413,11 @@ def verify_capture(
         "period_samples_median": median_period if periods else None,
         "period_samples_max": max(periods) if periods else None,
         "period_ns_median": median_period / samplerate * 1e9 if periods else None,
+        "high_samples_median": high_median if high_widths else None,
+        "low_samples_median": low_median if low_widths else None,
+        "duty_cycle_pct": duty_pct if high_widths and low_widths else None,
+        "high_ns_median": high_median / samplerate * 1e9 if high_widths else None,
+        "low_ns_median": low_median / samplerate * 1e9 if low_widths else None,
         "pass": len(words) >= 16 and increment_errors == 0 and abs(freq_error_pct) <= 2.0,
     }
     sr_path.with_suffix(".verify.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -567,6 +598,9 @@ def write_summary(out_dir: Path, rows: list[dict[str, object]]) -> None:
         "freq_error_pct",
         "period_samples_median",
         "period_ns_median",
+        "high_samples_median",
+        "low_samples_median",
+        "duty_cycle_pct",
         "sr",
         "dsl",
     ]

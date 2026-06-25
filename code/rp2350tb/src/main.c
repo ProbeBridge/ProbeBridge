@@ -72,6 +72,9 @@ static void send_status(void) {
     write_le32(&response[30], status.config.burst_words);
     write_le32(&response[34], status.samples_sent);
     write_le32(&response[38], status.samples_remaining);
+    write_le32(&response[42], status.sys_clk_hz);
+    write_le32(&response[46], status.actual_clk_hz);
+    write_le16(&response[50], status.pio_clkdiv);
     usb_hid_boot_send_app_report(response, sizeof(response));
 }
 
@@ -90,13 +93,18 @@ static void handle_config(const uint8_t *report, uint16_t size) {
         .burst_words = size >= 17u ? read_le32(&report[13]) : PARALLEL_TX_BUFFER_WORDS,
     };
     parallel_tx_set_config(&tx, &config);
-    printf("config mode=%u edge=%u clk=%lu seed=0x%08lx counter_start=0x%04x burst_words=%lu\r\n",
-           (unsigned)config.mode,
-           (unsigned)config.edge,
-           config.clk_hz,
-           config.seed,
-           config.counter_start,
-           config.burst_words);
+    parallel_tx_status_t status;
+    parallel_tx_get_status(&tx, &status);
+    printf("config mode=%u edge=%u requested_clk=%lu actual_clk=%lu sys_clk=%lu pio_clkdiv=%u seed=0x%08lx counter_start=0x%04x burst_words=%lu\r\n",
+           (unsigned)status.config.mode,
+           (unsigned)status.config.edge,
+           status.config.clk_hz,
+           status.actual_clk_hz,
+           status.sys_clk_hz,
+           status.pio_clkdiv,
+           status.config.seed,
+           status.config.counter_start,
+           status.config.burst_words);
     send_ack(HID_CMD_CONFIG, 0u);
 }
 
@@ -148,11 +156,14 @@ static void process_hid_report(const uint8_t *report, uint16_t size) {
 static void print_status(void) {
     parallel_tx_status_t status;
     parallel_tx_get_status(&tx, &status);
-    printf("running=%u mode=%u edge=%u clk=%lu seed=0x%08lx rng=0x%08lx counter=0x%04x burst=%lu loaded=%lu sent=%lu remaining=%lu blocks=%lu dma=%u fifo_empty=%u\r\n",
+    printf("running=%u mode=%u edge=%u requested_clk=%lu actual_clk=%lu sys_clk=%lu pio_clkdiv=%u seed=0x%08lx rng=0x%08lx counter=0x%04x burst=%lu loaded=%lu sent=%lu remaining=%lu blocks=%lu dma=%u fifo_empty=%u\r\n",
            status.running,
            (unsigned)status.config.mode,
            (unsigned)status.config.edge,
            status.config.clk_hz,
+           status.actual_clk_hz,
+           status.sys_clk_hz,
+           status.pio_clkdiv,
            status.config.seed,
            status.rng_state,
            status.counter_value,
@@ -207,13 +218,7 @@ static void handle_console_line(const char *line) {
             .burst_words = (uint32_t)burst_words,
         };
         parallel_tx_set_config(&tx, &config);
-        printf("config mode=%u edge=%u clk=%lu seed=0x%08lx counter_start=0x%04x burst_words=%lu\r\n",
-               (unsigned)config.mode,
-               (unsigned)config.edge,
-               config.clk_hz,
-               config.seed,
-               config.counter_start,
-               config.burst_words);
+        print_status();
         return;
     }
     if (line[0] != '\0') {
