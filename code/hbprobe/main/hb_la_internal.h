@@ -139,12 +139,18 @@ void hb_la_encoder_stop(uint32_t timeout_ms);
 void hb_la_encoder_release_capture(void);
 bool hb_la_encoder_submit_block_from_isr(const hb_la_raw_work_item_t *item,
                                          BaseType_t *hp_task_woken);
+bool hb_la_encoder_submit_block(const hb_la_raw_work_item_t *item,
+                                uint32_t timeout_ms);
 uint32_t hb_la_encoder_completed_blocks(void);
 bool hb_la_encoder_stop_requested(void);
+uint32_t hb_la_encoder_psram_free_blocks(void);
 void hb_la_encoder_get_info(hbprobe_la_prle_bench_info_t *info,
                             const hb_la_input_stats_t *input_stats);
 uint32_t hb_la_encoder_read_psram(uint32_t offset, uint8_t *dst, uint32_t len);
 void hb_la_encoder_note_capture_done(uint64_t elapsed_us);
+esp_err_t hb_la_encoder_usb_stream_start(uint32_t ep_count);
+void hb_la_encoder_usb_stream_stop(void);
+bool hb_la_encoder_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes);
 
 #ifdef __cplusplus
 }

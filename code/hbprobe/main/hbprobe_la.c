@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "esp_check.h"
+#include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -42,6 +43,10 @@ static uint32_t s_start_result;
 static int64_t s_start_us;
 static TaskHandle_t s_stop_task;
 static uint8_t s_read_bounce[4096];
+static TaskHandle_t s_synthetic_task;
+static uint8_t *s_synthetic_raw;
+static bool s_synthetic_active;
+static hb_la_input_stats_t s_synthetic_stats;
 
 void hb_la_put_u16(uint8_t *dst, uint16_t value)
 {
@@ -297,6 +302,158 @@ static void hbprobe_la_get_channel_map(hbprobe_la_prle_channel_map_t *map)
 }
 
 static esp_err_t hbprobe_la_stop(void);
+static void hbprobe_la_wait_old_stop_task(void);
+static void hbprobe_la_fill_synthetic_raw(uint8_t *dst, uint32_t len)
+{
+    uint32_t x = 0x6D2B79F5U;
+    for (uint32_t i = 0; i < len; i++) {
+        x = x * 1664525U + 1013904223U;
+        dst[i] = (uint8_t)(x >> 24);
+    }
+}
+
+static void hbprobe_la_get_input_stats(hb_la_input_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    if (s_synthetic_active || s_synthetic_stats.direct_completed_blocks != 0U) {
+        *stats = s_synthetic_stats;
+    } else {
+        hb_la_input_get_stats(stats);
+    }
+}
+
+static void hbprobe_la_synthetic_task_fn(void *arg)
+{
+    (void)arg;
+    const int64_t start_us = esp_timer_get_time();
+    uint32_t sequence = 0U;
+    uint64_t produced = 0ULL;
+    const uint64_t target = s_la_config.target_bytes;
+
+    const uint32_t max_pending = HB_LA_PRLE_WORKER_COUNT * 4U;
+    while (s_active && !hb_la_encoder_stop_requested() &&
+           (target == 0ULL || produced < target)) {
+        while (s_active && !hb_la_encoder_stop_requested()) {
+            uint32_t completed = hb_la_encoder_completed_blocks();
+            uint32_t pending = sequence > completed ? sequence - completed : 0U;
+            if (pending < max_pending &&
+                hb_la_encoder_psram_free_blocks() > HB_LA_PRLE_WORKER_COUNT + 2U) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+        if (!s_active || hb_la_encoder_stop_requested()) {
+            break;
+        }
+        hb_la_raw_work_item_t item = {
+            .idx = sequence % HB_LA_RAW_BLOCK_COUNT,
+            .sequence = sequence,
+            .data = s_synthetic_raw,
+            .len = HB_LA_RAW_BLOCK_BYTES,
+        };
+        if (!hb_la_encoder_submit_block(&item, 100U)) {
+            if (hb_la_encoder_stop_requested() || !s_active) {
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
+            continue;
+        }
+        sequence++;
+        produced += HB_LA_RAW_BLOCK_BYTES;
+        uint32_t completed = hb_la_encoder_completed_blocks();
+        uint32_t pending = sequence > completed ? sequence - completed : 0U;
+        if (pending > s_synthetic_stats.raw_queue_high_watermark) {
+            s_synthetic_stats.raw_queue_high_watermark = pending;
+        }
+        s_synthetic_stats.bytes_observed = produced;
+        s_synthetic_stats.partial_callback_count = sequence;
+        s_synthetic_stats.partial_min_bytes = HB_LA_RAW_BLOCK_BYTES;
+        s_synthetic_stats.partial_max_bytes = HB_LA_RAW_BLOCK_BYTES;
+        s_synthetic_stats.partial_total_bytes = produced;
+        s_synthetic_stats.direct_completed_blocks = sequence;
+        s_synthetic_stats.direct_payload_bytes = HB_LA_RAW_BLOCK_BYTES * HB_LA_RAW_BLOCK_COUNT;
+        s_synthetic_stats.direct_block_count = HB_LA_RAW_BLOCK_COUNT;
+    }
+
+    hb_la_encoder_stop(1000U);
+    int64_t elapsed = esp_timer_get_time() - start_us;
+    if (elapsed > 0) {
+        hb_la_encoder_note_capture_done((uint64_t)elapsed);
+    }
+    s_active = false;
+    s_synthetic_active = false;
+    s_synthetic_stats.stop_requested = true;
+    s_synthetic_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static esp_err_t hbprobe_la_synthetic_start(uint32_t sample_rate_hz)
+{
+    if (sample_rate_hz == 0U) {
+        sample_rate_hz = HB_LA_DEFAULT_SAMPLE_RATE_HZ;
+    }
+    if (s_active) {
+        ESP_RETURN_ON_ERROR(hbprobe_la_stop(), TAG, "stop active LA session failed");
+    }
+    hbprobe_la_wait_old_stop_task();
+
+    s_la_config.sample_rate_hz = sample_rate_hz;
+    s_last_error = ESP_OK;
+    s_start_result = ESP_OK;
+    memset(&s_synthetic_stats, 0, sizeof(s_synthetic_stats));
+
+    esp_err_t ret = hbprobe_la_apply_config();
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        s_start_result = (uint32_t)ret;
+        return ret;
+    }
+    ret = hb_la_encoder_start(&s_la_config);
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        s_start_result = (uint32_t)ret;
+        return ret;
+    }
+    if (s_synthetic_raw == NULL) {
+        s_synthetic_raw = heap_caps_aligned_alloc(HB_LA_CACHE_LINE_BYTES,
+                                                  HB_LA_RAW_BLOCK_BYTES,
+                                                  MALLOC_CAP_INTERNAL |
+                                                  MALLOC_CAP_DMA |
+                                                  MALLOC_CAP_8BIT);
+        if (s_synthetic_raw == NULL) {
+            hb_la_encoder_stop(1000U);
+            s_last_error = (uint32_t)ESP_ERR_NO_MEM;
+            s_start_result = (uint32_t)ESP_ERR_NO_MEM;
+            return ESP_ERR_NO_MEM;
+        }
+        hbprobe_la_fill_synthetic_raw(s_synthetic_raw, HB_LA_RAW_BLOCK_BYTES);
+        (void)esp_cache_msync(s_synthetic_raw,
+                              hb_la_cache_sync_len(HB_LA_RAW_BLOCK_BYTES),
+                              ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                              ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    }
+
+    s_start_us = esp_timer_get_time();
+    s_active = true;
+    s_synthetic_active = true;
+    BaseType_t task_ok = xTaskCreatePinnedToCore(
+        hbprobe_la_synthetic_task_fn, "la_synth", 4096, NULL,
+        HB_LA_PRLE_STOP_TASK_PRIORITY - 1U, &s_synthetic_task, 0);
+    if (task_ok != pdPASS) {
+        s_active = false;
+        s_synthetic_active = false;
+        hb_la_encoder_stop(1000U);
+        s_last_error = (uint32_t)ESP_ERR_NO_MEM;
+        s_start_result = (uint32_t)ESP_ERR_NO_MEM;
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "LA synthetic PRLE bench started rate=%" PRIu32
+             " raw_block_bytes=%u psram=%" PRIu32,
+             sample_rate_hz, HB_LA_RAW_BLOCK_BYTES, s_la_config.psram_bytes);
+    return ESP_OK;
+}
 
 static void hbprobe_la_stop_task(void *arg)
 {
@@ -384,10 +541,13 @@ static esp_err_t hbprobe_la_stop(void)
     }
 
     s_active = false;
-    hb_la_input_stop();
+    if (!s_synthetic_active) {
+        hb_la_input_stop();
+    }
     if (!s_input_only_active) {
         hb_la_encoder_stop(1000U);
     }
+    s_synthetic_active = false;
     if (!s_input_only_active && s_start_us != 0) {
         int64_t elapsed = esp_timer_get_time() - s_start_us;
         if (elapsed > 0) {
@@ -546,7 +706,7 @@ static void hbprobe_la_get_status(hbprobe_la_status_t *status)
 {
     hb_la_input_stats_t input = { 0 };
     hbprobe_la_prle_bench_info_t info = { 0 };
-    hb_la_input_get_stats(&input);
+    hbprobe_la_get_input_stats(&input);
     hb_la_encoder_get_info(&info, &input);
 
     memset(status, 0, sizeof(*status));
@@ -616,10 +776,15 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     }
 
     switch (request->bRequest) {
-    case HBPROBE_REQ_LA_START:
-    case HBPROBE_REQ_LA_PRLE_BENCH_START: {
+    case HBPROBE_REQ_LA_START: {
         uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
         esp_err_t ret = hbprobe_la_start(sample_rate_hz);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_PRLE_BENCH_START: {
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_synthetic_start(sample_rate_hz);
         s_last_error = (uint32_t)ret;
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }
@@ -631,6 +796,8 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         (void)hbprobe_la_stop();
         hb_la_input_release();
         hb_la_encoder_release_capture();
+        heap_caps_free(s_synthetic_raw);
+        s_synthetic_raw = NULL;
         return tud_control_status(rhport, request);
     case HBPROBE_REQ_LA_STATUS: {
         static hbprobe_la_status_t status;
@@ -684,7 +851,7 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_PRLE_BENCH_STATUS: {
         static hbprobe_la_prle_bench_info_t info;
         hb_la_input_stats_t input = { 0 };
-        hb_la_input_get_stats(&input);
+        hbprobe_la_get_input_stats(&input);
         hb_la_encoder_get_info(&info, &input);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
     }
@@ -705,6 +872,15 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         length = hb_la_encoder_read_psram(offset, s_read_bounce, length);
         return tud_control_xfer(rhport, request, s_read_bounce, (uint16_t)length);
     }
+    case HBPROBE_REQ_LA_PRLE_STREAM_START: {
+        uint32_t ep_count = request->wValue & 0x0003U;
+        esp_err_t ret = hb_la_encoder_usb_stream_start(ep_count);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_PRLE_STREAM_STOP:
+        hb_la_encoder_usb_stream_stop();
+        return tud_control_status(rhport, request);
     default:
         return false;
     }
@@ -717,9 +893,7 @@ void hbprobe_la_set_usb_open(bool open)
 
 bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
 {
-    (void)ep_addr;
-    (void)xferred_bytes;
-    return false;
+    return hb_la_encoder_usb_in_complete(ep_addr, xferred_bytes);
 }
 
 bool hbprobe_la_usb_out_complete(uint8_t ep_addr, uint32_t xferred_bytes)
