@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Capture raw 16-bit PARLIO RX samples before BitScrambler and check lanes."""
+"""Capture raw 16-bit PARLIO RX samples before BitScrambler and check lanes.
+
+This tool intentionally does not import hbprobe_bulk.py. It validates the
+PARLIO RX-only debug path independently from the product capture host path.
+"""
 
 from __future__ import annotations
 
@@ -10,9 +14,13 @@ import sys
 import time
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-import hbprobe_bulk as hb  # noqa: E402
+import usb.core
+
+
+VID = 0x0D28
+PID = 0x0205
+CTRL_OUT = 0x40
+CTRL_IN = 0xC0
 
 
 REQ_LA_PARLIO_RAW_DEBUG_CONFIG = 0x6A
@@ -21,9 +29,10 @@ REQ_LA_PARLIO_RAW_DEBUG_INFO = 0x6C
 REQ_LA_PARLIO_RAW_DEBUG_READ = 0x6D
 REQ_LA_PARLIO_RAW_DEBUG_CLEAR = 0x6E
 
-INFO_FMT = "<IHH" + ("I" * 11)
+INFO_FMT = "<IHH" + ("I" * 16)
 INFO_MAGIC = 0x4C415244
 MAX_READ = 4096
+RAW_BLOCK_BYTES = 32256
 WINDOWS_RX_CLK_GPIO = 47
 MACOS_RX_CLK_GPIO = 16
 
@@ -38,29 +47,30 @@ def default_rx_clk_gpio(pinmap: str) -> int:
     return WINDOWS_RX_CLK_GPIO if pinmap == "windows" else MACOS_RX_CLK_GPIO
 
 
-def ctrl_config(dev, selector: int, value: int) -> None:
+def ctrl_config(dev, selector: int, value: int, timeout_ms: int) -> None:
     w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
     w_index = int(value) & 0xFFFF
-    dev.ctrl_transfer(hb.CTRL_OUT, REQ_LA_PARLIO_RAW_DEBUG_CONFIG,
-                      w_value, w_index, None)
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PARLIO_RAW_DEBUG_CONFIG,
+                      w_value, w_index, None, timeout_ms)
 
 
 def ctrl_start(dev, sample_rate_hz: int, timeout_ms: int) -> None:
-    dev.ctrl_transfer(hb.CTRL_OUT, REQ_LA_PARLIO_RAW_DEBUG_START,
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PARLIO_RAW_DEBUG_START,
                       (sample_rate_hz >> 16) & 0xFFFF,
                       sample_rate_hz & 0xFFFF, None, timeout_ms)
 
 
 def ctrl_info(dev, timeout_ms: int) -> dict[str, int]:
-    raw = bytes(dev.ctrl_transfer(hb.CTRL_IN, REQ_LA_PARLIO_RAW_DEBUG_INFO,
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_PARLIO_RAW_DEBUG_INFO,
                                   0, 0, struct.calcsize(INFO_FMT),
                                   timeout_ms))
     values = struct.unpack(INFO_FMT, raw)
     keys = (
         "magic", "version", "state", "sample_rate_hz",
         "requested_samples", "captured_samples", "captured_bytes",
-        "done", "overflow", "last_error", "rx_clk_gpio", "sample_edge",
-        "data_width", "buffer_bytes",
+        "done", "overflow", "stop_requested", "last_error", "rx_clk_gpio",
+        "sample_edge", "data_width", "buffer_bytes", "bytes_observed",
+        "partial_callback_count", "partial_min_bytes", "partial_max_bytes",
     )
     info = dict(zip(keys, values))
     if info["magic"] != INFO_MAGIC:
@@ -69,14 +79,25 @@ def ctrl_info(dev, timeout_ms: int) -> dict[str, int]:
 
 
 def ctrl_read(dev, offset: int, length: int, timeout_ms: int) -> bytes:
-    return bytes(dev.ctrl_transfer(hb.CTRL_IN, REQ_LA_PARLIO_RAW_DEBUG_READ,
+    return bytes(dev.ctrl_transfer(CTRL_IN, REQ_LA_PARLIO_RAW_DEBUG_READ,
                                    (offset >> 16) & 0xFFFF,
                                    offset & 0xFFFF, length, timeout_ms))
 
 
 def ctrl_clear(dev, timeout_ms: int) -> None:
-    dev.ctrl_transfer(hb.CTRL_OUT, REQ_LA_PARLIO_RAW_DEBUG_CLEAR,
+    dev.ctrl_transfer(CTRL_OUT, REQ_LA_PARLIO_RAW_DEBUG_CLEAR,
                       0, 0, None, timeout_ms)
+
+
+def find_device():
+    dev = usb.core.find(idVendor=VID, idProduct=PID)
+    if dev is None:
+        raise RuntimeError(f"HBProbe device not found: {VID:04x}:{PID:04x}")
+    try:
+        dev.set_configuration()
+    except usb.core.USBError:
+        pass
+    return dev
 
 
 def read_capture(dev, byte_count: int, timeout_ms: int) -> bytes:
@@ -145,6 +166,52 @@ def analyze_counter16(samples: list[int], discard: int) -> dict[str, int]:
         "checked_edges": max(0, len(view) - 1),
         "bad_edges": bad,
         "first_bad_edge": first_bad,
+    }
+
+
+def analyze_counter16_block(samples: list[int]) -> dict[str, object]:
+    check = analyze_counter16(samples, 0)
+    return {
+        "samples": len(samples),
+        "first": samples[0] if samples else None,
+        "last": samples[-1] if samples else None,
+        "checked_edges": check["checked_edges"],
+        "bad_edges": check["bad_edges"],
+        "first_bad_edge": check["first_bad_edge"],
+    }
+
+
+def analyze_raw_blocks(raw: bytes) -> dict[str, object]:
+    blocks = []
+    boundaries = []
+    block_count = (len(raw) + RAW_BLOCK_BYTES - 1) // RAW_BLOCK_BYTES
+    prev_last = None
+    for block_index in range(block_count):
+        start = block_index * RAW_BLOCK_BYTES
+        end = min(start + RAW_BLOCK_BYTES, len(raw))
+        samples = unpack_u16(raw[start:end])
+        block = analyze_counter16_block(samples)
+        block["index"] = block_index
+        block["byte_offset"] = start
+        block["bytes"] = end - start
+        blocks.append(block)
+        if prev_last is not None and samples:
+            expected = (prev_last + 1) & 0xFFFF
+            actual = samples[0] & 0xFFFF
+            boundaries.append({
+                "prev_block": block_index - 1,
+                "next_block": block_index,
+                "ok": actual == expected,
+                "expected": expected,
+                "actual": actual,
+            })
+        if samples:
+            prev_last = samples[-1] & 0xFFFF
+    return {
+        "raw_block_bytes": RAW_BLOCK_BYTES,
+        "samples_per_full_block": RAW_BLOCK_BYTES // 2,
+        "blocks": blocks,
+        "boundaries": boundaries,
     }
 
 
@@ -231,7 +298,8 @@ def analyze(samples: list[int], args: argparse.Namespace) -> dict[str, object]:
     return result
 
 
-def print_summary(info: dict[str, int], result: dict[str, object]) -> None:
+def print_summary(info: dict[str, int], result: dict[str, object],
+                  block_result: dict[str, object]) -> None:
     preview = " ".join(f"0x{value:04x}" for value in result["preview"])
     print(
         "parlio-raw-debug:",
@@ -242,6 +310,8 @@ def print_summary(info: dict[str, int], result: dict[str, object]) -> None:
         f"edge={'neg' if info['sample_edge'] == 0 else 'pos'}",
         f"done={info['done']}",
         f"overflow={info['overflow']}",
+        f"partial={info['partial_min_bytes']}/{info['partial_max_bytes']}",
+        f"callbacks={info['partial_callback_count']}",
         f"err=0x{info['last_error']:08x}",
     )
     print(f"preview: {preview}")
@@ -256,12 +326,32 @@ def print_summary(info: dict[str, int], result: dict[str, object]) -> None:
     )
     if "pattern_check" in result:
         print("pattern_check:", json.dumps(result["pattern_check"], sort_keys=True))
+    for block in block_result["blocks"]:
+        print(
+            "raw_block:",
+            f"index={block['index']}",
+            f"byte_offset={block['byte_offset']}",
+            f"bytes={block['bytes']}",
+            f"samples={block['samples']}",
+            f"bad={block['bad_edges']}/{block['checked_edges']}",
+            f"first=0x{block['first']:04x}" if block["first"] is not None else "first=None",
+            f"last=0x{block['last']:04x}" if block["last"] is not None else "last=None",
+            f"first_bad={block['first_bad_edge']}",
+        )
+    for boundary in block_result["boundaries"]:
+        print(
+            "raw_boundary:",
+            f"{boundary['prev_block']}->{boundary['next_block']}",
+            f"ok={1 if boundary['ok'] else 0}",
+            f"expected=0x{boundary['expected']:04x}",
+            f"actual=0x{boundary['actual']:04x}",
+        )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sample-rate-hz", type=int, default=1_000_000)
-    parser.add_argument("--samples", type=int, default=4096)
+    parser.add_argument("--samples", type=int, default=65536)
     parser.add_argument("--pinmap", choices=("auto", "windows", "macos"), default="auto")
     parser.add_argument("--rx-clk-gpio", type=int)
     parser.add_argument("--rx-sample-edge", choices=("neg", "pos"), default="neg")
@@ -280,12 +370,12 @@ def main() -> None:
     if args.rx_clk_gpio is None:
         args.rx_clk_gpio = default_rx_clk_gpio(pinmap)
 
-    dev = hb.find_device(hb.INTERFACE_LA, claim=False, configure=False)
+    dev = find_device()
     ctrl_clear(dev, args.timeout_ms)
-    ctrl_config(dev, 1, args.samples)
-    ctrl_config(dev, 2, args.rx_clk_gpio)
-    ctrl_config(dev, 3, 0 if args.rx_sample_edge == "neg" else 1)
-    ctrl_config(dev, 4, 16)
+    ctrl_config(dev, 1, args.samples, args.timeout_ms)
+    ctrl_config(dev, 2, args.rx_clk_gpio, args.timeout_ms)
+    ctrl_config(dev, 3, 0 if args.rx_sample_edge == "neg" else 1, args.timeout_ms)
+    ctrl_config(dev, 4, 16, args.timeout_ms)
     ctrl_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     deadline = time.monotonic() + args.timeout_ms / 1000.0
@@ -301,11 +391,13 @@ def main() -> None:
         Path(args.raw_output).write_bytes(raw)
     samples = unpack_u16(raw)
     result = analyze(samples, args)
-    print_summary(info, result)
+    block_result = analyze_raw_blocks(raw)
+    print_summary(info, result, block_result)
     if args.json_output:
         out = {
             "info": info,
             "analysis": result,
+            "raw_block_analysis": block_result,
         }
         Path(args.json_output).write_text(json.dumps(out, indent=2, sort_keys=True) + "\n")
     ctrl_clear(dev, args.timeout_ms)

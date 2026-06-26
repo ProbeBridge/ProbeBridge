@@ -663,11 +663,16 @@ typedef struct __attribute__((packed)) {
     uint32_t captured_bytes;
     uint32_t done;
     uint32_t overflow;
+    uint32_t stop_requested;
     uint32_t last_error;
     uint32_t rx_clk_gpio;
     uint32_t sample_edge;
     uint32_t data_width;
     uint32_t buffer_bytes;
+    uint32_t bytes_observed;
+    uint32_t partial_callback_count;
+    uint32_t partial_min_bytes;
+    uint32_t partial_max_bytes;
 } hbprobe_la_parlio_raw_debug_info_t;
 
 #define HBPROBE_LA_PARLIO_RAW_DEBUG_MAGIC 0x4C415244u

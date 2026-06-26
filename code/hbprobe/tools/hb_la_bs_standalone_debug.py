@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Standalone debug bench for PARLIO RX -> BitScrambler low-speed validation."""
+"""Standalone debug bench for PARLIO RX -> BitScrambler low-speed validation.
+
+This tool intentionally does not import hbprobe_bulk.py. It uses only local USB
+request definitions so PARLIO/BitScrambler validation stays independent from the
+product capture host path.
+"""
 
 from __future__ import annotations
 
@@ -10,9 +15,13 @@ import sys
 import time
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR))
-import hbprobe_bulk as hb  # noqa: E402
+import usb.core
+
+
+VID = 0x0D28
+PID = 0x0205
+CTRL_OUT = 0x40
+CTRL_IN = 0xC0
 
 
 REQ_BS_STANDALONE_DEBUG_CONFIG = 0x74
@@ -41,18 +50,18 @@ def default_rx_clk_gpio(pinmap: str) -> int:
 def ctrl_config(dev, selector: int, value: int, timeout_ms: int) -> None:
     w_value = ((selector & 0x0F) << 12) | ((int(value) >> 16) & 0x0FFF)
     w_index = int(value) & 0xFFFF
-    dev.ctrl_transfer(hb.CTRL_OUT, REQ_BS_STANDALONE_DEBUG_CONFIG, w_value, w_index,
+    dev.ctrl_transfer(CTRL_OUT, REQ_BS_STANDALONE_DEBUG_CONFIG, w_value, w_index,
                       None, timeout_ms)
 
 
 def ctrl_start(dev, sample_rate_hz: int, timeout_ms: int) -> None:
-    dev.ctrl_transfer(hb.CTRL_OUT, REQ_BS_STANDALONE_DEBUG_START,
+    dev.ctrl_transfer(CTRL_OUT, REQ_BS_STANDALONE_DEBUG_START,
                       (sample_rate_hz >> 16) & 0xFFFF,
                       sample_rate_hz & 0xFFFF, None, timeout_ms)
 
 
 def ctrl_info(dev, timeout_ms: int) -> dict[str, object]:
-    raw = bytes(dev.ctrl_transfer(hb.CTRL_IN, REQ_BS_STANDALONE_DEBUG_INFO, 0, 0,
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_BS_STANDALONE_DEBUG_INFO, 0, 0,
                                   struct.calcsize(INFO_FMT), timeout_ms))
     values = struct.unpack(INFO_FMT, raw)
     keys = (
@@ -77,13 +86,24 @@ def ctrl_info(dev, timeout_ms: int) -> dict[str, object]:
 
 
 def ctrl_read(dev, offset: int, length: int, timeout_ms: int) -> bytes:
-    return bytes(dev.ctrl_transfer(hb.CTRL_IN, REQ_BS_STANDALONE_DEBUG_READ,
+    return bytes(dev.ctrl_transfer(CTRL_IN, REQ_BS_STANDALONE_DEBUG_READ,
                                    (offset >> 16) & 0xFFFF,
                                    offset & 0xFFFF, length, timeout_ms))
 
 
 def ctrl_clear(dev, timeout_ms: int) -> None:
-    dev.ctrl_transfer(hb.CTRL_OUT, REQ_BS_STANDALONE_DEBUG_CLEAR, 0, 0, None, timeout_ms)
+    dev.ctrl_transfer(CTRL_OUT, REQ_BS_STANDALONE_DEBUG_CLEAR, 0, 0, None, timeout_ms)
+
+
+def find_device():
+    dev = usb.core.find(idVendor=VID, idProduct=PID)
+    if dev is None:
+        raise RuntimeError(f"HBProbe device not found: {VID:04x}:{PID:04x}")
+    try:
+        dev.set_configuration()
+    except usb.core.USBError:
+        pass
+    return dev
 
 
 def read_capture(dev, byte_count: int, timeout_ms: int) -> bytes:
@@ -372,7 +392,7 @@ def main() -> None:
     if args.rx_clk_gpio is None:
         args.rx_clk_gpio = default_rx_clk_gpio(pinmap)
 
-    dev = hb.find_device(hb.INTERFACE_LA, claim=False, configure=False)
+    dev = find_device()
     ctrl_clear(dev, args.timeout_ms)
     ctrl_config(dev, 1, args.samples, args.timeout_ms)
     ctrl_config(dev, 2, args.rx_clk_gpio, args.timeout_ms)

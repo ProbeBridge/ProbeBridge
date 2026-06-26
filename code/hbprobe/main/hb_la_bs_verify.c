@@ -361,6 +361,13 @@ static void hb_la_bs_verify_stop_hw(void)
     }
 }
 
+static void hb_la_bs_verify_release_payload(void)
+{
+    heap_caps_free(s_payload);
+    s_payload = NULL;
+    s_payload_bytes = 0U;
+}
+
 static void hb_la_bs_verify_stop_task(void *arg)
 {
     (void)arg;
@@ -428,6 +435,7 @@ void hb_la_bs_verify_stop(void)
         s_active = false;
         s_done = true;
     }
+    hb_la_bs_verify_release_payload();
 }
 
 esp_err_t hb_la_bs_verify_config(uint32_t selector, uint32_t value)
@@ -613,6 +621,7 @@ err:
         s_active = false;
         s_done = true;
     }
+    hb_la_bs_verify_release_payload();
     return ret;
 }
 
