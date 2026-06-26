@@ -13,6 +13,8 @@
 #define HID_CMD_STATUS 0x23u
 #define HID_CMD_SEED   0x24u
 #define HID_CMD_GPIO_DRIVE 0x25u
+#define HID_CMD_WAVE_WRITE 0x26u
+#define HID_CMD_WAVE_CLEAR 0x27u
 
 #define HID_RESP_STATUS 0xa3u
 #define HID_RESP_ACK    0xacu
@@ -170,6 +172,51 @@ static void handle_gpio_drive(const uint8_t *report, uint16_t size) {
     send_ack(HID_CMD_GPIO_DRIVE, ok ? 0u : 1u);
 }
 
+static void handle_wave_write(const uint8_t *report, uint16_t size) {
+    if (size < 6u) {
+        send_ack(HID_CMD_WAVE_WRITE, 1u);
+        return;
+    }
+
+    parallel_tx_status_t status;
+    parallel_tx_get_status(&tx, &status);
+    if (status.running) {
+        send_ack(HID_CMD_WAVE_WRITE, 3u);
+        return;
+    }
+
+    const uint32_t offset = read_le32(&report[1]);
+    const uint count = report[5];
+    if (count == 0u || size < 6u + count * 2u || count > 24u) {
+        send_ack(HID_CMD_WAVE_WRITE, 1u);
+        return;
+    }
+
+    uint16_t samples[24];
+    for (uint i = 0; i < count; ++i) {
+        samples[i] = read_le16(&report[6u + i * 2u]);
+    }
+    const bool ok = parallel_tx_write_buffer(&tx, offset, samples, count);
+    if (ok) {
+        printf("wave_write offset=%lu count=%u\r\n", offset, count);
+    }
+    send_ack(HID_CMD_WAVE_WRITE, ok ? 0u : 1u);
+}
+
+static void handle_wave_clear(const uint8_t *report, uint16_t size) {
+    parallel_tx_status_t status;
+    parallel_tx_get_status(&tx, &status);
+    if (status.running) {
+        send_ack(HID_CMD_WAVE_CLEAR, 3u);
+        return;
+    }
+
+    const uint16_t value = size >= 3u ? read_le16(&report[1]) : 0u;
+    parallel_tx_clear_buffer(&tx, value);
+    printf("wave_clear value=0x%04x\r\n", value);
+    send_ack(HID_CMD_WAVE_CLEAR, 0u);
+}
+
 static void process_hid_report(const uint8_t *report, uint16_t size) {
     if (size == 0) {
         return;
@@ -197,6 +244,12 @@ static void process_hid_report(const uint8_t *report, uint16_t size) {
         break;
     case HID_CMD_GPIO_DRIVE:
         handle_gpio_drive(report, size);
+        break;
+    case HID_CMD_WAVE_WRITE:
+        handle_wave_write(report, size);
+        break;
+    case HID_CMD_WAVE_CLEAR:
+        handle_wave_clear(report, size);
         break;
     default:
         send_ack(report[0], 2u);
@@ -323,7 +376,7 @@ int main(void) {
            PARALLEL_TX_DATA_BASE_PIN + PARALLEL_TX_DATA_PIN_COUNT - 1u,
            PARALLEL_TX_CLK_PIN);
     printf("marker: GP%u high during finite burst\r\n", PARALLEL_TX_MARKER_PIN);
-    printf("HID commands: 0x20 config, 0x21 start, 0x22 stop, 0x23 status, 0x24 seed, 0x25 gpio_drive\r\n");
+    printf("HID commands: 0x20 config, 0x21 start, 0x22 stop, 0x23 status, 0x24 seed, 0x25 gpio_drive, 0x26 wave_write, 0x27 wave_clear\r\n");
     printf("CDC commands: cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words], start, stop, status, boot, gpio <pin> <level> [hold_us]\r\n");
 
     while (true) {

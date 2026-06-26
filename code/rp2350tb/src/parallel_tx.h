@@ -22,6 +22,7 @@
 typedef enum {
     PARALLEL_TX_MODE_COUNTER16 = 0,
     PARALLEL_TX_MODE_RANDOM16 = 1,
+    PARALLEL_TX_MODE_WAVEFORM16 = 2,
 } parallel_tx_mode_t;
 
 typedef enum {
@@ -87,6 +88,8 @@ void parallel_tx_stop(parallel_tx_t *ctx);
 void parallel_tx_task(parallel_tx_t *ctx);
 void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status);
 void parallel_tx_all_gpio_outputs_low(void);
+bool parallel_tx_write_buffer(parallel_tx_t *ctx, uint32_t offset, const uint16_t *samples, uint32_t count);
+void parallel_tx_clear_buffer(parallel_tx_t *ctx, uint16_t value);
 
 uint32_t parallel_tx_random_next(uint32_t state);
 

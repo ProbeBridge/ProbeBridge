@@ -114,7 +114,8 @@ static void apply_clock_plan(parallel_tx_t *ctx) {
 }
 
 static void normalize_config(parallel_tx_config_t *config) {
-    if (config->mode != PARALLEL_TX_MODE_RANDOM16) {
+    if (config->mode != PARALLEL_TX_MODE_RANDOM16 &&
+        config->mode != PARALLEL_TX_MODE_WAVEFORM16) {
         config->mode = PARALLEL_TX_MODE_COUNTER16;
     }
     if (config->edge != PARALLEL_TX_EDGE_FALLING) {
@@ -144,6 +145,11 @@ static void build_programs(void) {
 static void fill_buffer(parallel_tx_t *ctx, uint buffer_index, uint32_t word_count) {
     (void)buffer_index;
 
+    if (ctx->config.mode == PARALLEL_TX_MODE_WAVEFORM16) {
+        ctx->samples_loaded = PARALLEL_TX_BUFFER_WORDS;
+        return;
+    }
+
     if (ctx->config.mode == PARALLEL_TX_MODE_RANDOM16) {
         for (uint32_t i = 0; i < word_count; ++i) {
             ctx->rng_state = parallel_tx_random_next(ctx->rng_state);
@@ -158,6 +164,29 @@ static void fill_buffer(parallel_tx_t *ctx, uint buffer_index, uint32_t word_cou
         }
     }
     ctx->samples_loaded += word_count;
+}
+
+bool parallel_tx_write_buffer(parallel_tx_t *ctx, uint32_t offset, const uint16_t *samples, uint32_t count) {
+    if (ctx->running || count == 0u || offset >= PARALLEL_TX_BUFFER_WORDS ||
+        count > PARALLEL_TX_BUFFER_WORDS - offset) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t index = offset + i;
+        ctx->buffer[index / PARALLEL_TX_DMA_CHUNK_WORDS][index % PARALLEL_TX_DMA_CHUNK_WORDS] =
+            samples[i];
+    }
+    return true;
+}
+
+void parallel_tx_clear_buffer(parallel_tx_t *ctx, uint16_t value) {
+    if (ctx->running) {
+        return;
+    }
+    for (uint32_t i = 0; i < PARALLEL_TX_BUFFER_WORDS; ++i) {
+        ctx->buffer[i / PARALLEL_TX_DMA_CHUNK_WORDS][i % PARALLEL_TX_DMA_CHUNK_WORDS] = value;
+    }
 }
 
 static void init_pins_for_pio(PIO pio) {

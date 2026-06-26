@@ -19,6 +19,8 @@ burst drains, pins return to the low-output idle state.
 
 - `counter16`: sends `counter_start`, then increments modulo `0x10000`.
 - `random16`: sends the low 16 bits of a reproducible xorshift32 stream.
+- `waveform16`: sends the 65536-word host-loaded DMA buffer, allowing an
+  arbitrary 16-bit waveform with a 65536 `tx_clk` sample period.
 
 The random stream is intentionally fixed for PC-side verification:
 
@@ -103,6 +105,10 @@ Payload commands:
 - `0x23 STATUS`.
 - `0x24 SEED`: `cmd, seed_le32`.
 - `0x25 GPIO_DRIVE`: `cmd, gpio, level, hold_us_le32`.
+- `0x26 WAVE_WRITE`: `cmd, offset_le32, count, count * uint16_le`. Writes up
+  to 24 waveform samples per HID report. Rejected while PIO TX is running.
+- `0x27 WAVE_CLEAR`: `cmd, optional uint16_le value`. Fills the complete
+  65536-sample waveform buffer. Rejected while PIO TX is running.
 
 `GPIO_DRIVE` first stops PIO TX, records the selected GPIO's current level,
 drives the selected GPIO to `level` for `hold_us`, then restores that GPIO to
@@ -127,6 +133,7 @@ python tools/enter_bootrom.py --transport hid
 python tools/enter_bootrom.py --transport cdc --port COM29
 python tools/gpio_hid.py 28 1 --hold-us 1000
 python tools/start_counter16.py 10MHz rising 3 --port COM29
+python tools/waveform_hid.py --pattern low15_xor --frequency 10MHz --edge falling --loops 1 --save-bin capture\waveform_low15_xor_expected.bin
 ```
 
 For `start_counter16.py`, one loop is exactly 65536 transmitted samples:
@@ -137,6 +144,7 @@ Mode values:
 
 - `0`: counter16.
 - `1`: random16.
+- `2`: waveform16.
 
 Edge values:
 
@@ -145,6 +153,20 @@ Edge values:
 
 For waveform decoding, configure the decoder sampling edge opposite to the data
 change edge.
+
+Host-loaded waveform example:
+
+```powershell
+python tools/waveform_hid.py --pattern low15_xor --frequency 10MHz --edge falling --loops 1 --save-bin capture\waveform_low15_xor_expected.bin
+```
+
+`--edge` is the data-change edge. For this example the decoder should sample on
+`tx_clk` rising edge. `tools/verify_waveform_capture.py` compares a sigrok
+capture against the saved expected binary:
+
+```powershell
+python tools/verify_waveform_capture.py capture\waveform_low15_ch15clk_YYYYMMDD_HHMMSS\waveform_low15_xor_10mhz.sr --expected-bin capture\waveform_low15_xor_expected.bin --clock-channel CH15 --data-channels CH0,CH1,CH2,CH3,CH4,CH5,CH6,CH7,CH8,CH9,CH10,CH11,CH12,CH13,CH14 --sample-edge rising --data-bits 15
+```
 
 ## PC Expected Data
 
@@ -178,12 +200,15 @@ build/pico2/parallel_tx_hid.uf2
 ## Capture Notes
 
 For the Kingst LA5016 path used in this workspace, capture `CH0..CH15` so the
-waveform evidence includes data, marker, and clock. The current validation
-wiring is:
+waveform evidence includes the selected data bus and clock. The low-15-bit
+waveform validation wiring is:
 
-- `CH0..CH13`: `txd[0..13]`.
-- `CH14`: `GP28` marker trigger.
+- `CH0..CH14`: `txd[0..14]`.
 - `CH15`: `tx_clk`.
+
+For falling-edge data-change tests, configure the parallel decoder as
+`clk=CH15`, `d0..d14=CH0..CH14`, `clock_edge=rising`. The named edge here is
+the decoder sampling edge, not the firmware data-change edge.
 
 After every `.sr` capture, convert to DSView `.dsl` with:
 
