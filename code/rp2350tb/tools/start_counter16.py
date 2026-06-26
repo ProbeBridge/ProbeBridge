@@ -52,20 +52,20 @@ def send_line(ser, line: str, settle_s: float) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Start a finite counter16 parallel TX burst.")
+    parser = argparse.ArgumentParser(description="Start finite counter16 parallel TX cycles.")
     parser.add_argument("frequency", type=parse_frequency, help="TX clock frequency, e.g. 10MHz or 10000000")
     parser.add_argument("edge", type=parse_edge, help="data-change edge: rising/falling or 0/1")
+    parser.add_argument("loops", type=int, nargs="?", default=1, help="number of full 65536-word counter16 cycles")
     parser.add_argument("--port", default="auto", help="CDC COM port; default auto-detects VID_CAFE PID_4010")
-    parser.add_argument("--counter-start", type=lambda x: int(x, 0), default=0)
-    parser.add_argument("--burst-words", type=int, default=65536, help="default covers one full counter16 period")
     parser.add_argument("--settle", type=float, default=0.08)
     args = parser.parse_args()
 
-    if not 0 <= args.counter_start <= 0xFFFF:
-        print("--counter-start must be 0..0xffff", file=sys.stderr)
+    if args.loops <= 0:
+        print("loops must be positive", file=sys.stderr)
         return 2
-    if args.burst_words <= 0:
-        print("--burst-words must be positive", file=sys.stderr)
+    burst_words = args.loops * 65536
+    if burst_words > 0xFFFFFFFF:
+        print("loops is too large for firmware uint32 burst_words", file=sys.stderr)
         return 2
 
     try:
@@ -78,7 +78,7 @@ def main() -> int:
             logs.append(send_line(ser, "stop", args.settle))
             logs.append(send_line(
                 ser,
-                f"cfg 0 {args.edge} {args.frequency} 1 {args.counter_start:x} {args.burst_words}",
+                f"cfg 0 {args.edge} {args.frequency} 1 0 {burst_words}",
                 args.settle,
             ))
             logs.append(send_line(ser, "status", args.settle))
@@ -90,7 +90,7 @@ def main() -> int:
     edge_name = "rising" if args.edge == 0 else "falling"
     print(f"port={port}")
     print(f"mode=counter16 frequency_hz={args.frequency} data_change_edge={edge_name} "
-          f"counter_start=0x{args.counter_start:04x} burst_words={args.burst_words}")
+          f"loops={args.loops} burst_words={burst_words}")
     print("".join(logs), end="")
     return 0
 

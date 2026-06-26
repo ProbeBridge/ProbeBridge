@@ -125,9 +125,6 @@ static void normalize_config(parallel_tx_config_t *config) {
     if (config->burst_words == 0) {
         config->burst_words = PARALLEL_TX_BUFFER_WORDS;
     }
-    if (config->burst_words > PARALLEL_TX_BUFFER_WORDS * 2u) {
-        config->burst_words = PARALLEL_TX_BUFFER_WORDS * 2u;
-    }
 }
 
 static void build_programs(void) {
@@ -213,15 +210,15 @@ static void configure_sm(parallel_tx_t *ctx) {
         ((1u << PARALLEL_TX_DATA_PIN_COUNT) - 1u) << PARALLEL_TX_DATA_BASE_PIN);
 }
 
-static void configure_dma_channel(parallel_tx_t *ctx, uint index, uint32_t word_count, bool chain_to_next, bool start) {
+static void configure_dma_channel(parallel_tx_t *ctx, uint index, uint32_t word_count, int chain_to, bool start) {
     const uint chan = (uint)ctx->dma_chan[index];
     dma_channel_config cfg = dma_channel_get_default_config(chan);
     channel_config_set_transfer_data_size(&cfg, DMA_SIZE_32);
     channel_config_set_read_increment(&cfg, true);
     channel_config_set_write_increment(&cfg, false);
     channel_config_set_dreq(&cfg, pio_get_dreq(ctx->pio, ctx->sm, true));
-    if (chain_to_next) {
-        channel_config_set_chain_to(&cfg, (uint)ctx->dma_chan[index + 1u]);
+    if (chain_to >= 0) {
+        channel_config_set_chain_to(&cfg, (uint)ctx->dma_chan[chain_to]);
     }
     dma_channel_configure(
         chan,
@@ -274,7 +271,20 @@ static void dma_irq0_handler(void) {
         if (ctx->active_dma_channels > 0) {
             ctx->active_dma_channels--;
         }
-        if (ctx->active_dma_channels == 0) {
+
+        if (ctx->samples_remaining > 0) {
+            const uint other = i ^ 1u;
+            uint32_t words = next_block_words(ctx);
+            fill_buffer(ctx, i, words);
+            int chain_to = -1;
+            if (ctx->samples_remaining > 0 && ctx->active_dma_words[other] > 0) {
+                chain_to = (int)other;
+            }
+            configure_dma_channel(ctx, i, words, chain_to, false);
+            ctx->active_dma_channels++;
+        }
+
+        if (ctx->active_dma_channels == 0 && ctx->samples_remaining == 0) {
             finish_from_irq(ctx);
         }
     }
@@ -354,9 +364,9 @@ void parallel_tx_start(parallel_tx_t *ctx) {
     if (words1 > 0) {
         fill_buffer(ctx, 1, words1);
         ctx->active_dma_channels = 2;
-        configure_dma_channel(ctx, 1, words1, false, false);
+        configure_dma_channel(ctx, 1, words1, ctx->samples_remaining > 0 ? 0 : -1, false);
     }
-    configure_dma_channel(ctx, 0, words0, words1 > 0, false);
+    configure_dma_channel(ctx, 0, words0, words1 > 0 ? 1 : -1, false);
     ctx->running = true;
     gpio_put(PARALLEL_TX_MARKER_PIN, 1);
     pio_sm_set_enabled(ctx->pio, ctx->sm, true);

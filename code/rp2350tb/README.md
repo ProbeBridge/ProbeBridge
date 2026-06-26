@@ -117,7 +117,7 @@ Host-side helper:
 python tools/enter_bootrom.py --transport hid
 python tools/enter_bootrom.py --transport cdc --port COM29
 python tools/gpio_hid.py 28 1 --hold-us 1000
-python tools/start_counter16.py 10MHz rising --port COM29
+python tools/start_counter16.py 10MHz rising 3 --port COM29
 ```
 
 Mode values:

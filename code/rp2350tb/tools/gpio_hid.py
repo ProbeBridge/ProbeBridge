@@ -25,22 +25,35 @@ def send_gpio_drive(pin: int, level: int, hold_us: int, timeout_ms: int) -> int:
         raise ValueError("hold_us must fit in uint32")
 
     payload = HID_MAGIC + bytes([HID_CMD_GPIO_DRIVE, pin, level]) + struct.pack("<I", hold_us)
-    report = bytes([0]) + payload + bytes(64 - len(payload))
+    reports = [
+        bytes([0]) + payload + bytes(64 - len(payload)),
+        payload + bytes(64 - len(payload)),
+    ]
+    devices = [item for item in hid.enumerate(VID, PID)]
+    if not devices:
+        raise RuntimeError("parallel_tx HID device not found")
 
-    dev = hid.device()
-    dev.open(VID, PID)
-    try:
-        dev.write(report)
-        deadline = time.monotonic() + timeout_ms / 1000.0
-        while time.monotonic() < deadline:
-            data = bytes(dev.read(64, timeout_ms=50))
-            if not data:
-                continue
-            if len(data) >= 3 and data[0] == HID_RESP_ACK and data[1] == HID_CMD_GPIO_DRIVE:
-                return data[2]
-        raise TimeoutError("timeout waiting for GPIO HID ACK")
-    finally:
-        dev.close()
+    errors: list[str] = []
+    for info in devices:
+        path = info["path"]
+        for report in reports:
+            dev = hid.device()
+            try:
+                dev.open_path(path)
+                dev.write(report)
+                deadline = time.monotonic() + timeout_ms / 1000.0
+                while time.monotonic() < deadline:
+                    data = bytes(dev.read(64, timeout_ms=50))
+                    if not data:
+                        continue
+                    if len(data) >= 3 and data[0] == HID_RESP_ACK and data[1] == HID_CMD_GPIO_DRIVE:
+                        return data[2]
+                errors.append("timeout waiting for ACK")
+            except Exception as exc:
+                errors.append(str(exc))
+            finally:
+                dev.close()
+    raise TimeoutError("; ".join(errors[-4:]))
 
 
 def main() -> int:
