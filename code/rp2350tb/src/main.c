@@ -131,12 +131,11 @@ static void handle_seed(const uint8_t *report, uint16_t size) {
 static bool drive_gpio_temporarily(uint gpio, uint level, uint32_t hold_us) {
     if (gpio >= NUM_BANK0_GPIOS || level > 1u) {
         parallel_tx_stop(&tx);
-        parallel_tx_all_gpio_outputs_low();
+        parallel_tx_all_gpio_inputs_pulldown();
         return false;
     }
-    const bool previous_level = gpio_get(gpio);
     parallel_tx_stop(&tx);
-    parallel_tx_all_gpio_outputs_low();
+    parallel_tx_all_gpio_inputs_pulldown();
     if (hold_us == 0u) {
         hold_us = GPIO_DRIVE_DEFAULT_US;
     }
@@ -150,7 +149,7 @@ static bool drive_gpio_temporarily(uint gpio, uint level, uint32_t hold_us) {
     gpio_put(gpio, level ? 1 : 0);
     gpio_set_dir(gpio, GPIO_OUT);
     sleep_us(hold_us);
-    gpio_put(gpio, previous_level ? 1 : 0);
+    parallel_tx_all_gpio_inputs_pulldown();
     return true;
 }
 

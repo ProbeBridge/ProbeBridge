@@ -202,14 +202,14 @@ static void init_pins_for_pio(PIO pio) {
     gpio_set_slew_rate(PARALLEL_TX_CLK_PIN, PARALLEL_TX_SLEW_RATE);
 }
 
-void parallel_tx_all_gpio_outputs_low(void) {
+void parallel_tx_all_gpio_inputs_pulldown(void) {
     for (uint pin = 0; pin < NUM_BANK0_GPIOS; ++pin) {
         gpio_init(pin);
-        gpio_disable_pulls(pin);
+        gpio_pull_down(pin);
         gpio_set_drive_strength(pin, PARALLEL_TX_DRIVE_STRENGTH);
         gpio_set_slew_rate(pin, PARALLEL_TX_SLEW_RATE);
         gpio_put(pin, 0);
-        gpio_set_dir(pin, GPIO_OUT);
+        gpio_set_dir(pin, GPIO_IN);
     }
 }
 
@@ -388,7 +388,7 @@ void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
     irq_set_exclusive_handler(DMA_IRQ_0, dma_irq0_handler);
     irq_set_enabled(DMA_IRQ_0, true);
 
-    parallel_tx_all_gpio_outputs_low();
+    parallel_tx_all_gpio_inputs_pulldown();
 }
 
 void parallel_tx_set_config(parallel_tx_t *ctx, const parallel_tx_config_t *config) {
@@ -459,7 +459,7 @@ void parallel_tx_stop(parallel_tx_t *ctx) {
     gpio_put(PARALLEL_TX_MARKER_PIN, 0);
     ctx->finishing = false;
     ctx->marker_active = false;
-    parallel_tx_all_gpio_outputs_low();
+    parallel_tx_all_gpio_inputs_pulldown();
 }
 
 void parallel_tx_task(parallel_tx_t *ctx) {
@@ -479,7 +479,7 @@ void parallel_tx_task(parallel_tx_t *ctx) {
     gpio_put(PARALLEL_TX_MARKER_PIN, 0);
     ctx->finishing = false;
     ctx->marker_active = false;
-    parallel_tx_all_gpio_outputs_low();
+    parallel_tx_all_gpio_inputs_pulldown();
 }
 
 void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status) {

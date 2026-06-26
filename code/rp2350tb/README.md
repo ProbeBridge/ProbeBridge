@@ -10,10 +10,10 @@ This project builds an independent RP2350/Pico 2 firmware that drives a
 - `GP28`: burst marker, high just before the finite burst starts and low after
   the burst drains.
 
-On reset and after idle-control commands complete, the firmware drives all
-bank0 GPIOs low with pulls disabled, 2 mA drive, and slow slew. PIO/DMA TX
-claims the data, clock, and marker pins only while a burst is active; after the
-burst drains, pins return to the low-output idle state.
+On reset and after idle-control commands complete, the firmware leaves all
+bank0 GPIOs as inputs with pull-down enabled. PIO/DMA TX claims the data,
+clock, and marker pins only while a burst is active; after the burst drains,
+pins return to the input pull-down idle state.
 
 ## Output Modes
 
@@ -110,11 +110,10 @@ Payload commands:
 - `0x27 WAVE_CLEAR`: `cmd, optional uint16_le value`. Fills the complete
   65536-sample waveform buffer. Rejected while PIO TX is running.
 
-`GPIO_DRIVE` first stops PIO TX, records the selected GPIO's current level,
-drives the selected GPIO to `level` for `hold_us`, then restores that GPIO to
-its previous level before returning the ACK. GPIOs remain outputs; `hold_us=0`
-uses the default 1000 us hold time and the firmware clamps the hold time to
-1000000 us.
+`GPIO_DRIVE` first stops PIO TX, returns all GPIOs to input pull-down, drives
+the selected GPIO to `level` for `hold_us`, then restores all GPIOs to input
+pull-down before returning the ACK. `hold_us=0` uses the default 1000 us hold
+time and the firmware clamps the hold time to 1000000 us.
 
 The USB CDC console also accepts newline-terminated commands, which are used by
 the automated capture tests:
