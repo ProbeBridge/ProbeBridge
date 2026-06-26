@@ -133,6 +133,9 @@ esp_err_t hb_la_input_init(void);
 esp_err_t hb_la_input_start(const hb_la_config_t *config);
 esp_err_t hb_la_input_debug_start(const hb_la_config_t *config,
                                   uint32_t target_bytes);
+esp_err_t hb_la_input_submit_debug_start(const hb_la_config_t *config,
+                                         uint32_t target_blocks,
+                                         uint32_t bytes_per_block);
 void hb_la_input_stop(void);
 void hb_la_input_release(void);
 void hb_la_input_get_stats(hb_la_input_stats_t *stats);
@@ -140,6 +143,9 @@ bool hb_la_input_stop_requested(void);
 void hb_la_input_get_debug_capture_info(hbprobe_la_debug_capture_info_t *info);
 uint32_t hb_la_input_read_debug_capture(uint32_t offset, uint8_t *dst,
                                         uint32_t len);
+void hb_la_input_get_submit_debug_info(hbprobe_la_submit_debug_info_t *info);
+uint32_t hb_la_input_read_submit_debug_capture(uint32_t offset, uint8_t *dst,
+                                               uint32_t len);
 
 esp_err_t hb_la_parlio_raw_debug_config(uint32_t selector, uint32_t value);
 esp_err_t hb_la_parlio_raw_debug_start(uint32_t sample_rate_hz);

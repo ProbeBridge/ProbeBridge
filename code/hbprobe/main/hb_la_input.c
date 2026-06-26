@@ -30,6 +30,12 @@ static const char *TAG = "hb_la_input";
 #define HB_LA_PRLE_BS_OPCODE_NOP 0x00C00000UL
 #define HB_LA_PRLE_BS_OPCODE_JMP_LOOP 0x0001005FUL
 
+typedef enum {
+    HB_LA_INPUT_RUN_PRODUCT = 0,
+    HB_LA_INPUT_RUN_DEBUG_CAPTURE,
+    HB_LA_INPUT_RUN_SUBMIT_DEBUG,
+} hb_la_input_run_mode_t;
+
 
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
@@ -49,7 +55,13 @@ static uint32_t s_direct_origin_offset;
 static bool s_direct_origin_valid;
 static uint32_t s_direct_completed_blocks;
 static uint32_t s_debug_capture_target_bytes;
-static bool s_debug_capture_only;
+static hb_la_input_run_mode_t s_run_mode;
+static uint32_t s_submit_debug_requested_blocks;
+static uint32_t s_submit_debug_capture_bytes_per_block;
+static uint32_t s_submit_debug_captured_blocks;
+static uint32_t s_submit_debug_block_index[HB_LA_RAW_BLOCK_COUNT];
+static uint32_t s_submit_debug_sequence[HB_LA_RAW_BLOCK_COUNT];
+static uint32_t s_submit_debug_submit_offset[HB_LA_RAW_BLOCK_COUNT];
 
 static bool hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
                                    const parlio_rx_event_data_t *edata,
@@ -118,6 +130,16 @@ static bool hb_la_bs_emit_instruction(uint8_t *program, uint32_t *byte_pos,
     hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 1U);
     hb_la_bs_add_bits(program, byte_pos, &cur_byte, &bit_pos, 0U, 31U);
     return bit_pos == 0U && (*byte_pos - start) == 36U;
+}
+
+static void hb_la_input_clear_submit_debug_records(void)
+{
+    s_submit_debug_captured_blocks = 0U;
+    for (uint32_t i = 0; i < HB_LA_RAW_BLOCK_COUNT; i++) {
+        s_submit_debug_block_index[i] = UINT32_MAX;
+        s_submit_debug_sequence[i] = UINT32_MAX;
+        s_submit_debug_submit_offset[i] = UINT32_MAX;
+    }
 }
 
 static esp_err_t hb_la_input_build_runtime_bitscrambler(
@@ -353,7 +375,7 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
         s_stats.direct_edata_out_of_range_count++;
     }
 
-    if (s_debug_capture_only) {
+    if (s_run_mode == HB_LA_INPUT_RUN_DEBUG_CAPTURE) {
         if (s_debug_capture_target_bytes == 0U ||
             s_debug_capture_target_bytes > s_payload_bytes) {
             s_debug_capture_target_bytes = HB_LA_RAW_BLOCK_BYTES;
@@ -394,18 +416,21 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
 
     while (s_direct_origin_valid &&
            s_stats.bytes_observed >= s_direct_next_block_byte) {
-        if (hb_la_encoder_stop_requested()) {
+        if (s_run_mode != HB_LA_INPUT_RUN_SUBMIT_DEBUG &&
+            hb_la_encoder_stop_requested()) {
             s_stop_requested = true;
             break;
         }
         const uint32_t completed = s_direct_completed_blocks;
-        const uint32_t encoded = hb_la_encoder_completed_blocks();
-        const uint32_t outstanding = completed - encoded;
-        if (outstanding >= s_payload_block_count) {
-            s_stats.direct_overwrite_risk_count++;
-            s_stats.raw_overflow++;
-            s_stop_requested = true;
-            break;
+        if (s_run_mode != HB_LA_INPUT_RUN_SUBMIT_DEBUG) {
+            const uint32_t encoded = hb_la_encoder_completed_blocks();
+            const uint32_t outstanding = completed - encoded;
+            if (outstanding >= s_payload_block_count) {
+                s_stats.direct_overwrite_risk_count++;
+                s_stats.raw_overflow++;
+                s_stop_requested = true;
+                break;
+            }
         }
 
         const uint32_t block_idx =
@@ -418,7 +443,19 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
             .len = HB_LA_RAW_BLOCK_BYTES,
         };
         s_stats.direct_last_submit_offset = block_idx * HB_LA_RAW_BLOCK_BYTES;
-        if (!hb_la_encoder_submit_block_from_isr(&item, &hp_task_woken)) {
+
+        if (s_run_mode == HB_LA_INPUT_RUN_SUBMIT_DEBUG) {
+            if (s_submit_debug_captured_blocks <
+                s_submit_debug_requested_blocks &&
+                s_submit_debug_captured_blocks < HB_LA_RAW_BLOCK_COUNT) {
+                const uint32_t capture = s_submit_debug_captured_blocks;
+                s_submit_debug_block_index[capture] = block_idx;
+                s_submit_debug_sequence[capture] = completed;
+                s_submit_debug_submit_offset[capture] =
+                    block_idx * HB_LA_RAW_BLOCK_BYTES;
+                s_submit_debug_captured_blocks = capture + 1U;
+            }
+        } else if (!hb_la_encoder_submit_block_from_isr(&item, &hp_task_woken)) {
             if (hb_la_encoder_stop_requested()) {
                 s_stop_requested = true;
                 break;
@@ -430,10 +467,16 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
 
         s_direct_completed_blocks = completed + 1U;
         s_stats.direct_completed_blocks = s_direct_completed_blocks;
-        uint32_t queue_depth = s_direct_completed_blocks -
-                               hb_la_encoder_completed_blocks();
-        if (queue_depth > s_stats.raw_queue_high_watermark) {
-            s_stats.raw_queue_high_watermark = queue_depth;
+        if (s_run_mode != HB_LA_INPUT_RUN_SUBMIT_DEBUG) {
+            uint32_t queue_depth = s_direct_completed_blocks -
+                                   hb_la_encoder_completed_blocks();
+            if (queue_depth > s_stats.raw_queue_high_watermark) {
+                s_stats.raw_queue_high_watermark = queue_depth;
+            }
+        } else if (s_submit_debug_captured_blocks >=
+                   s_submit_debug_requested_blocks) {
+            s_stop_requested = true;
+            break;
         }
         s_direct_next_block_idx++;
         if (s_direct_next_block_idx >= s_payload_block_count) {
@@ -442,7 +485,8 @@ static bool IRAM_ATTR hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
         s_direct_next_block_byte += HB_LA_RAW_BLOCK_BYTES;
     }
 
-    if (hb_la_encoder_stop_requested()) {
+    if (s_run_mode != HB_LA_INPUT_RUN_SUBMIT_DEBUG &&
+        hb_la_encoder_stop_requested()) {
         s_stop_requested = true;
     }
     return hp_task_woken == pdTRUE;
@@ -506,8 +550,10 @@ static esp_err_t hb_la_input_alloc_payload(const hb_la_config_t *config)
 }
 
 static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
-                                          bool debug_capture_only,
-                                          uint32_t debug_target_bytes)
+                                          hb_la_input_run_mode_t run_mode,
+                                          uint32_t debug_target_bytes,
+                                          uint32_t submit_debug_blocks,
+                                          uint32_t submit_debug_bytes)
 {
     if (config == NULL) {
         return ESP_ERR_INVALID_ARG;
@@ -532,9 +578,12 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
     s_direct_origin_offset = 0U;
     s_direct_origin_valid = false;
     s_direct_completed_blocks = 0U;
-    s_debug_capture_only = debug_capture_only;
+    s_run_mode = run_mode;
     s_debug_capture_target_bytes = 0U;
-    if (debug_capture_only) {
+    s_submit_debug_requested_blocks = 0U;
+    s_submit_debug_capture_bytes_per_block = 0U;
+    hb_la_input_clear_submit_debug_records();
+    if (run_mode == HB_LA_INPUT_RUN_DEBUG_CAPTURE) {
         if (debug_target_bytes == 0U ||
             debug_target_bytes > s_payload_bytes - HB_LA_RAW_BLOCK_BYTES) {
             debug_target_bytes = HB_LA_RAW_BLOCK_BYTES;
@@ -544,6 +593,25 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
             return ESP_ERR_INVALID_ARG;
         }
         s_debug_capture_target_bytes = debug_target_bytes;
+    }
+    if (run_mode == HB_LA_INPUT_RUN_SUBMIT_DEBUG) {
+        if (submit_debug_blocks == 0U ||
+            submit_debug_blocks > s_payload_block_count) {
+            submit_debug_blocks = s_payload_block_count;
+        }
+        if (submit_debug_blocks > HB_LA_RAW_BLOCK_COUNT) {
+            submit_debug_blocks = HB_LA_RAW_BLOCK_COUNT;
+        }
+        if (submit_debug_bytes == 0U ||
+            submit_debug_bytes > HB_LA_RAW_BLOCK_BYTES) {
+            submit_debug_bytes = HB_LA_RAW_BLOCK_BYTES;
+        }
+        submit_debug_bytes &= ~(uint32_t)7U;
+        if (submit_debug_blocks == 0U || submit_debug_bytes == 0U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_submit_debug_requested_blocks = submit_debug_blocks;
+        s_submit_debug_capture_bytes_per_block = submit_debug_bytes;
     }
     s_stop_requested = false;
 
@@ -598,24 +666,37 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
 #endif
     ESP_LOGI(TAG, "PARLIO RX started rate=%" PRIu32 " payload=%" PRIu32
              " blocks=%" PRIu32 " eof=%u clock=%s gpio=%" PRIu32
-             " edge=%s debug=%u target=%" PRIu32,
+             " edge=%s mode=%u debug_target=%" PRIu32
+             " submit_debug=%" PRIu32 "x%" PRIu32,
              sample_rate_hz, s_payload_bytes, s_payload_block_count, HB_LA_RAW_BLOCK_BYTES,
              config->rx_clock_mode == HB_LA_RX_CLOCK_EXTERNAL ? "external" : "internal",
              config->rx_clk_gpio,
              config->rx_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ? "neg" : "pos",
-             debug_capture_only ? 1U : 0U, s_debug_capture_target_bytes);
+             (uint32_t)run_mode, s_debug_capture_target_bytes,
+             s_submit_debug_requested_blocks,
+             s_submit_debug_capture_bytes_per_block);
     return ESP_OK;
 }
 
 esp_err_t hb_la_input_start(const hb_la_config_t *config)
 {
-    return hb_la_input_start_common(config, false, 0U);
+    return hb_la_input_start_common(config, HB_LA_INPUT_RUN_PRODUCT, 0U, 0U,
+                                    0U);
 }
 
 esp_err_t hb_la_input_debug_start(const hb_la_config_t *config,
                                   uint32_t target_bytes)
 {
-    return hb_la_input_start_common(config, true, target_bytes);
+    return hb_la_input_start_common(config, HB_LA_INPUT_RUN_DEBUG_CAPTURE,
+                                    target_bytes, 0U, 0U);
+}
+
+esp_err_t hb_la_input_submit_debug_start(const hb_la_config_t *config,
+                                         uint32_t target_blocks,
+                                         uint32_t bytes_per_block)
+{
+    return hb_la_input_start_common(config, HB_LA_INPUT_RUN_SUBMIT_DEBUG, 0U,
+                                    target_blocks, bytes_per_block);
 }
 
 void hb_la_input_stop(void)
@@ -691,6 +772,105 @@ uint32_t hb_la_input_read_debug_capture(uint32_t offset, uint8_t *dst,
     hb_la_input_msync_m2c(s_payload + offset, read_len);
     memcpy(dst, s_payload + offset, read_len);
     return read_len;
+}
+
+void hb_la_input_get_submit_debug_info(hbprobe_la_submit_debug_info_t *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    hb_la_input_stats_t stats = { 0 };
+    hb_la_input_get_stats(&stats);
+    memset(info, 0, sizeof(*info));
+    info->magic = HBPROBE_LA_SUBMIT_DEBUG_MAGIC;
+    info->version = HB_LA_VERSION;
+    info->state = s_active ? 1U : 0U;
+    info->sample_rate_hz = s_sample_rate_hz;
+    info->requested_blocks = s_submit_debug_requested_blocks;
+    info->captured_blocks = s_submit_debug_captured_blocks;
+    info->capture_bytes_per_block = s_submit_debug_capture_bytes_per_block;
+    info->raw_block_bytes = HB_LA_RAW_BLOCK_BYTES;
+    info->direct_payload_bytes = s_payload_bytes;
+    info->direct_block_count = s_payload_block_count;
+    info->captured_len = s_submit_debug_captured_blocks *
+                         s_submit_debug_capture_bytes_per_block;
+    info->captured = (!s_active && s_submit_debug_requested_blocks != 0U &&
+                      s_submit_debug_captured_blocks >=
+                      s_submit_debug_requested_blocks) ? 1U : 0U;
+    info->overflow = stats.raw_overflow;
+    info->direct_origin_valid = stats.direct_origin_valid;
+    info->direct_origin_offset = stats.direct_origin_offset;
+    info->first_sequence = s_submit_debug_captured_blocks ?
+        s_submit_debug_sequence[0] : UINT32_MAX;
+    info->last_sequence = s_submit_debug_captured_blocks ?
+        s_submit_debug_sequence[s_submit_debug_captured_blocks - 1U] :
+        UINT32_MAX;
+    info->first_submit_offset = s_submit_debug_captured_blocks ?
+        s_submit_debug_submit_offset[0] : UINT32_MAX;
+    info->last_submit_offset = s_submit_debug_captured_blocks ?
+        s_submit_debug_submit_offset[s_submit_debug_captured_blocks - 1U] :
+        UINT32_MAX;
+    info->bytes_observed = stats.bytes_observed;
+    info->partial_callback_count = stats.partial_callback_count;
+    info->partial_min_bytes = stats.partial_min_bytes;
+    info->partial_max_bytes = stats.partial_max_bytes;
+    for (uint32_t i = 0; i < HB_LA_RAW_BLOCK_COUNT; i++) {
+        info->block_index[i] = s_submit_debug_block_index[i];
+        info->sequence[i] = s_submit_debug_sequence[i];
+        info->submit_offset[i] = s_submit_debug_submit_offset[i];
+    }
+}
+
+uint32_t hb_la_input_read_submit_debug_capture(uint32_t offset, uint8_t *dst,
+                                               uint32_t len)
+{
+    if (dst == NULL || len == 0U || s_payload == NULL ||
+        s_submit_debug_capture_bytes_per_block == 0U ||
+        s_submit_debug_captured_blocks == 0U) {
+        return 0U;
+    }
+
+    const uint32_t total_len = s_submit_debug_captured_blocks *
+                               s_submit_debug_capture_bytes_per_block;
+    if (offset >= total_len) {
+        return 0U;
+    }
+
+    uint32_t remaining = total_len - offset;
+    if (remaining > len) {
+        remaining = len;
+    }
+
+    uint32_t copied = 0U;
+    while (copied < remaining) {
+        const uint32_t virtual_offset = offset + copied;
+        const uint32_t capture_block =
+            virtual_offset / s_submit_debug_capture_bytes_per_block;
+        const uint32_t in_block =
+            virtual_offset % s_submit_debug_capture_bytes_per_block;
+        if (capture_block >= s_submit_debug_captured_blocks ||
+            capture_block >= HB_LA_RAW_BLOCK_COUNT) {
+            break;
+        }
+        const uint32_t raw_block = s_submit_debug_block_index[capture_block];
+        if (raw_block >= s_payload_block_count) {
+            break;
+        }
+        uint32_t chunk = s_submit_debug_capture_bytes_per_block - in_block;
+        if (chunk > remaining - copied) {
+            chunk = remaining - copied;
+        }
+        const uint32_t payload_offset =
+            raw_block * HB_LA_RAW_BLOCK_BYTES + in_block;
+        if (payload_offset >= s_payload_bytes ||
+            chunk > s_payload_bytes - payload_offset) {
+            break;
+        }
+        hb_la_input_msync_m2c(s_payload + payload_offset, chunk);
+        memcpy(dst + copied, s_payload + payload_offset, chunk);
+        copied += chunk;
+    }
+    return copied;
 }
 
 bool hb_la_input_stop_requested(void)

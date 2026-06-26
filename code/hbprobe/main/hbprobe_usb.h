@@ -121,6 +121,11 @@
 #define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_INFO      0x76
 #define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_READ      0x77
 #define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_CLEAR     0x78
+#define HBPROBE_REQ_LA_SUBMIT_DEBUG_CONFIG           0x79
+#define HBPROBE_REQ_LA_SUBMIT_DEBUG_START            0x7A
+#define HBPROBE_REQ_LA_SUBMIT_DEBUG_INFO             0x7B
+#define HBPROBE_REQ_LA_SUBMIT_DEBUG_READ             0x7C
+#define HBPROBE_REQ_LA_SUBMIT_DEBUG_CLEAR            0x7D
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -615,6 +620,38 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_debug_capture_info_t;
 
 #define HBPROBE_LA_DEBUG_CAPTURE_MAGIC 0x4C414442u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t sample_rate_hz;
+    uint32_t requested_blocks;
+    uint32_t captured_blocks;
+    uint32_t capture_bytes_per_block;
+    uint32_t raw_block_bytes;
+    uint32_t direct_payload_bytes;
+    uint32_t direct_block_count;
+    uint32_t captured_len;
+    uint32_t captured;
+    uint32_t overflow;
+    uint32_t last_error;
+    uint32_t direct_origin_valid;
+    uint32_t direct_origin_offset;
+    uint32_t first_sequence;
+    uint32_t last_sequence;
+    uint32_t first_submit_offset;
+    uint32_t last_submit_offset;
+    uint64_t bytes_observed;
+    uint32_t partial_callback_count;
+    uint32_t partial_min_bytes;
+    uint32_t partial_max_bytes;
+    uint32_t block_index[5];
+    uint32_t sequence[5];
+    uint32_t submit_offset[5];
+} hbprobe_la_submit_debug_info_t;
+
+#define HBPROBE_LA_SUBMIT_DEBUG_MAGIC 0x4C415344u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

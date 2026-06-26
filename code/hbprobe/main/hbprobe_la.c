@@ -48,6 +48,8 @@ static TaskHandle_t s_synthetic_task;
 static uint8_t *s_synthetic_raw;
 static bool s_synthetic_active;
 static hb_la_input_stats_t s_synthetic_stats;
+static uint32_t s_submit_debug_blocks = 3U;
+static uint32_t s_submit_debug_bytes_per_block = 4096U;
 
 void hb_la_put_u16(uint8_t *dst, uint16_t value)
 {
@@ -610,6 +612,82 @@ static esp_err_t hbprobe_la_debug_capture_start(uint32_t sample_rate_hz)
     return ESP_OK;
 }
 
+static esp_err_t hbprobe_la_submit_debug_config(uint32_t selector,
+                                                uint32_t value)
+{
+    if (s_active) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    switch (selector) {
+    case 1:
+        if (value == 0U || value > HB_LA_RAW_BLOCK_COUNT) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_submit_debug_blocks = value;
+        return ESP_OK;
+    case 2:
+        if (value == 0U || value > HB_LA_RAW_BLOCK_BYTES ||
+            (value & 7U) != 0U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_submit_debug_bytes_per_block = value;
+        return ESP_OK;
+    default:
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+}
+
+static esp_err_t hbprobe_la_submit_debug_start(uint32_t sample_rate_hz)
+{
+    if (sample_rate_hz == 0U) {
+        sample_rate_hz = HB_LA_DEFAULT_SAMPLE_RATE_HZ;
+    }
+    if (s_active) {
+        ESP_RETURN_ON_ERROR(hbprobe_la_stop(), TAG, "stop active LA session failed");
+    }
+    hbprobe_la_wait_old_stop_task();
+
+    s_la_config.sample_rate_hz = sample_rate_hz;
+    s_last_error = ESP_OK;
+    s_start_result = ESP_OK;
+
+    esp_err_t ret = hbprobe_la_apply_config();
+    if (ret != ESP_OK) {
+        s_last_error = (uint32_t)ret;
+        s_start_result = (uint32_t)ret;
+        return ret;
+    }
+
+    s_input_only_active = true;
+    s_start_us = esp_timer_get_time();
+    s_active = true;
+    ret = hb_la_input_submit_debug_start(&s_la_config, s_submit_debug_blocks,
+                                         s_submit_debug_bytes_per_block);
+    if (ret != ESP_OK) {
+        s_active = false;
+        s_input_only_active = false;
+        hb_la_input_stop();
+        s_last_error = (uint32_t)ret;
+        s_start_result = (uint32_t)ret;
+        return ret;
+    }
+
+    BaseType_t task_ok = xTaskCreatePinnedToCore(
+        hbprobe_la_stop_task, "la_subdbg_stop", 4096, NULL,
+        HB_LA_PRLE_STOP_TASK_PRIORITY, &s_stop_task, 0);
+    if (task_ok != pdPASS) {
+        (void)hbprobe_la_stop();
+        s_last_error = (uint32_t)ESP_ERR_NO_MEM;
+        s_start_result = (uint32_t)ESP_ERR_NO_MEM;
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "LA submit-debug capture started rate=%" PRIu32
+             " blocks=%" PRIu32 " bytes_per_block=%" PRIu32,
+             sample_rate_hz, s_submit_debug_blocks,
+             s_submit_debug_bytes_per_block);
+    return ESP_OK;
+}
+
 static esp_err_t hbprobe_la_prle_config(uint32_t selector, uint32_t value)
 {
     if (s_active) {
@@ -846,6 +924,45 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         }
         length = hb_la_input_read_debug_capture(offset, s_read_bounce, length);
         return tud_control_xfer(rhport, request, s_read_bounce, (uint16_t)length);
+    }
+    case HBPROBE_REQ_LA_SUBMIT_DEBUG_CONFIG: {
+        uint32_t selector = (request->wValue >> 12) & 0x0FU;
+        uint32_t value = ((uint32_t)(request->wValue & 0x0FFFU) << 16) |
+                         request->wIndex;
+        esp_err_t ret = hbprobe_la_submit_debug_config(selector, value);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_SUBMIT_DEBUG_START: {
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) | request->wIndex;
+        esp_err_t ret = hbprobe_la_submit_debug_start(sample_rate_hz);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_SUBMIT_DEBUG_CLEAR:
+        if (s_active) {
+            (void)hbprobe_la_stop();
+        }
+        return tud_control_status(rhport, request);
+    case HBPROBE_REQ_LA_SUBMIT_DEBUG_INFO: {
+        static hbprobe_la_submit_debug_info_t info;
+        hb_la_input_get_submit_debug_info(&info);
+        info.last_error = s_last_error;
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+    case HBPROBE_REQ_LA_SUBMIT_DEBUG_READ: {
+        if (s_active) {
+            return false;
+        }
+        uint32_t offset = ((uint32_t)request->wValue << 16) | request->wIndex;
+        uint32_t length = request->wLength;
+        if (length > sizeof(s_read_bounce)) {
+            length = sizeof(s_read_bounce);
+        }
+        length = hb_la_input_read_submit_debug_capture(offset, s_read_bounce,
+                                                       length);
+        return tud_control_xfer(rhport, request, s_read_bounce,
+                                (uint16_t)length);
     }
     case HBPROBE_REQ_LA_PRLE_BENCH_CONFIG: {
         uint32_t selector = (request->wValue >> 12) & 0x0FU;
