@@ -2,6 +2,11 @@
 
 Date: 2026-06-26
 
+Superseded note: the 128 KiB DMA read-ring approach described below was later
+found invalid on RP2350 because DMA `RING_SIZE` is limited to 32768 bytes. The
+counter loop implementation was replaced by the eight 32 KiB DMA chunk design
+documented in `report/20260626_dma_chunk_counter_loop_fix.md`.
+
 ## Changes
 
 - GPIO idle policy changed from input/high-Z back to driven-low output.

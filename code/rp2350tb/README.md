@@ -65,16 +65,18 @@ Representative plans:
 | 40 MHz | 160 MHz | 2 |
 
 The firmware uses finite bursts. For `counter16`, the firmware preloads one
-full 65536-sample period into a 128 KiB, 16-bit DMA read ring and starts one DMA
-transfer for `65536 * loops` samples. Hardware read-address wrap repeats the
-period without a host or interrupt restart gap. The marker returns low after
-the requested transfer and PIO FIFO drain. This avoids the earlier unbounded
-high-rate output case where USB CDC/HID could stop responding while the core
-kept refilling DMA forever.
+full 65536-sample period into eight 8192-sample DMA chunks. Each chunk is a
+32 KiB, 32-bit PIO FIFO word buffer with legal DMA read-address wrapping
+(`RING_SIZE=15`). The eight data DMA channels chain directly through the chunks,
+so loop-to-loop repetition does not require a host restart or CPU buffer refill.
+The final chunk is armed to stop chaining before the burst ends, and the marker
+returns low after the requested transfer and PIO FIFO drain. This avoids the
+earlier unbounded high-rate output case where USB CDC/HID could stop responding
+while the core kept refilling DMA forever.
 
-`random16` uses the same 128 KiB sample buffer but does not repeat it as a
-ringed random stream; random bursts are capped at 65536 samples so PC-side
-seed verification still matches a continuous xorshift32 sequence.
+`random16` uses the same 65536-sample buffer but does not repeat it as a ringed
+random stream; random bursts are capped at 65536 samples so PC-side seed
+verification still matches a continuous xorshift32 sequence.
 
 ## HID Commands
 

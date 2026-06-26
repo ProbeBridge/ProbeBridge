@@ -15,9 +15,9 @@
 #define PARALLEL_TX_TARGET_SYS_CLK_HZ 150000000u
 #define PARALLEL_TX_MAX_SYS_CLK_HZ 160000000u
 #define PARALLEL_TX_BUFFER_WORDS 65536u
-#define PARALLEL_TX_RING_WORDS PARALLEL_TX_BUFFER_WORDS
-#define PARALLEL_TX_RING_ADDR_BITS 17u
-#define PARALLEL_TX_RING_ALIGN_BYTES 131072u
+#define PARALLEL_TX_DMA_CHUNK_WORDS 8192u
+#define PARALLEL_TX_DMA_CHUNK_COUNT (PARALLEL_TX_BUFFER_WORDS / PARALLEL_TX_DMA_CHUNK_WORDS)
+#define PARALLEL_TX_DMA_CHUNK_ADDR_BITS 15u
 
 typedef enum {
     PARALLEL_TX_MODE_COUNTER16 = 0,
@@ -55,12 +55,12 @@ typedef struct {
 } parallel_tx_status_t;
 
 typedef struct {
-    uint16_t *buffer;
+    uint32_t (*buffer)[PARALLEL_TX_DMA_CHUNK_WORDS];
     PIO pio;
     uint sm;
     uint offset_rising;
     uint offset_falling;
-    int dma_chan[2];
+    int dma_chan[PARALLEL_TX_DMA_CHUNK_COUNT];
     volatile bool running;
     parallel_tx_config_t config;
     uint32_t rng_state;
@@ -71,11 +71,13 @@ typedef struct {
     uint16_t pio_clkdiv;
     volatile uint32_t samples_sent;
     volatile uint32_t samples_remaining;
-    volatile uint32_t active_dma_words[2];
+    volatile uint32_t active_dma_words[PARALLEL_TX_DMA_CHUNK_COUNT];
     volatile uint32_t active_dma_channels;
     volatile bool finishing;
     volatile bool marker_active;
     uint32_t dma_blocks;
+    uint32_t total_dma_blocks;
+    uint32_t final_dma_block_words;
 } parallel_tx_t;
 
 void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm);
