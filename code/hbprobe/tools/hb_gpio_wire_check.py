@@ -20,9 +20,11 @@ import hbprobe_bulk as hb  # noqa: E402
 
 DEFAULT_TB_JTAG_SERIAL = "30:ED:A0:E3:10:EF"
 TX_DATA_GPIOS = [26, 27, 28, 29, 30, 31, 32, 33, 20, 21, 22, 6, 13, 14, 15, 12]
-RX_DATA_GPIOS = [39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 11]
+MACOS_RX_DATA_GPIOS = [39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 11]
+WINDOWS_RX_DATA_GPIOS = [2, 3, 4, 5, 6, 20, 21, 22, 23, 26, 27, 32, 33, 36, 48, 46]
 TX_CLK_GPIO = 17
-RX_CLK_GPIO = 16
+MACOS_RX_CLK_GPIO = 16
+WINDOWS_RX_CLK_GPIO = 47
 
 
 @dataclass(frozen=True)
@@ -32,13 +34,28 @@ class WireLine:
     rx_gpio: int
 
 
-def default_lines(include_clock: bool) -> list[WireLine]:
+def resolve_pinmap(name: str) -> str:
+    if name == "auto":
+        return "windows" if sys.platform.startswith("win") else "macos"
+    return name
+
+
+def rx_data_gpios_for_pinmap(pinmap: str) -> list[int]:
+    return WINDOWS_RX_DATA_GPIOS if pinmap == "windows" else MACOS_RX_DATA_GPIOS
+
+
+def rx_clk_gpio_for_pinmap(pinmap: str) -> int:
+    return WINDOWS_RX_CLK_GPIO if pinmap == "windows" else MACOS_RX_CLK_GPIO
+
+
+def default_lines(include_clock: bool, pinmap: str) -> list[WireLine]:
+    rx_data_gpios = rx_data_gpios_for_pinmap(pinmap)
     lines = [
         WireLine(f"D{idx}", tx_gpio, rx_gpio)
-        for idx, (tx_gpio, rx_gpio) in enumerate(zip(TX_DATA_GPIOS, RX_DATA_GPIOS))
+        for idx, (tx_gpio, rx_gpio) in enumerate(zip(TX_DATA_GPIOS, rx_data_gpios))
     ]
     if include_clock:
-        lines.append(WireLine("CLK", TX_CLK_GPIO, RX_CLK_GPIO))
+        lines.append(WireLine("CLK", TX_CLK_GPIO, rx_clk_gpio_for_pinmap(pinmap)))
     return lines
 
 
@@ -171,6 +188,7 @@ def main() -> None:
     parser.add_argument("--repeat-delay-seconds", type=float, default=0.002)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--drive", type=int, choices=(0, 1, 2, 3), default=1)
+    parser.add_argument("--pinmap", choices=("auto", "windows", "macos"), default="auto")
     parser.add_argument("--no-clock", action="store_true")
     parser.add_argument("--json-output", default="")
     args = parser.parse_args()
@@ -178,11 +196,12 @@ def main() -> None:
     if args.repeats <= 0:
         raise RuntimeError("--repeats must be positive")
 
-    lines = default_lines(include_clock=not args.no_clock)
+    pinmap = resolve_pinmap(args.pinmap)
+    lines = default_lines(include_clock=not args.no_clock, pinmap=pinmap)
     tb_port = resolve_tb_port(args.tb_port, args.tb_serial)
     dev = hb.find_device(hb.INTERFACE_LA, claim=False, configure=False)
 
-    print(f"tx_port={tb_port} lines={len(lines)} drive={args.drive}")
+    print(f"tx_port={tb_port} pinmap={pinmap} lines={len(lines)} drive={args.drive}")
     results: list[dict[str, object]] = []
     with TbSerial(tb_port, args.baud, args.command_timeout) as tb:
         time.sleep(args.open_settle_seconds)
@@ -201,6 +220,7 @@ def main() -> None:
     failed = [result for result in results if not result["pass"]]
     output = {
         "tx_port": tb_port,
+        "pinmap": pinmap,
         "drive": args.drive,
         "repeats": args.repeats,
         "results": results,

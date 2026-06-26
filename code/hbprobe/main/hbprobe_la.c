@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hb_la_internal.h"
+#include "hb_la_pinmap.h"
 #include "tusb.h"
 
 static const char *TAG = "hbprobe_la";
@@ -28,7 +29,7 @@ static hb_la_config_t s_la_config = {
     .raw_pair_mask = 0U,
     .requested_enabled_mask = HB_LA_DEFAULT_CHANNEL_MASK,
     .requested_raw_mask = 0U,
-    .rx_clock_mode = HB_LA_RX_CLOCK_INTERNAL,
+    .rx_clock_mode = HB_LA_DEFAULT_RX_CLOCK_MODE,
     .rx_clk_gpio = HB_LA_DEFAULT_RX_CLK_IN_GPIO,
     .rx_sample_edge = HB_LA_RX_SAMPLE_EDGE_POS,
     .physical_config_valid = false,
@@ -490,6 +491,8 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
     s_la_config.sample_rate_hz = sample_rate_hz;
     s_last_error = ESP_OK;
     s_start_result = ESP_OK;
+    s_synthetic_active = false;
+    memset(&s_synthetic_stats, 0, sizeof(s_synthetic_stats));
 
     esp_err_t ret = hbprobe_la_apply_config();
     if (ret != ESP_OK) {
@@ -685,10 +688,14 @@ static esp_err_t hbprobe_la_set_clock(uint32_t mode, uint32_t gpio,
         return ESP_ERR_INVALID_STATE;
     }
     if (mode == HB_LA_RX_CLOCK_INTERNAL) {
+#if HB_LA_PINMAP_WINDOWS
+        return ESP_ERR_NOT_SUPPORTED;
+#else
         s_la_config.rx_clock_mode = HB_LA_RX_CLOCK_INTERNAL;
         s_la_config.rx_clk_gpio = HB_LA_DEFAULT_RX_CLK_IN_GPIO;
         s_la_config.rx_sample_edge = HB_LA_RX_SAMPLE_EDGE_POS;
         return ESP_OK;
+#endif
     }
     if (mode != HB_LA_RX_CLOCK_EXTERNAL ||
         gpio > 54U ||
@@ -763,6 +770,9 @@ esp_err_t hbprobe_la_init(void)
     ESP_RETURN_ON_ERROR(hb_la_input_init(), TAG, "init LA input failed");
     ESP_RETURN_ON_ERROR(hbprobe_la_apply_config(), TAG,
                         "config LA product path failed");
+#if HB_LA_PINMAP_WINDOWS
+    hb_la_prepare_rx_pins(HB_LA_CHANNEL_COUNT, HB_LA_RX_CLK_IN_GPIO);
+#endif
     s_initialized = true;
     return ESP_OK;
 }
@@ -796,10 +806,13 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         (void)hbprobe_la_stop();
         hb_la_parlio_raw_debug_stop();
         hb_la_bs_verify_stop();
+        hb_la_bss_standalone_debug_stop();
         hb_la_input_release();
         hb_la_encoder_release_capture();
         heap_caps_free(s_synthetic_raw);
         s_synthetic_raw = NULL;
+        s_synthetic_active = false;
+        memset(&s_synthetic_stats, 0, sizeof(s_synthetic_stats));
         return tud_control_status(rhport, request);
     case HBPROBE_REQ_LA_STATUS: {
         static hbprobe_la_status_t status;
@@ -863,6 +876,7 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
             (void)hbprobe_la_stop();
         }
         hb_la_bs_verify_stop();
+        hb_la_bss_standalone_debug_stop();
         hb_la_input_release();
         hb_la_encoder_release_capture();
         uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) |
@@ -901,6 +915,7 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
             (void)hbprobe_la_stop();
         }
         hb_la_parlio_raw_debug_stop();
+        hb_la_bss_standalone_debug_stop();
         hb_la_input_release();
         hb_la_encoder_release_capture();
         uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) |
@@ -925,6 +940,47 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
     }
     case HBPROBE_REQ_LA_BS_VERIFY_CLEAR:
         hb_la_bs_verify_stop();
+        return tud_control_status(rhport, request);
+    case HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_CONFIG: {
+        uint32_t selector = (request->wValue >> 12) & 0x0FU;
+        uint32_t value = ((uint32_t)(request->wValue & 0x0FFFU) << 16) |
+                         request->wIndex;
+        esp_err_t ret = hb_la_bss_standalone_debug_config(selector, value);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_START: {
+        if (s_active) {
+            (void)hbprobe_la_stop();
+        }
+        hb_la_parlio_raw_debug_stop();
+        hb_la_bs_verify_stop();
+        hb_la_input_release();
+        hb_la_encoder_release_capture();
+        uint32_t sample_rate_hz = ((uint32_t)request->wValue << 16) |
+                                  request->wIndex;
+        esp_err_t ret = hb_la_bss_standalone_debug_start(sample_rate_hz);
+        s_last_error = (uint32_t)ret;
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+    case HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_INFO: {
+        static hbprobe_la_bs_standalone_debug_info_t info;
+        hb_la_bss_standalone_debug_get_info(&info);
+        return tud_control_xfer(rhport, request, &info, sizeof(info));
+    }
+    case HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_READ: {
+        uint32_t offset = ((uint32_t)request->wValue << 16) | request->wIndex;
+        uint32_t length = request->wLength;
+        if (length > sizeof(s_read_bounce)) {
+            length = sizeof(s_read_bounce);
+        }
+        length = hb_la_bss_standalone_debug_read(offset, s_read_bounce,
+                                                 length);
+        return tud_control_xfer(rhport, request, s_read_bounce,
+                                (uint16_t)length);
+    }
+    case HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_CLEAR:
+        hb_la_bss_standalone_debug_stop();
         return tud_control_status(rhport, request);
     case HBPROBE_REQ_LA_PRLE_BENCH_STATUS: {
         static hbprobe_la_prle_bench_info_t info;

@@ -24,6 +24,18 @@ REQ_LA_PARLIO_RAW_DEBUG_CLEAR = 0x6E
 INFO_FMT = "<IHH" + ("I" * 11)
 INFO_MAGIC = 0x4C415244
 MAX_READ = 4096
+WINDOWS_RX_CLK_GPIO = 47
+MACOS_RX_CLK_GPIO = 16
+
+
+def resolve_pinmap(name: str) -> str:
+    if name == "auto":
+        return "windows" if sys.platform.startswith("win") else "macos"
+    return name
+
+
+def default_rx_clk_gpio(pinmap: str) -> int:
+    return WINDOWS_RX_CLK_GPIO if pinmap == "windows" else MACOS_RX_CLK_GPIO
 
 
 def ctrl_config(dev, selector: int, value: int) -> None:
@@ -250,7 +262,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--sample-rate-hz", type=int, default=1_000_000)
     parser.add_argument("--samples", type=int, default=4096)
-    parser.add_argument("--rx-clk-gpio", type=int, default=16)
+    parser.add_argument("--pinmap", choices=("auto", "windows", "macos"), default="auto")
+    parser.add_argument("--rx-clk-gpio", type=int)
     parser.add_argument("--rx-sample-edge", choices=("neg", "pos"), default="neg")
     parser.add_argument("--timeout-ms", type=int, default=5000)
     parser.add_argument("--discard-samples", type=int, default=0)
@@ -262,6 +275,10 @@ def main() -> None:
     parser.add_argument("--raw-output", default="")
     parser.add_argument("--json-output", default="")
     args = parser.parse_args()
+
+    pinmap = resolve_pinmap(args.pinmap)
+    if args.rx_clk_gpio is None:
+        args.rx_clk_gpio = default_rx_clk_gpio(pinmap)
 
     dev = hb.find_device(hb.INTERFACE_LA, claim=False, configure=False)
     ctrl_clear(dev, args.timeout_ms)

@@ -1,4 +1,5 @@
 #include "hb_la_internal.h"
+#include "hb_la_pinmap.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
@@ -34,12 +35,6 @@ static const char *TAG = "hb_la_bs_verify";
 #define HB_LA_BS_OPCODE_NOP 0x00C00000UL
 #define HB_LA_BS_OPCODE_JMP_LOOP 0x0001005FUL
 
-static const gpio_num_t s_data_gpios[HB_LA_CHANNEL_COUNT] = {
-    GPIO_NUM_39, GPIO_NUM_40, GPIO_NUM_41, GPIO_NUM_42,
-    GPIO_NUM_43, GPIO_NUM_44, GPIO_NUM_45, GPIO_NUM_46,
-    GPIO_NUM_47, GPIO_NUM_48, GPIO_NUM_49, GPIO_NUM_50,
-    GPIO_NUM_52, GPIO_NUM_53, GPIO_NUM_54, GPIO_NUM_11,
-};
 
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
@@ -511,6 +506,8 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz)
     memset(s_payload, 0, buffer_bytes);
     hb_la_bs_verify_msync_c2m_invalidate(s_payload, buffer_bytes);
 
+    hb_la_prepare_rx_pins(HB_LA_CHANNEL_COUNT, (gpio_num_t)s_rx_clk_gpio);
+
     parlio_rx_unit_config_t rx_cfg = {
         .trans_queue_depth = 1,
         .max_recv_size = buffer_bytes,
@@ -531,7 +528,7 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz)
         rx_cfg.data_gpio_nums[i] = GPIO_NUM_NC;
     }
     for (uint32_t i = 0; i < HB_LA_CHANNEL_COUNT; i++) {
-        rx_cfg.data_gpio_nums[i] = s_data_gpios[i];
+        rx_cfg.data_gpio_nums[i] = hb_la_rx_data_gpio(i);
     }
     ret = parlio_new_rx_unit(&rx_cfg, &s_rx_unit);
     ESP_GOTO_ON_ERROR(ret, err, TAG, "create verify PARLIO RX failed");

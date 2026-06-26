@@ -116,6 +116,11 @@
 #define HBPROBE_REQ_LA_BS_VERIFY_INFO                0x71
 #define HBPROBE_REQ_LA_BS_VERIFY_READ                0x72
 #define HBPROBE_REQ_LA_BS_VERIFY_CLEAR               0x73
+#define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_CONFIG    0x74
+#define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_START     0x75
+#define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_INFO      0x76
+#define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_READ      0x77
+#define HBPROBE_REQ_LA_BS_STANDALONE_DEBUG_CLEAR     0x78
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -665,6 +670,9 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_bs_verify_info_t;
 
 #define HBPROBE_LA_BS_VERIFY_MAGIC 0x4C425356u
+#define HBPROBE_LA_BS_STANDALONE_DEBUG_MAGIC 0x4C425344u
+
+typedef hbprobe_la_bs_verify_info_t hbprobe_la_bs_standalone_debug_info_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

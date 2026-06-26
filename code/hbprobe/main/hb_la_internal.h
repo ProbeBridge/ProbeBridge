@@ -54,7 +54,16 @@ extern "C" {
 #define HB_LA_RX_CLOCK_EXTERNAL 1U
 #define HB_LA_RX_SAMPLE_EDGE_NEG 0U
 #define HB_LA_RX_SAMPLE_EDGE_POS 1U
+#ifndef HB_LA_PINMAP_WINDOWS
+#define HB_LA_PINMAP_WINDOWS 0
+#endif
+#if HB_LA_PINMAP_WINDOWS
+#define HB_LA_DEFAULT_RX_CLOCK_MODE HB_LA_RX_CLOCK_EXTERNAL
+#define HB_LA_DEFAULT_RX_CLK_IN_GPIO 47
+#else
+#define HB_LA_DEFAULT_RX_CLOCK_MODE HB_LA_RX_CLOCK_INTERNAL
 #define HB_LA_DEFAULT_RX_CLK_IN_GPIO 16
+#endif
 
 typedef enum {
     HB_LA_ENCODING_RAW = 0,
@@ -144,6 +153,15 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz);
 void hb_la_bs_verify_stop(void);
 void hb_la_bs_verify_get_info(hbprobe_la_bs_verify_info_t *info);
 uint32_t hb_la_bs_verify_read(uint32_t offset, uint8_t *dst, uint32_t len);
+
+esp_err_t hb_la_bss_standalone_debug_config(uint32_t selector,
+                                            uint32_t value);
+esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz);
+void hb_la_bss_standalone_debug_stop(void);
+void hb_la_bss_standalone_debug_get_info(
+    hbprobe_la_bs_standalone_debug_info_t *info);
+uint32_t hb_la_bss_standalone_debug_read(uint32_t offset, uint8_t *dst,
+                                         uint32_t len);
 
 esp_err_t hb_la_encoder_init(void);
 esp_err_t hb_la_encoder_config(const hb_la_config_t *config);

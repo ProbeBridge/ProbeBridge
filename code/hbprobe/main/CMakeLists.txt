@@ -7,6 +7,7 @@ idf_component_register(
         "hb_la_encoder.c"
         "hb_la_input.c"
         "hb_la_bs_verify.c"
+        "hb_la_bs_standalone_debug.c"
         "hb_la_parlio_raw_debug.c"
         "hbprobe_la.c"
         "hbprobe_profile.c"
@@ -18,3 +19,14 @@ idf_component_register(
     INCLUDE_DIRS "." "cmsis_dap"
     REQUIRES esp_driver_bitscrambler esp_driver_dma esp_driver_gpio esp_driver_ledc esp_driver_parlio esp_driver_rmt esp_driver_spi esp_driver_uart esp_hw_support esp_mm esp_timer
 )
+
+set(HB_LA_PINMAP "" CACHE STRING "LA RX pin map: auto, windows, or macos")
+if(HB_LA_PINMAP STREQUAL "windows")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HB_LA_PINMAP_WINDOWS=1)
+elseif(HB_LA_PINMAP STREQUAL "macos")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HB_LA_PINMAP_WINDOWS=0)
+elseif(CMAKE_HOST_WIN32)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HB_LA_PINMAP_WINDOWS=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HB_LA_PINMAP_WINDOWS=0)
+endif()

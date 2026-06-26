@@ -753,10 +753,10 @@ def ctrl_swd_status(dev):
     return dict(zip(keys, values))
 
 
-def ctrl_la_start(dev, sample_rate_hz):
+def ctrl_la_start(dev, sample_rate_hz, timeout_ms=None):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_START,
                       (sample_rate_hz >> 16) & 0xFFFF,
-                      sample_rate_hz & 0xFFFF, None)
+                      sample_rate_hz & 0xFFFF, None, timeout_ms)
 
 
 def ctrl_la_stop(dev):
@@ -1750,6 +1750,35 @@ def ctrl_la_prle_stream_start(dev, ep_count, timeout_ms=None, fake_complete=Fals
 
 def ctrl_la_prle_stream_stop(dev, timeout_ms=None):
     dev.ctrl_transfer(CTRL_OUT, REQ_LA_PRLE_STREAM_STOP, 0, 0, None, timeout_ms)
+
+
+def ctrl_la_prle_bench_status_libusb1(handle, timeout_ms=None):
+    raw = bytes(handle.controlRead(
+        CTRL_IN, REQ_LA_PRLE_BENCH_STATUS, 0, 0,
+        struct.calcsize(LA_PRLE_BENCH_FMT), timeout=timeout_ms))
+    values = struct.unpack(LA_PRLE_BENCH_FMT, raw)
+    if values[0] != LA_PRLE_BENCH_MAGIC:
+        raise RuntimeError("bad LA PARLIO RLE PSRAM benchmark magic")
+    return dict(zip(LA_PRLE_BENCH_KEYS, values))
+
+
+def ctrl_la_prle_bench_stop_libusb1(handle, timeout_ms=None):
+    handle.controlWrite(CTRL_OUT, REQ_LA_PRLE_BENCH_STOP, 0, 0, b"",
+                        timeout=timeout_ms)
+
+
+def ctrl_la_prle_stream_start_libusb1(handle, ep_count, timeout_ms=None,
+                                      fake_complete=False):
+    value = int(ep_count) & 0x0003
+    if fake_complete:
+        value |= 0x8000
+    handle.controlWrite(CTRL_OUT, REQ_LA_PRLE_STREAM_START, value, 0, b"",
+                        timeout=timeout_ms)
+
+
+def ctrl_la_prle_stream_stop_libusb1(handle, timeout_ms=None):
+    handle.controlWrite(CTRL_OUT, REQ_LA_PRLE_STREAM_STOP, 0, 0, b"",
+                        timeout=timeout_ms)
 
 
 def read_prle_usb_stream_once(dev, endpoints, chunk_size, timeout_ms):
@@ -3664,8 +3693,10 @@ def la_parlio_rle_psram_bench(args):
         pair_raw_mask = 0
     else:
         pair_raw_mask = parse_prle_pair_policy(args, args.active_channels)
+    product_start = bool(getattr(args, "product_start", False))
     print(
         "prle-pair-policy:",
+        f"source={'product' if product_start else 'bench'}",
         f"active_channels={args.active_channels}",
         f"enabled_channel_mask=0x{enabled_channel_mask:04x}",
         f"raw_channel_mask=0x{raw_channel_mask:04x}",
@@ -3700,7 +3731,10 @@ def la_parlio_rle_psram_bench(args):
     ctrl_la_prle_bench_config(dev, 8, 1 if args.prle_force_group_raw else 0)
     if not physical_channel_policy:
         ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
-    ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
+    if product_start:
+        ctrl_la_start(dev, args.sample_rate_hz, args.timeout_ms)
+    else:
+        ctrl_la_prle_bench_start(dev, args.sample_rate_hz, args.timeout_ms)
     prle_channel_map = ctrl_la_prle_channel_map(dev, args.timeout_ms)
     if int(prle_channel_map.get("error") or 0):
         raise RuntimeError(f"PRLE channel map resolve failed: 0x{int(prle_channel_map['error']):08x}")
@@ -3726,6 +3760,7 @@ def la_parlio_rle_psram_bench(args):
     stream_eps = [EP_LA_IN0]
     stream_started = False
     prle_decode_info = None
+    prle_decode_error = None
     prle_continuity_info = None
     prle_continuity_frame_errors = None
     prle_counter_ber_info = None
@@ -3735,6 +3770,34 @@ def la_parlio_rle_psram_bench(args):
     prle_output_path = args.prle_output or ""
     sr_output_path = args.sr_output or ""
     async_reader = None
+
+    def active_status():
+        if async_reader is not None and async_reader.handle is not None:
+            return ctrl_la_prle_bench_status_libusb1(
+                async_reader.handle, args.timeout_ms)
+        return ctrl_la_prle_bench_status(dev, args.timeout_ms)
+
+    def active_bench_stop():
+        if async_reader is not None and async_reader.handle is not None:
+            ctrl_la_prle_bench_stop_libusb1(async_reader.handle, args.timeout_ms)
+        else:
+            ctrl_la_prle_bench_stop(dev)
+
+    def active_stream_start():
+        if async_reader is not None and async_reader.handle is not None:
+            ctrl_la_prle_stream_start_libusb1(
+                async_reader.handle, ep_count, args.timeout_ms,
+                fake_complete=bool(args.fake_usb_stream))
+        else:
+            ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
+                                      fake_complete=bool(args.fake_usb_stream))
+
+    def active_stream_stop():
+        if async_reader is not None and async_reader.handle is not None:
+            ctrl_la_prle_stream_stop_libusb1(async_reader.handle, args.timeout_ms)
+        else:
+            ctrl_la_prle_stream_stop(dev, args.timeout_ms)
+
     stream_requested = bool(args.stream_usb or args.fake_usb_stream)
     if stream_requested:
         ep_count = max(1, min(int(args.stream_ep_count), 2))
@@ -3803,15 +3866,15 @@ def la_parlio_rle_psram_bench(args):
                 async_reader = reader_cls(
                     stream_eps, int(args.stream_chunk_size),
                     int(args.stream_timeout_ms), async_depth, stream_stats)
+                usb.util.dispose_resources(dev)
                 async_reader.start()
         if not args.stream_after_stop:
-            ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
-                                      fake_complete=bool(args.fake_usb_stream))
+            active_stream_start()
             stream_start = time.perf_counter()
             stream_started = True
 
     deadline = time.monotonic() + max(args.seconds + 2.0, 3.0)
-    status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+    status = active_status()
     if not args.quiet:
         print("la-parlio-rle-psram-start:", status)
     if args.no_active_status_poll:
@@ -3821,7 +3884,7 @@ def la_parlio_rle_psram_bench(args):
         if stream_stats is None or (args.stream_after_stop and not stream_started):
             time.sleep(max(expected_seconds + 0.25, 0.25))
         elif async_reader is not None:
-            async_reader.pump_until(no_poll_deadline, parse=False)
+            async_reader.pump_until(no_poll_deadline)
         else:
             while time.monotonic() < no_poll_deadline:
                 chunks = read_prle_usb_stream_once(
@@ -3831,13 +3894,13 @@ def la_parlio_rle_psram_bench(args):
                     update_prle_stream_stats(stream_stats, ep, data)
                 if not chunks:
                     time.sleep(0.001)
-        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        status = active_status()
         if not status.get("done") and status.get("active"):
-            ctrl_la_prle_bench_stop(dev)
+            active_bench_stop()
             time.sleep(0.05)
-            status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+            status = active_status()
         if stream_started and stream_stats is None:
-            ctrl_la_prle_stream_stop(dev, args.timeout_ms)
+            active_stream_stop()
             stream_end = time.perf_counter()
             stream_started = False
     while not status.get("done") and time.monotonic() < deadline:
@@ -3854,11 +3917,11 @@ def la_parlio_rle_psram_bench(args):
                 update_prle_stream_stats(stream_stats, ep, data)
             if not chunks:
                 time.sleep(0.002)
-        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        status = active_status()
     if not status.get("done") and status.get("active"):
-        ctrl_la_prle_bench_stop(dev)
+        active_bench_stop()
         time.sleep(0.05)
-        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        status = active_status()
 
     if stream_requested and args.stream_after_stop and not stream_started:
         if args.prle_async_stream and stream_stats is not None and async_reader is None:
@@ -3869,17 +3932,17 @@ def la_parlio_rle_psram_bench(args):
             async_reader = reader_cls(
                 stream_eps, int(args.stream_chunk_size),
                 int(args.stream_timeout_ms), async_depth, stream_stats)
+            usb.util.dispose_resources(dev)
             async_reader.start()
-        ctrl_la_prle_stream_start(dev, ep_count, args.timeout_ms,
-                                  fake_complete=bool(args.fake_usb_stream))
+        active_stream_start()
         stream_start = time.perf_counter()
         stream_started = True
 
     if stream_started:
         drain_deadline = time.monotonic() + max(float(args.stream_drain_seconds), 0.1)
         if async_reader is not None:
-            async_reader.pump_until(drain_deadline, parse=False)
-            status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+            async_reader.pump_until(drain_deadline)
+            status = active_status()
         elif stream_stats is not None:
             try:
                 usb.util.release_interface(dev, INTERFACE_LA)
@@ -3892,7 +3955,7 @@ def la_parlio_rle_psram_bench(args):
                     int(args.stream_timeout_ms))
                 for ep, data in chunks:
                     update_prle_stream_stats(stream_stats, ep, data)
-                status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+                status = active_status()
                 if (not chunks and not status.get("active") and
                         int(status.get("usb_stream_ready_count") or 0) == 0 and
                         int(status.get("usb_stream_inflight_count") or 0) == 0):
@@ -3901,15 +3964,15 @@ def la_parlio_rle_psram_bench(args):
                     time.sleep(0.002)
         else:
             while time.monotonic() < drain_deadline:
-                status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+                status = active_status()
                 if (not status.get("active") and
                         int(status.get("usb_stream_ready_count") or 0) == 0 and
                         int(status.get("usb_stream_inflight_count") or 0) == 0):
                     break
                 time.sleep(0.002)
-        ctrl_la_prle_stream_stop(dev, args.timeout_ms)
+        active_stream_stop()
         stream_end = time.perf_counter()
-        status = ctrl_la_prle_bench_status(dev, args.timeout_ms)
+        status = active_status()
         if stream_stats is not None:
             if async_reader is not None:
                 async_reader.close()
@@ -3921,11 +3984,21 @@ def la_parlio_rle_psram_bench(args):
             logic = None
             if (args.sr_output or args.validate_prle_continuity or
                     args.infer_gray_map or trigger_window_requested(args)):
-                logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
-                    stream_stats["blocks_by_sequence"],
-                    strict=not args.infer_gray_map,
-                    channel_map=prle_channel_map)
-            if args.sr_output:
+                decode_strict = (
+                    not args.infer_gray_map and
+                    int(stream_stats.get("missing_sequences") or 0) == 0 and
+                    int(stream_stats.get("sorted_sequence_errors") or 0) == 0
+                )
+                try:
+                    logic, prle_decode_info = decode_prle_blocks_to_sigrok_logic(
+                        stream_stats["blocks_by_sequence"],
+                        strict=decode_strict,
+                        channel_map=prle_channel_map)
+                except RuntimeError as exc:
+                    prle_decode_error = str(exc)
+                    logic = None
+                    prle_decode_info = None
+            if args.sr_output and logic is not None:
                 sample_rate = (prle_decode_info["sample_rate_hz"] or
                                int(args.sample_rate_hz))
                 sr_output_path = write_sigrok_sr(args.sr_output, logic,
@@ -3935,10 +4008,9 @@ def la_parlio_rle_psram_bench(args):
                     raise SystemExit(rc)
             if (args.validate_prle_continuity or args.infer_gray_map or
                     trigger_window_requested(args)):
-                if logic is None:
-                    raise RuntimeError("PRLE host validation has no decoded logic")
-                words = list(iter_sigrok_logic_words(logic))
-            if trigger_window_requested(args):
+                if logic is not None:
+                    words = list(iter_sigrok_logic_words(logic))
+            if trigger_window_requested(args) and logic is not None:
                 trigger_base = sr_output_path or prle_output_path or (
                     f"capture/prle_trigger_ch{args.trigger_channel}_"
                     f"{int(args.sample_rate_hz) // 1000}k_"
@@ -3952,7 +4024,7 @@ def la_parlio_rle_psram_bench(args):
                     "prle-decoded-logic",
                     sample_offset=0,
                 )
-            if args.validate_prle_continuity:
+            if args.validate_prle_continuity and logic is not None:
                 counter_mask = resolve_counter_mask(args, prle_channel_map)
                 prle_continuity_info = validate_prle_continuity_words(
                     words,
@@ -3971,7 +4043,7 @@ def la_parlio_rle_psram_bench(args):
                     prle_continuity_info,
                     prle_decode_info.get("frame_infos", []) if prle_decode_info else [],
                 )
-            if args.infer_gray_map:
+            if args.infer_gray_map and logic is not None:
                 if args.counter_kind != "gray16":
                     raise SystemExit("--infer-gray-map currently requires --counter-kind gray16")
                 prle_gray_map_info = infer_gray16_bit_map(
@@ -4138,6 +4210,8 @@ def la_parlio_rle_psram_bench(args):
         status["host_prle_psram_readback"] = prle_psram_readback_stats
 
     status["host_prle_channel_map"] = prle_channel_map
+    if prle_decode_error is not None:
+        status["host_prle_decode_error"] = prle_decode_error
     print("la-parlio-rle-psram-stop:", status)
     print(
         "prle-summary:",
@@ -4456,6 +4530,35 @@ def la_parlio_rle_psram_bench(args):
         if stream_stats.get("missing_sequence_examples"):
             print("prle-usb-host-missing-examples:",
                   stream_stats["missing_sequence_examples"])
+        status["host_prle_stream_stats"] = {
+            "bytes": int(stream_stats.get("bytes") or 0),
+            "payload_bytes": int(stream_stats.get("payload_bytes") or 0),
+            "reads": int(stream_stats.get("reads") or 0),
+            "chunk_reads": int(stream_stats.get("chunk_reads") or 0),
+            "blocks": int(stream_stats.get("blocks") or 0),
+            "bad_headers": int(stream_stats.get("bad_headers") or 0),
+            "sequence_errors": int(stream_stats.get("sequence_errors") or 0),
+            "sorted_sequence_errors": int(stream_stats.get("sorted_sequence_errors") or 0),
+            "missing_sequences": int(stream_stats.get("missing_sequences") or 0),
+            "duplicate_sequences": int(stream_stats.get("duplicate_sequences") or 0),
+            "invalid_payload_lengths": int(stream_stats.get("invalid_payload_lengths") or 0),
+            "short_reads": int(stream_stats.get("short_reads") or 0),
+            "resync_bytes": int(stream_stats.get("resync_bytes") or 0),
+            "last_sequence": stream_stats.get("last_sequence"),
+            "by_ep": {f"0x{int(ep):02x}": int(count)
+                      for ep, count in (stream_stats.get("by_ep") or {}).items()},
+            "async_completed": int(stream_stats.get("async_completed") or 0),
+            "async_completed_by_ep": {
+                f"0x{int(ep):02x}": int(count)
+                for ep, count in (stream_stats.get("async_completed_by_ep") or {}).items()
+            },
+            "async_errors": dict(stream_stats.get("async_errors") or {}),
+            "async_timeouts": int(stream_stats.get("async_timeouts") or 0),
+            "async_pending_high_watermark": int(stream_stats.get("async_pending_high_watermark") or 0),
+            "async_ordered_high_watermark": int(stream_stats.get("async_ordered_high_watermark") or 0),
+            "reassembly_pending_bytes": int(stream_stats.get("reassembly_pending_bytes") or 0),
+            "missing_sequence_examples": list(stream_stats.get("missing_sequence_examples") or []),
+        }
         if prle_decode_info is not None:
             print(
                 "prle-decode:",
@@ -4628,6 +4731,16 @@ def la_parlio_rle_psram_bench(args):
             "product_summary": product_summary,
             "status": status,
         })
+    if stream_stats is not None and (
+            int(stream_stats.get("missing_sequences") or 0) != 0 or
+            int(stream_stats.get("sorted_sequence_errors") or 0) != 0 or
+            int(stream_stats.get("duplicate_sequences") or 0) != 0 or
+            int(stream_stats.get("bad_headers") or 0) != 0 or
+            int(stream_stats.get("invalid_payload_lengths") or 0) != 0):
+        raise SystemExit(2)
+    if prle_decode_error is not None:
+        print("prle-decode-error:", prle_decode_error)
+        raise SystemExit(2)
     if result_class == LA_RESULT_CAPTURE_OVERFLOW:
         raise SystemExit(2)
     if prle_continuity_info is not None and not prle_continuity_info["ok"]:
@@ -7148,7 +7261,10 @@ def la_capture_auto(args):
     capture_config = la_capture_config_summary(product_policy_args, product_pair_policy)
     if not getattr(args, "no_la_soft_cleanup", False):
         dev = find_device(INTERFACE_LA, claim=False, configure=False)
-        ctrl_la_reset(dev)
+        try:
+            ctrl_la_reset(dev)
+        finally:
+            usb.util.dispose_resources(dev)
         time.sleep(max(0.0, float(getattr(args, "la_soft_cleanup_settle_seconds", 0.05))))
     probe_status = {
         "preflight_probe_skipped": 1,
@@ -7331,6 +7447,7 @@ def la_capture_auto(args):
     if int(prle_args.async_depth) <= 0:
         prle_args.async_depth = LA_PRLE_PRODUCT_ASYNC_DEPTH
     prle_args.prle_force_rle = False
+    prle_args.product_start = True
     prle_args.payload_bytes = LA_PRLE_ZC_PAYLOAD_BYTES
     prle_args.psram_buffer_bytes = max(int(prle_args.psram_buffer_bytes),
                                        product_storage_bytes)

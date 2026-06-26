@@ -29,6 +29,18 @@ INFO_MAGIC = 0x4C425356
 INFO_FMT = "<IHH" + ("I" * 26) + "16B16B"
 MAX_READ = 4096
 DEFAULT_TB_JTAG_SERIAL = "30:ED:A0:E3:10:EF"
+WINDOWS_RX_CLK_GPIO = 47
+MACOS_RX_CLK_GPIO = 16
+
+
+def resolve_pinmap(name: str) -> str:
+    if name == "auto":
+        return "windows" if sys.platform.startswith("win") else "macos"
+    return name
+
+
+def default_rx_clk_gpio(pinmap: str) -> int:
+    return WINDOWS_RX_CLK_GPIO if pinmap == "windows" else MACOS_RX_CLK_GPIO
 
 
 @dataclass
@@ -420,7 +432,8 @@ def main() -> None:
     parser.add_argument("--sample-rate-hz", type=int, default=1_000_000)
     parser.add_argument("--frequency-hz", type=int, default=1_000_000)
     parser.add_argument("--samples", type=int, default=65_536)
-    parser.add_argument("--rx-clk-gpio", type=int, default=16)
+    parser.add_argument("--pinmap", choices=("auto", "windows", "macos"), default="auto")
+    parser.add_argument("--rx-clk-gpio", type=int)
     parser.add_argument("--rx-sample-edge", choices=("neg", "pos"), default="neg")
     parser.add_argument("--enabled-mask", type=lambda v: int(v, 0), default=0xFFFF)
     parser.add_argument("--raw-mask", type=lambda v: int(v, 0), default=0xFFFF)
@@ -443,6 +456,10 @@ def main() -> None:
     parser.add_argument("--raw-output", default="")
     parser.add_argument("--json-output", default="")
     args = parser.parse_args()
+
+    pinmap = resolve_pinmap(args.pinmap)
+    if args.rx_clk_gpio is None:
+        args.rx_clk_gpio = default_rx_clk_gpio(pinmap)
 
     start_tx_if_requested(args)
     dev = hb.find_device(hb.INTERFACE_LA, claim=False, configure=False)

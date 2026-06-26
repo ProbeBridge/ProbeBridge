@@ -1,4 +1,5 @@
 #include "hb_la_internal.h"
+#include "hb_la_pinmap.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
@@ -20,7 +21,6 @@
 
 static const char *TAG = "hb_la_input";
 
-#define HB_LA_RX_CLK_OUT_GPIO GPIO_NUM_23
 #define HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES 120U
 #define HB_LA_PRLE_BS_IN_LOW 94U
 #define HB_LA_PRLE_BS_READ_NONE 0U
@@ -30,12 +30,6 @@ static const char *TAG = "hb_la_input";
 #define HB_LA_PRLE_BS_OPCODE_NOP 0x00C00000UL
 #define HB_LA_PRLE_BS_OPCODE_JMP_LOOP 0x0001005FUL
 
-static const gpio_num_t s_la_data_gpios[HB_LA_CHANNEL_COUNT] = {
-    GPIO_NUM_39, GPIO_NUM_40, GPIO_NUM_41, GPIO_NUM_42,
-    GPIO_NUM_43, GPIO_NUM_44, GPIO_NUM_45, GPIO_NUM_46,
-    GPIO_NUM_47, GPIO_NUM_48, GPIO_NUM_49, GPIO_NUM_50,
-    GPIO_NUM_52, GPIO_NUM_53, GPIO_NUM_54, GPIO_NUM_11,
-};
 
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
@@ -72,6 +66,7 @@ static void hb_la_input_msync_m2c(const void *ptr, uint32_t len)
     (void)esp_cache_msync((void *)start, end - start, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 }
 
+#if !HB_LA_PINMAP_WINDOWS
 static void hb_la_input_force_rx_clk_output(void)
 {
     const gpio_num_t clk_gpio = HB_LA_RX_CLK_OUT_GPIO;
@@ -83,6 +78,7 @@ static void hb_la_input_force_rx_clk_output(void)
     GPIO.func_out_sel_cfg[clk_gpio].oen_sel = 1;
     GPIO.enable_w1ts.val = BIT(clk_gpio);
 }
+#endif
 
 static void hb_la_bs_add_bits(uint8_t *program, uint32_t *byte_pos,
                               uint8_t *cur_byte, uint32_t *bit_pos,
@@ -150,23 +146,15 @@ static esp_err_t hb_la_input_build_runtime_bitscrambler(
         uint8_t mux[32];
         for (uint32_t out = 0; out < 32U; out++) {
             const uint32_t global_bit = inst * 32U + out;
-            /*
-             * Keep this runtime-generated mux in sync with the dd25c1b PRLE
-             * channel-map fix: direct PARLIO/BitScrambler payload reaches the
-             * block encoder rotated by one pair byte, so the generated program
-             * pre-rotates pair lanes and still selects physical pins from the
-             * resolved logical-to-physical map.
-             */
             const uint32_t output_pair = global_bit / 8U;
             const uint32_t pair_bit = global_bit & 7U;
-            const uint32_t logical_pair =
-                (output_pair + (HB_LA_PAIR_COUNT - 1U)) &
-                (HB_LA_PAIR_COUNT - 1U);
+            const uint32_t logical_pair = output_pair;
             const uint32_t logical_ch = logical_pair * 2U + (pair_bit >> 2U);
             const uint32_t phase = pair_bit & 3U;
             uint8_t physical = config->logical_to_physical[logical_ch];
             if (physical >= HB_LA_CHANNEL_COUNT) {
-                physical = (uint8_t)logical_ch;
+                mux[out] = HB_LA_PRLE_BS_IN_LOW;
+                continue;
             }
             mux[out] = (uint8_t)(phase * HB_LA_CHANNEL_COUNT + physical);
         }
@@ -192,7 +180,7 @@ static esp_err_t hb_la_input_build_runtime_bitscrambler(
         ESP_OK : ESP_ERR_INVALID_SIZE;
 }
 
-static esp_err_t hb_la_input_start_bitscrambler(const hb_la_config_t *config)
+static esp_err_t hb_la_input_prepare_bitscrambler(const hb_la_config_t *config)
 {
     if (s_rx_bitscrambler != NULL) {
         return ESP_OK;
@@ -213,8 +201,6 @@ static esp_err_t hb_la_input_start_bitscrambler(const hb_la_config_t *config)
                       err, TAG, "load RX BitScrambler program failed");
     ESP_GOTO_ON_ERROR(bitscrambler_reset(s_rx_bitscrambler), err, TAG,
                       "reset RX BitScrambler failed");
-    ESP_GOTO_ON_ERROR(bitscrambler_start(s_rx_bitscrambler), err, TAG,
-                      "start RX BitScrambler failed");
     return ESP_OK;
 
 err:
@@ -271,6 +257,11 @@ static esp_err_t hb_la_input_create_parlio(uint32_t sample_rate_hz,
     if (eof_data_len == 0U || eof_data_len > max_recv_size) {
         eof_data_len = max_recv_size;
     }
+    if (!use_external_clk && HB_LA_RX_CLK_OUT_GPIO == GPIO_NUM_NC) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    hb_la_prepare_rx_pins(data_width, use_external_clk ? clk_in_gpio : GPIO_NUM_NC);
+
     parlio_rx_unit_config_t rx_cfg = {
         .trans_queue_depth = 4,
         .max_recv_size = max_recv_size,
@@ -283,7 +274,7 @@ static esp_err_t hb_la_input_create_parlio(uint32_t sample_rate_hz,
         .clk_out_gpio_num = use_external_clk ? GPIO_NUM_NC : HB_LA_RX_CLK_OUT_GPIO,
         .valid_gpio_num = GPIO_NUM_NC,
         .flags = {
-            .free_clk = use_external_clk ? 0 : 1,
+            .free_clk = 1,
             .clk_gate_en = false,
         },
     };
@@ -291,15 +282,17 @@ static esp_err_t hb_la_input_create_parlio(uint32_t sample_rate_hz,
         rx_cfg.data_gpio_nums[i] = GPIO_NUM_NC;
     }
     for (uint32_t i = 0; i < data_width; i++) {
-        rx_cfg.data_gpio_nums[i] = s_la_data_gpios[i];
+        rx_cfg.data_gpio_nums[i] = hb_la_rx_data_gpio(i);
     }
 
     esp_err_t ret = parlio_new_rx_unit(&rx_cfg, &s_rx_unit);
     ESP_GOTO_ON_ERROR(ret, err, TAG, "new PARLIO RX unit failed");
+#if !HB_LA_PINMAP_WINDOWS
     if (!use_external_clk) {
         ESP_GOTO_ON_ERROR(gpio_output_enable(HB_LA_RX_CLK_OUT_GPIO), err, TAG,
                           "enable PARLIO RX clock GPIO failed");
     }
+#endif
 
     parlio_rx_soft_delimiter_config_t delimiter_cfg = {
         .sample_edge = sample_edge,
@@ -568,14 +561,10 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
                             (gpio_num_t)config->rx_clk_gpio,
                             sample_edge), TAG,
                         "create PARLIO failed");
-    ESP_RETURN_ON_ERROR(hb_la_input_start_bitscrambler(config), TAG,
-                        "start BitScrambler failed");
+    ESP_RETURN_ON_ERROR(hb_la_input_prepare_bitscrambler(config), TAG,
+                        "prepare BitScrambler failed");
     ESP_RETURN_ON_ERROR(parlio_rx_unit_enable(s_rx_unit, true), TAG,
                         "enable PARLIO RX failed");
-    ESP_RETURN_ON_ERROR(parlio_rx_soft_delimiter_start_stop(s_rx_unit,
-                                                            s_rx_delimiter,
-                                                            true),
-                        TAG, "start PARLIO delimiter failed");
 
     parlio_receive_config_t recv_cfg = {
         .delimiter = s_rx_delimiter,
@@ -590,9 +579,23 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
         hb_la_input_stop();
         return ret;
     }
+    ret = bitscrambler_start(s_rx_bitscrambler);
+    if (ret != ESP_OK) {
+        s_active = false;
+        hb_la_input_stop();
+        return ret;
+    }
+    ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
+    if (ret != ESP_OK) {
+        s_active = false;
+        hb_la_input_stop();
+        return ret;
+    }
+#if !HB_LA_PINMAP_WINDOWS
     if (config->rx_clock_mode != HB_LA_RX_CLOCK_EXTERNAL) {
         hb_la_input_force_rx_clk_output();
     }
+#endif
     ESP_LOGI(TAG, "PARLIO RX started rate=%" PRIu32 " payload=%" PRIu32
              " blocks=%" PRIu32 " eof=%u clock=%s gpio=%" PRIu32
              " edge=%s debug=%u target=%" PRIu32,
