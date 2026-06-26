@@ -131,19 +131,38 @@ def channel_index(channel_names: list[str], channel: str) -> int:
     raise ValueError(f"channel {channel!r} not found in {channel_names}")
 
 
+def default_data_channels(data_bits: int, data_first_bit: int) -> list[str]:
+    return [f"CH{data_first_bit + bit}" for bit in range(data_bits)]
+
+
+def parse_data_channels(text: str, data_bits: int, data_first_bit: int) -> list[str]:
+    if not text.strip():
+        return default_data_channels(data_bits, data_first_bit)
+    channels = [item.strip() for item in text.split(",") if item.strip()]
+    if len(channels) != data_bits:
+        raise ValueError(f"--data-channels must provide exactly {data_bits} channels, got {len(channels)}")
+    return channels
+
+
+def expected_visible_word(counter_start: int, index: int, data_first_bit: int, data_bits: int) -> int:
+    return ((counter_start + index) >> data_first_bit) & ((1 << data_bits) - 1)
+
+
 def make_parallel_decoder_json(
     sr_path: Path,
     *,
     channel_names: list[str],
     clock_channel: str,
+    data_channels: list[str],
+    data_first_bit: int,
     data_bits: int,
     sample_edge: str,
 ) -> Path:
     clk = channel_index(channel_names, clock_channel)
 
     channels = [{"clk": clk}]
-    for bit in range(data_bits):
-        channels.append({f"d{bit}": channel_index(channel_names, f"CH{bit}")})
+    for bit, data_channel in enumerate(data_channels):
+        channels.append({f"d{bit}": channel_index(channel_names, data_channel)})
     decoders = [{
         "id": "parallel",
         "channel": channels,
@@ -154,7 +173,7 @@ def make_parallel_decoder_json(
             "endianness": "little",
         },
         "version": 2,
-        "label": f"Parallel D0-D{data_bits - 1}",
+        "label": f"Parallel TXD{data_first_bit}-TXD{data_first_bit + data_bits - 1}",
         "stacked decoders": [],
         "view_index": 0,
         "show": {"parallel": True},
@@ -179,15 +198,20 @@ def convert_to_dsl(
     sr_path: Path,
     *,
     clock_channel: str = "CH15",
+    data_channels: list[str] | None = None,
+    data_first_bit: int = 0,
     data_bits: int = 14,
     sample_edge: str | None = None,
 ) -> Path:
     dsl_path = sr_path.with_suffix(".dsl")
     _, probes, _ = load_sr(sr_path)
+    active_data_channels = data_channels or default_data_channels(data_bits, data_first_bit)
     decoder_json = make_parallel_decoder_json(
         sr_path,
         channel_names=probes,
         clock_channel=clock_channel,
+        data_channels=active_data_channels,
+        data_first_bit=data_first_bit,
         data_bits=data_bits,
         sample_edge=sample_edge or stable_sample_edge(infer_edge_from_name(sr_path)),
     )
@@ -237,6 +261,8 @@ def verify_capture(
     *,
     clock_channel: str,
     marker_channel: str,
+    data_channels: list[str],
+    data_first_bit: int,
     data_bits: int,
     edge: int,
     sample_offset: int,
@@ -249,6 +275,7 @@ def verify_capture(
         raise RuntimeError(f"{clock_channel} not found in capture probes: {probes}")
     clk_bit = probes.index(clock_channel)
     marker_bit = probes.index(marker_channel) if marker_channel in probes else None
+    data_channel_bits = [probes.index(channel) for channel in data_channels]
     data_mask = (1 << data_bits) - 1
 
     rising: list[int] = []
@@ -305,13 +332,18 @@ def verify_capture(
         for edge_idx in selected_edges:
             sample_idx = edge_idx + offset
             if sample_idx < len(samples):
-                words.append(samples[sample_idx] & data_mask)
+                sample = samples[sample_idx]
+                word = 0
+                for bit, channel_bit in enumerate(data_channel_bits):
+                    if (sample >> channel_bit) & 1:
+                        word |= 1 << bit
+                words.append(word & data_mask)
         return words
 
     def count_increment_errors(words: list[int]) -> int:
         total = 0
         for idx in range(len(words) - 1):
-            expected = (words[idx] + 1) & data_mask
+            expected = expected_visible_word(counter_start, skip_edges + idx + 1, data_first_bit, data_bits)
             if words[idx + 1] != expected:
                 total += 1
         return total
@@ -342,7 +374,7 @@ def verify_capture(
     errors = []
     increment_errors = 0
     for idx in range(len(words) - 1):
-        expected = (words[idx] + 1) & data_mask
+        expected = expected_visible_word(counter_start, skip_edges + idx + 1, data_first_bit, data_bits)
         if words[idx + 1] != expected:
             increment_errors += 1
             if len(errors) >= 16:
@@ -358,7 +390,7 @@ def verify_capture(
     first_counter_errors = []
     bit_errors = [0 for _ in range(data_bits)]
     for idx, word in enumerate(words):
-        expected_word = (counter_start + skip_edges + idx) & data_mask
+        expected_word = expected_visible_word(counter_start, skip_edges + idx, data_first_bit, data_bits)
         mismatch = word ^ expected_word
         if mismatch:
             counter_errors += 1
@@ -391,6 +423,8 @@ def verify_capture(
         "probes": probes,
         "clock_channel": clock_channel,
         "marker_channel": marker_channel,
+        "data_channels": data_channels,
+        "data_first_bit": data_first_bit,
         "edge": "rising" if edge == 0 else "falling",
         "expected_freq_hz": expected_freq_hz,
         "measured_freq_hz": measured_freq,
@@ -424,10 +458,16 @@ def verify_capture(
     return result
 
 
-def run_sigrok_parallel_half(sr_path: Path, *, clock_channel: str, start_bit: int, bit_count: int, edge_name: str) -> list[dict[str, int]]:
+def run_sigrok_parallel_half(
+    sr_path: Path,
+    *,
+    clock_channel: str,
+    data_channels: list[str],
+    edge_name: str,
+) -> list[dict[str, int]]:
     decoder_parts = [f"parallel:clk={clock_channel}"]
-    for bit in range(bit_count):
-        decoder_parts.append(f"d{bit}=CH{start_bit + bit}")
+    for bit, data_channel in enumerate(data_channels):
+        decoder_parts.append(f"d{bit}={data_channel}")
     decoder_parts.append(f"clock_edge={edge_name}")
     decoder_spec = ":".join(decoder_parts)
     cp = subprocess.run(
@@ -464,6 +504,8 @@ def sigrok_parallel_decode_verify(
     sr_path: Path,
     *,
     clock_channel: str,
+    data_channels: list[str],
+    data_first_bit: int,
     data_bits: int,
     sample_edge: str,
     counter_start: int,
@@ -473,16 +515,14 @@ def sigrok_parallel_decode_verify(
     low_rows = run_sigrok_parallel_half(
         sr_path,
         clock_channel=clock_channel,
-        start_bit=0,
-        bit_count=low_bits,
+        data_channels=data_channels[:low_bits],
         edge_name=sample_edge,
     )
     if high_bits:
         high_rows = run_sigrok_parallel_half(
             sr_path,
             clock_channel=clock_channel,
-            start_bit=8,
-            bit_count=high_bits,
+            data_channels=data_channels[low_bits:],
             edge_name=sample_edge,
         )
     else:
@@ -501,11 +541,12 @@ def sigrok_parallel_decode_verify(
         counter_error_count = 0
         increment_error_count = 0
         for idx, word in enumerate(words[skip:]):
-            expected = (counter_start + idx) & data_mask
+            expected = expected_visible_word(counter_start, idx, data_first_bit, data_bits)
             if word != expected:
                 counter_error_count += 1
         for idx in range(skip, count - 1):
-            if words[idx + 1] != ((words[idx] + 1) & data_mask):
+            expected_next = expected_visible_word(counter_start, idx + 1 - skip, data_first_bit, data_bits)
+            if words[idx + 1] != expected_next:
                 increment_error_count += 1
         alignment_scores.append({
             "skip_rows": skip,
@@ -524,7 +565,11 @@ def sigrok_parallel_decode_verify(
     first_errors = []
     for idx, word in enumerate(words):
         used = idx >= skip_rows
-        expected = (counter_start + idx - skip_rows) & data_mask if used else None
+        expected = (
+            expected_visible_word(counter_start, idx - skip_rows, data_first_bit, data_bits)
+            if used
+            else None
+        )
         ok = bool(used and word == expected)
         if used and not ok and len(first_errors) < 16:
             first_errors.append({
@@ -556,12 +601,14 @@ def sigrok_parallel_decode_verify(
     result = {
         "sr": str(sr_path),
         "clock_channel": clock_channel,
+        "data_channels": data_channels,
+        "data_first_bit": data_first_bit,
         "data_bits": data_bits,
         "data_change_edge": infer_edge_from_name(sr_path),
         "sample_edge": sample_edge,
         "low_decoder_bits": low_bits,
         "high_decoder_bits": high_bits,
-        "note": "data_change_edge is the firmware edge where data changes; sample_edge is the sigrok/DSView parallel decoder clock_edge. sigrok-cli parallel decoder is run as D0-D7 and D8-D13 halves to avoid this local decoder build's >8-bit binary output overflow; DSView DSL embeds one D0-D13 parallel decoder.",
+        "note": "data_change_edge is the firmware edge where data changes; sample_edge is the sigrok/DSView parallel decoder clock_edge. data_first_bit identifies which TXD bit is mapped to decoder d0. sigrok-cli parallel decoder is run as halves to avoid this local decoder build's >8-bit binary output overflow; DSView DSL embeds one parallel decoder for the selected data bus.",
         "low_rows": len(low_rows),
         "high_rows": len(high_rows),
         "checked_words": count,
@@ -643,6 +690,8 @@ def reanalyze_existing(args: argparse.Namespace, out_dir: Path) -> int:
             dsl_path = convert_to_dsl(
                 sr_path,
                 clock_channel=args.clock_channel,
+                data_channels=args.data_channels_list,
+                data_first_bit=args.data_first_bit,
                 data_bits=args.data_bits,
                 sample_edge=stable_sample_edge(edge_name),
             )
@@ -650,6 +699,8 @@ def reanalyze_existing(args: argparse.Namespace, out_dir: Path) -> int:
             sr_path,
             clock_channel=args.clock_channel,
             marker_channel=args.marker_channel,
+            data_channels=args.data_channels_list,
+            data_first_bit=args.data_first_bit,
             data_bits=args.data_bits,
             edge=edge_map[edge_name],
             sample_offset=args.sample_offset,
@@ -661,6 +712,8 @@ def reanalyze_existing(args: argparse.Namespace, out_dir: Path) -> int:
             result["sigrok_parallel"] = sigrok_parallel_decode_verify(
                 sr_path,
                 clock_channel=args.clock_channel,
+                data_channels=args.data_channels_list,
+                data_first_bit=args.data_first_bit,
                 data_bits=args.data_bits,
                 sample_edge=stable_sample_edge(edge_name),
                 counter_start=args.counter_start,
@@ -712,6 +765,17 @@ def main() -> int:
     parser.add_argument("--marker-channel", default="CH14")
     parser.add_argument("--trigger-edge", default="r")
     parser.add_argument("--data-bits", type=int, default=14)
+    parser.add_argument(
+        "--data-first-bit",
+        type=int,
+        default=0,
+        help="TXD bit number mapped to decoder d0; use 2 when CH2..CH15 carry TXD2..TXD15",
+    )
+    parser.add_argument(
+        "--data-channels",
+        default="",
+        help="comma-separated logic-analyzer channels mapped to decoder d0..dN; default is CH<data-first-bit> upward",
+    )
     parser.add_argument("--threshold", default="0.9-0.9")
     parser.add_argument("--capture-ratio", type=int, default=10)
     parser.add_argument("--capture-timeout", type=float, default=15.0)
@@ -733,6 +797,7 @@ def main() -> int:
         help="sigrok/DSView parallel decoder sampling edge; this is not the firmware data-change edge",
     )
     args = parser.parse_args()
+    args.data_channels_list = parse_data_channels(args.data_channels, args.data_bits, args.data_first_bit)
 
     if args.parallel_decode_sr:
         sr_path = Path(args.parallel_decode_sr)
@@ -741,12 +806,16 @@ def main() -> int:
         dsl_path = convert_to_dsl(
             sr_path,
             clock_channel=args.clock_channel,
+            data_channels=args.data_channels_list,
+            data_first_bit=args.data_first_bit,
             data_bits=args.data_bits,
             sample_edge=sample_edge,
         )
         result = sigrok_parallel_decode_verify(
             sr_path,
             clock_channel=args.clock_channel,
+            data_channels=args.data_channels_list,
+            data_first_bit=args.data_first_bit,
             data_bits=args.data_bits,
             sample_edge=sample_edge,
             counter_start=args.counter_start,
@@ -794,6 +863,8 @@ def main() -> int:
             dsl_path = convert_to_dsl(
                 sr_path,
                 clock_channel=args.clock_channel,
+                data_channels=args.data_channels_list,
+                data_first_bit=args.data_first_bit,
                 data_bits=args.data_bits,
                 sample_edge=stable_sample_edge(edge_name),
             )
@@ -803,6 +874,8 @@ def main() -> int:
                 sr_path,
                 clock_channel=args.clock_channel,
                 marker_channel=args.marker_channel,
+                data_channels=args.data_channels_list,
+                data_first_bit=args.data_first_bit,
                 data_bits=args.data_bits,
                 edge=edge,
                 sample_offset=args.sample_offset,
@@ -814,6 +887,8 @@ def main() -> int:
                 result["sigrok_parallel"] = sigrok_parallel_decode_verify(
                     sr_path,
                     clock_channel=args.clock_channel,
+                    data_channels=args.data_channels_list,
+                    data_first_bit=args.data_first_bit,
                     data_bits=args.data_bits,
                     sample_edge=stable_sample_edge(edge_name),
                     counter_start=args.counter_start,
