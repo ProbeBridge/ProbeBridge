@@ -81,6 +81,7 @@ void parallel_tx_start(parallel_tx_t *ctx);
 void parallel_tx_stop(parallel_tx_t *ctx);
 void parallel_tx_task(parallel_tx_t *ctx);
 void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status);
+void parallel_tx_all_gpio_inputs(void);
 
 uint32_t parallel_tx_random_next(uint32_t state);
 

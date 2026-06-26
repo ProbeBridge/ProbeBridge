@@ -10,6 +10,10 @@ This project builds an independent RP2350/Pico 2 firmware that drives a
 - `GP28`: burst marker, high just before the finite burst starts and low after
   the burst drains.
 
+On reset and after idle-control commands complete, the firmware restores all
+bank0 GPIOs to input with pulls disabled. PIO/DMA TX claims the data, clock,
+and marker pins only while a burst is active.
+
 ## Output Modes
 
 - `counter16`: sends `counter_start`, then increments modulo `0x10000`.
@@ -90,6 +94,12 @@ Payload commands:
 - `0x22 STOP`.
 - `0x23 STATUS`.
 - `0x24 SEED`: `cmd, seed_le32`.
+- `0x25 GPIO_DRIVE`: `cmd, gpio, level, hold_us_le32`.
+
+`GPIO_DRIVE` first stops PIO TX, restores all GPIOs to input, drives the
+selected GPIO to `level` for `hold_us`, then restores all GPIOs to input again
+before returning the ACK. `hold_us=0` uses the default 1000 us hold time and
+the firmware clamps the hold time to 1000000 us.
 
 The USB CDC console also accepts newline-terminated commands, which are used by
 the automated capture tests:
@@ -98,6 +108,7 @@ the automated capture tests:
 - `start`
 - `stop`
 - `status`
+- `gpio <pin> <level> [hold_us]`
 - `boot`: enter RP2350 USB bootrom disk mode.
 
 Host-side helper:
@@ -105,6 +116,7 @@ Host-side helper:
 ```powershell
 python tools/enter_bootrom.py --transport hid
 python tools/enter_bootrom.py --transport cdc --port COM29
+python tools/gpio_hid.py 28 1 --hold-us 1000
 ```
 
 Mode values:

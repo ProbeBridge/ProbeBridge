@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hardware/gpio.h"
 #include "parallel_tx.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
@@ -11,10 +12,13 @@
 #define HID_CMD_STOP   0x22u
 #define HID_CMD_STATUS 0x23u
 #define HID_CMD_SEED   0x24u
+#define HID_CMD_GPIO_DRIVE 0x25u
 
 #define HID_RESP_STATUS 0xa3u
 #define HID_RESP_ACK    0xacu
 #define CONSOLE_LINE_MAX 96u
+#define GPIO_DRIVE_DEFAULT_US 1000u
+#define GPIO_DRIVE_MAX_US 1000000u
 
 static parallel_tx_t tx;
 static char console_line[CONSOLE_LINE_MAX];
@@ -122,6 +126,49 @@ static void handle_seed(const uint8_t *report, uint16_t size) {
     send_ack(HID_CMD_SEED, 0u);
 }
 
+static bool drive_gpio_temporarily(uint gpio, uint level, uint32_t hold_us) {
+    parallel_tx_stop(&tx);
+    parallel_tx_all_gpio_inputs();
+
+    if (gpio >= NUM_BANK0_GPIOS || level > 1u) {
+        parallel_tx_all_gpio_inputs();
+        return false;
+    }
+    if (hold_us == 0u) {
+        hold_us = GPIO_DRIVE_DEFAULT_US;
+    }
+    if (hold_us > GPIO_DRIVE_MAX_US) {
+        hold_us = GPIO_DRIVE_MAX_US;
+    }
+
+    gpio_init(gpio);
+    gpio_set_drive_strength(gpio, GPIO_DRIVE_STRENGTH_2MA);
+    gpio_set_slew_rate(gpio, GPIO_SLEW_RATE_SLOW);
+    gpio_put(gpio, level ? 1 : 0);
+    gpio_set_dir(gpio, GPIO_OUT);
+    sleep_us(hold_us);
+    parallel_tx_all_gpio_inputs();
+    return true;
+}
+
+static void handle_gpio_drive(const uint8_t *report, uint16_t size) {
+    if (size < 3u) {
+        send_ack(HID_CMD_GPIO_DRIVE, 1u);
+        return;
+    }
+
+    const uint gpio = report[1];
+    const uint level = report[2];
+    const uint32_t hold_us = size >= 7u ? read_le32(&report[3]) : GPIO_DRIVE_DEFAULT_US;
+    const bool ok = drive_gpio_temporarily(gpio, level, hold_us);
+    printf("gpio_drive gpio=%u level=%u hold_us=%lu ok=%u\r\n",
+           gpio,
+           level,
+           hold_us,
+           ok ? 1u : 0u);
+    send_ack(HID_CMD_GPIO_DRIVE, ok ? 0u : 1u);
+}
+
 static void process_hid_report(const uint8_t *report, uint16_t size) {
     if (size == 0) {
         return;
@@ -146,6 +193,9 @@ static void process_hid_report(const uint8_t *report, uint16_t size) {
         break;
     case HID_CMD_SEED:
         handle_seed(report, size);
+        break;
+    case HID_CMD_GPIO_DRIVE:
+        handle_gpio_drive(report, size);
         break;
     default:
         send_ack(report[0], 2u);
@@ -183,6 +233,9 @@ static void handle_console_line(const char *line) {
     unsigned long seed;
     unsigned counter_start;
     unsigned long burst_words = PARALLEL_TX_BUFFER_WORDS;
+    unsigned gpio;
+    unsigned level;
+    unsigned long hold_us = GPIO_DRIVE_DEFAULT_US;
 
     if (strcmp(line, "start") == 0 || strcmp(line, "1") == 0) {
         parallel_tx_start(&tx);
@@ -204,6 +257,16 @@ static void handle_console_line(const char *line) {
         strcmp(line, "reset_usb_boot") == 0) {
         printf("bootrom\r\n");
         reset_usb_boot(0, 0);
+        return;
+    }
+    int gpio_fields = sscanf(line, "gpio %u %u %lu", &gpio, &level, &hold_us);
+    if (gpio_fields == 2 || gpio_fields == 3) {
+        bool ok = drive_gpio_temporarily(gpio, level, (uint32_t)hold_us);
+        printf("gpio_drive gpio=%u level=%u hold_us=%lu ok=%u\r\n",
+               gpio,
+               level,
+               hold_us,
+               ok ? 1u : 0u);
         return;
     }
     int cfg_fields = sscanf(line, "cfg %u %u %lu %lx %x %lu",
@@ -259,8 +322,8 @@ int main(void) {
            PARALLEL_TX_DATA_BASE_PIN + PARALLEL_TX_DATA_PIN_COUNT - 1u,
            PARALLEL_TX_CLK_PIN);
     printf("marker: GP%u high during finite burst\r\n", PARALLEL_TX_MARKER_PIN);
-    printf("HID commands: 0x20 config, 0x21 start, 0x22 stop, 0x23 status, 0x24 seed\r\n");
-    printf("CDC commands: cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words], start, stop, status, boot\r\n");
+    printf("HID commands: 0x20 config, 0x21 start, 0x22 stop, 0x23 status, 0x24 seed, 0x25 gpio_drive\r\n");
+    printf("CDC commands: cfg <mode> <edge> <clk_hz> <seed_hex> <counter_start_hex> [burst_words], start, stop, status, boot, gpio <pin> <level> [hold_us]\r\n");
 
     while (true) {
         uint8_t report[64];
