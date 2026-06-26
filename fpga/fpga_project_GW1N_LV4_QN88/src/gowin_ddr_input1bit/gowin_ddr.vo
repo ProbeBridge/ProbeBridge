@@ -1,0 +1,56 @@
+//Copyright (C)2014-2025 Gowin Semiconductor Corporation.
+//All rights reserved.
+//File Title: Post-PnR Verilog Simulation Model file
+//Tool Version: V1.9.11.02 (64-bit)
+//Created Time: Fri Jun 26 15:26:33 2026
+
+`timescale 100 ps/100 ps
+module Gowin_DDR(
+	din,
+	fclk,
+	pclk,
+	reset,
+	calib,
+	q
+);
+input [0:0] din;
+input fclk;
+input pclk;
+input reset;
+input calib;
+output [7:0] q;
+wire GND;
+wire VCC;
+wire calib;
+wire [0:0] din;
+wire fclk;
+wire pclk;
+wire [7:0] q;
+wire reset;
+VCC VCC_cZ (
+  .V(VCC)
+);
+GND GND_cZ (
+  .G(GND)
+);
+GSR GSR (
+	.GSRI(VCC)
+);
+IDES8 \ides8_gen[0].ides8_inst  (
+	.D(din[0]),
+	.PCLK(pclk),
+	.FCLK(fclk),
+	.RESET(reset),
+	.CALIB(calib),
+	.Q0(q[0]),
+	.Q1(q[1]),
+	.Q2(q[2]),
+	.Q3(q[3]),
+	.Q4(q[4]),
+	.Q5(q[5]),
+	.Q6(q[6]),
+	.Q7(q[7])
+);
+defparam \ides8_gen[0].ides8_inst .GSREN="false";
+defparam \ides8_gen[0].ides8_inst .LSREN="true";
+endmodule

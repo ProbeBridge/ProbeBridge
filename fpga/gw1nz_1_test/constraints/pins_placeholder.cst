@@ -1,0 +1,61 @@
+// Preliminary CST for GW1NZ-LV1QN48C6/I5.
+// Do not use this file for PCB sign-off. Fill the remaining IO_LOC entries
+// after the board schematic pin assignment is available.
+//
+// Example Gowin CST style:
+// IO_LOC "sys_clk" 1;
+// IO_PORT "sys_clk" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+//
+IO_LOC "clk20_iot10a" IOT10A;
+IO_LOC "rst_n" 40;
+IO_LOC "serial_in[0]" 10;
+IO_LOC "serial_in[1]" 11;
+IO_LOC "serial_in[2]" 33;
+IO_LOC "serial_in[3]" 21;
+IO_LOC "serial_in[4]" 23;
+IO_LOC "serial_in[5]" 20;
+IO_LOC "serial_in[6]" 8;
+IO_LOC "serial_in[7]" 41;
+IO_LOC "gearbox_clk_50" 18;
+IO_LOC "gearbox_valid" 13;
+IO_LOC "pll_lock" 30;
+IO_LOC "gearbox_byte[0]" 14;
+IO_LOC "gearbox_byte[1]" 31;
+IO_LOC "gearbox_byte[2]" 39;
+IO_LOC "gearbox_byte[3]" 38;
+IO_LOC "gearbox_byte[4]" 34;
+IO_LOC "gearbox_byte[5]" 32;
+IO_LOC "gearbox_byte[6]" 29;
+IO_LOC "gearbox_byte[7]" 16;
+IO_LOC "gearbox_ch[0]" 17;
+IO_LOC "gearbox_ch[1]" 35;
+IO_LOC "gearbox_ch[2]" 9;
+
+IO_PORT "clk20_iot10a" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "rst_n" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_PORT "gearbox_clk_50" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_valid" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "pll_lock" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_ch[0]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_ch[1]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_ch[2]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[0]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[1]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[2]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[3]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[4]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[5]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[6]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "gearbox_byte[7]" IO_TYPE=LVCMOS33 DRIVE=8;
+IO_PORT "serial_in[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+IO_PORT "serial_in[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE;
+
+// Current assignment intentionally avoids JTAG, JTAGSEL_N, MODE0, and MODE1.
+// MSPI pins are used only as debug outputs, so this bitstream should still be
+// reviewed against the board schematic before hardware use.
