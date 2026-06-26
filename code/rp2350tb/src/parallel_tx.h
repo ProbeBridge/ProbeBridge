@@ -14,7 +14,10 @@
 #define PARALLEL_TX_MAX_CLK_HZ 40000000u
 #define PARALLEL_TX_TARGET_SYS_CLK_HZ 150000000u
 #define PARALLEL_TX_MAX_SYS_CLK_HZ 160000000u
-#define PARALLEL_TX_BUFFER_WORDS 32768u
+#define PARALLEL_TX_BUFFER_WORDS 65536u
+#define PARALLEL_TX_RING_WORDS PARALLEL_TX_BUFFER_WORDS
+#define PARALLEL_TX_RING_ADDR_BITS 17u
+#define PARALLEL_TX_RING_ALIGN_BYTES 131072u
 
 typedef enum {
     PARALLEL_TX_MODE_COUNTER16 = 0,
@@ -52,6 +55,7 @@ typedef struct {
 } parallel_tx_status_t;
 
 typedef struct {
+    uint16_t *buffer;
     PIO pio;
     uint sm;
     uint offset_rising;
@@ -72,7 +76,6 @@ typedef struct {
     volatile bool finishing;
     volatile bool marker_active;
     uint32_t dma_blocks;
-    uint32_t buffer[2][PARALLEL_TX_BUFFER_WORDS];
 } parallel_tx_t;
 
 void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm);
@@ -81,7 +84,7 @@ void parallel_tx_start(parallel_tx_t *ctx);
 void parallel_tx_stop(parallel_tx_t *ctx);
 void parallel_tx_task(parallel_tx_t *ctx);
 void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status);
-void parallel_tx_all_gpio_inputs(void);
+void parallel_tx_all_gpio_outputs_low(void);
 
 uint32_t parallel_tx_random_next(uint32_t state);
 

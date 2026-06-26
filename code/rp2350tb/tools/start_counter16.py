@@ -52,10 +52,10 @@ def send_line(ser, line: str, settle_s: float) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Start finite counter16 parallel TX cycles.")
+    parser = argparse.ArgumentParser(description="Start one continuous counter16 TX burst with one or more 65536-word loops.")
     parser.add_argument("frequency", type=parse_frequency, help="TX clock frequency, e.g. 10MHz or 10000000")
     parser.add_argument("edge", type=parse_edge, help="data-change edge: rising/falling or 0/1")
-    parser.add_argument("loops", type=int, nargs="?", default=1, help="number of full 65536-word counter16 cycles")
+    parser.add_argument("loops", type=int, nargs="?", default=1, help="number of contiguous full counter16 loops")
     parser.add_argument("--port", default="auto", help="CDC COM port; default auto-detects VID_CAFE PID_4010")
     parser.add_argument("--settle", type=float, default=0.08)
     args = parser.parse_args()
@@ -83,6 +83,7 @@ def main() -> int:
             ))
             logs.append(send_line(ser, "status", args.settle))
             logs.append(send_line(ser, "start", args.settle))
+            logs.append(send_line(ser, "status", args.settle))
     except Exception as exc:
         print(f"failed to start counter16 output: {exc}", file=sys.stderr)
         return 1

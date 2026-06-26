@@ -10,9 +10,10 @@ This project builds an independent RP2350/Pico 2 firmware that drives a
 - `GP28`: burst marker, high just before the finite burst starts and low after
   the burst drains.
 
-On reset and after idle-control commands complete, the firmware restores all
-bank0 GPIOs to input with pulls disabled. PIO/DMA TX claims the data, clock,
-and marker pins only while a burst is active.
+On reset and after idle-control commands complete, the firmware drives all
+bank0 GPIOs low with pulls disabled, 2 mA drive, and slow slew. PIO/DMA TX
+claims the data, clock, and marker pins only while a burst is active; after the
+burst drains, pins return to the low-output idle state.
 
 ## Output Modes
 
@@ -63,13 +64,17 @@ Representative plans:
 | 27 MHz | 108 MHz | 2 |
 | 40 MHz | 160 MHz | 2 |
 
-The firmware uses finite bursts. A single DMA channel feeds the PIO TX FIFO in
-up to 32768-word blocks, and the marker returns low after the DMA block and PIO
-FIFO drain. This avoids the earlier unbounded high-rate output case where USB
-CDC/HID could stop responding while the core kept refilling DMA forever. At
-50 MHz one full 32768-word block lasts about 655 us. The PIO loop is two
-instructions per word, so a 150 MHz system clock can generate a 50 MHz
-`tx_clk` with `clkdiv=1.5`.
+The firmware uses finite bursts. For `counter16`, the firmware preloads one
+full 65536-sample period into a 128 KiB, 16-bit DMA read ring and starts one DMA
+transfer for `65536 * loops` samples. Hardware read-address wrap repeats the
+period without a host or interrupt restart gap. The marker returns low after
+the requested transfer and PIO FIFO drain. This avoids the earlier unbounded
+high-rate output case where USB CDC/HID could stop responding while the core
+kept refilling DMA forever.
+
+`random16` uses the same 128 KiB sample buffer but does not repeat it as a
+ringed random stream; random bursts are capped at 65536 samples so PC-side
+seed verification still matches a continuous xorshift32 sequence.
 
 ## HID Commands
 
@@ -89,17 +94,19 @@ Payload commands:
 
 - `0x01`: reset to USB boot.
 - `0x02`: watchdog reboot to flash.
-- `0x20 CONFIG`: `cmd, mode, edge, clk_hz_le32, seed_le32, counter_start_le16`.
+- `0x20 CONFIG`: `cmd, mode, edge, clk_hz_le32, seed_le32, counter_start_le16,
+  optional burst_words_le32`.
 - `0x21 START`.
 - `0x22 STOP`.
 - `0x23 STATUS`.
 - `0x24 SEED`: `cmd, seed_le32`.
 - `0x25 GPIO_DRIVE`: `cmd, gpio, level, hold_us_le32`.
 
-`GPIO_DRIVE` first stops PIO TX, restores all GPIOs to input, drives the
-selected GPIO to `level` for `hold_us`, then restores all GPIOs to input again
-before returning the ACK. `hold_us=0` uses the default 1000 us hold time and
-the firmware clamps the hold time to 1000000 us.
+`GPIO_DRIVE` first stops PIO TX, records the selected GPIO's current level,
+drives the selected GPIO to `level` for `hold_us`, then restores that GPIO to
+its previous level before returning the ACK. GPIOs remain outputs; `hold_us=0`
+uses the default 1000 us hold time and the firmware clamps the hold time to
+1000000 us.
 
 The USB CDC console also accepts newline-terminated commands, which are used by
 the automated capture tests:
@@ -129,6 +136,9 @@ Edge values:
 
 - `0`: data changes on `tx_clk` rising edge.
 - `1`: data changes on `tx_clk` falling edge.
+
+For waveform decoding, configure the decoder sampling edge opposite to the data
+change edge.
 
 ## PC Expected Data
 

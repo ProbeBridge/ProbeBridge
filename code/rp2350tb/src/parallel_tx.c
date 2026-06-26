@@ -21,6 +21,7 @@ static parallel_tx_t *irq_ctx;
 
 static uint16_t rising_instructions[2];
 static uint16_t falling_instructions[2];
+static uint16_t tx_buffer[PARALLEL_TX_BUFFER_WORDS] __attribute__((aligned(PARALLEL_TX_RING_ALIGN_BYTES)));
 
 static const struct pio_program rising_program = {
     .instructions = rising_instructions,
@@ -125,6 +126,10 @@ static void normalize_config(parallel_tx_config_t *config) {
     if (config->burst_words == 0) {
         config->burst_words = PARALLEL_TX_BUFFER_WORDS;
     }
+    if (config->mode == PARALLEL_TX_MODE_RANDOM16 &&
+        config->burst_words > PARALLEL_TX_BUFFER_WORDS) {
+        config->burst_words = PARALLEL_TX_BUFFER_WORDS;
+    }
 }
 
 static void build_programs(void) {
@@ -136,12 +141,13 @@ static void build_programs(void) {
 }
 
 static void fill_buffer(parallel_tx_t *ctx, uint buffer_index, uint32_t word_count) {
-    uint32_t *buffer = ctx->buffer[buffer_index];
+    (void)buffer_index;
+    uint16_t *buffer = ctx->buffer;
 
     if (ctx->config.mode == PARALLEL_TX_MODE_RANDOM16) {
         for (uint32_t i = 0; i < word_count; ++i) {
             ctx->rng_state = parallel_tx_random_next(ctx->rng_state);
-            buffer[i] = ctx->rng_state & 0xffffu;
+            buffer[i] = (uint16_t)ctx->rng_state;
         }
     } else {
         for (uint32_t i = 0; i < word_count; ++i) {
@@ -165,12 +171,14 @@ static void init_pins_for_pio(PIO pio) {
     gpio_set_slew_rate(PARALLEL_TX_CLK_PIN, PARALLEL_TX_SLEW_RATE);
 }
 
-void parallel_tx_all_gpio_inputs(void) {
+void parallel_tx_all_gpio_outputs_low(void) {
     for (uint pin = 0; pin < NUM_BANK0_GPIOS; ++pin) {
         gpio_init(pin);
-        gpio_put(pin, 0);
-        gpio_set_dir(pin, GPIO_IN);
         gpio_disable_pulls(pin);
+        gpio_set_drive_strength(pin, PARALLEL_TX_DRIVE_STRENGTH);
+        gpio_set_slew_rate(pin, PARALLEL_TX_SLEW_RATE);
+        gpio_put(pin, 0);
+        gpio_set_dir(pin, GPIO_OUT);
     }
 }
 
@@ -210,33 +218,24 @@ static void configure_sm(parallel_tx_t *ctx) {
         ((1u << PARALLEL_TX_DATA_PIN_COUNT) - 1u) << PARALLEL_TX_DATA_BASE_PIN);
 }
 
-static void configure_dma_channel(parallel_tx_t *ctx, uint index, uint32_t word_count, int chain_to, bool start) {
+static void configure_dma_channel(parallel_tx_t *ctx, uint index, uint32_t word_count, bool ring_read, bool start) {
     const uint chan = (uint)ctx->dma_chan[index];
     dma_channel_config cfg = dma_channel_get_default_config(chan);
-    channel_config_set_transfer_data_size(&cfg, DMA_SIZE_32);
+    channel_config_set_transfer_data_size(&cfg, DMA_SIZE_16);
     channel_config_set_read_increment(&cfg, true);
     channel_config_set_write_increment(&cfg, false);
     channel_config_set_dreq(&cfg, pio_get_dreq(ctx->pio, ctx->sm, true));
-    if (chain_to >= 0) {
-        channel_config_set_chain_to(&cfg, (uint)ctx->dma_chan[chain_to]);
+    if (ring_read) {
+        channel_config_set_ring(&cfg, false, PARALLEL_TX_RING_ADDR_BITS);
     }
     dma_channel_configure(
         chan,
         &cfg,
         &ctx->pio->txf[ctx->sm],
-        ctx->buffer[index],
+        ctx->buffer,
         word_count,
         start);
     ctx->active_dma_words[index] = word_count;
-}
-
-static uint32_t next_block_words(parallel_tx_t *ctx) {
-    uint32_t words = ctx->samples_remaining;
-    if (words > PARALLEL_TX_BUFFER_WORDS) {
-        words = PARALLEL_TX_BUFFER_WORDS;
-    }
-    ctx->samples_remaining -= words;
-    return words;
 }
 
 static void finish_from_irq(parallel_tx_t *ctx) {
@@ -272,19 +271,7 @@ static void dma_irq0_handler(void) {
             ctx->active_dma_channels--;
         }
 
-        if (ctx->samples_remaining > 0) {
-            const uint other = i ^ 1u;
-            uint32_t words = next_block_words(ctx);
-            fill_buffer(ctx, i, words);
-            int chain_to = -1;
-            if (ctx->samples_remaining > 0 && ctx->active_dma_words[other] > 0) {
-                chain_to = (int)other;
-            }
-            configure_dma_channel(ctx, i, words, chain_to, false);
-            ctx->active_dma_channels++;
-        }
-
-        if (ctx->active_dma_channels == 0 && ctx->samples_remaining == 0) {
+        if (ctx->active_dma_channels == 0) {
             finish_from_irq(ctx);
         }
     }
@@ -292,6 +279,7 @@ static void dma_irq0_handler(void) {
 
 void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
     memset(ctx, 0, sizeof(*ctx));
+    ctx->buffer = tx_buffer;
     ctx->pio = pio;
     ctx->sm = sm;
     ctx->dma_chan[0] = dma_claim_unused_channel(true);
@@ -315,7 +303,7 @@ void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
     irq_set_exclusive_handler(DMA_IRQ_0, dma_irq0_handler);
     irq_set_enabled(DMA_IRQ_0, true);
 
-    parallel_tx_all_gpio_inputs();
+    parallel_tx_all_gpio_outputs_low();
 }
 
 void parallel_tx_set_config(parallel_tx_t *ctx, const parallel_tx_config_t *config) {
@@ -353,20 +341,15 @@ void parallel_tx_start(parallel_tx_t *ctx) {
     init_marker_pin();
     init_pins_for_pio(ctx->pio);
     configure_sm(ctx);
-    uint32_t words0 = next_block_words(ctx);
-    if (words0 == 0) {
+    const uint32_t preload_words =
+        ctx->config.burst_words > PARALLEL_TX_RING_WORDS ? PARALLEL_TX_RING_WORDS : ctx->config.burst_words;
+    if (preload_words == 0) {
         return;
     }
-    fill_buffer(ctx, 0, words0);
+    fill_buffer(ctx, 0, preload_words);
+    ctx->samples_remaining = 0;
     ctx->active_dma_channels = 1;
-
-    uint32_t words1 = next_block_words(ctx);
-    if (words1 > 0) {
-        fill_buffer(ctx, 1, words1);
-        ctx->active_dma_channels = 2;
-        configure_dma_channel(ctx, 1, words1, ctx->samples_remaining > 0 ? 0 : -1, false);
-    }
-    configure_dma_channel(ctx, 0, words0, words1 > 0 ? 1 : -1, false);
+    configure_dma_channel(ctx, 0, ctx->config.burst_words, ctx->config.burst_words > preload_words, false);
     ctx->running = true;
     gpio_put(PARALLEL_TX_MARKER_PIN, 1);
     pio_sm_set_enabled(ctx->pio, ctx->sm, true);
@@ -387,7 +370,7 @@ void parallel_tx_stop(parallel_tx_t *ctx) {
     gpio_put(PARALLEL_TX_MARKER_PIN, 0);
     ctx->finishing = false;
     ctx->marker_active = false;
-    parallel_tx_all_gpio_inputs();
+    parallel_tx_all_gpio_outputs_low();
 }
 
 void parallel_tx_task(parallel_tx_t *ctx) {
@@ -405,7 +388,7 @@ void parallel_tx_task(parallel_tx_t *ctx) {
     gpio_put(PARALLEL_TX_MARKER_PIN, 0);
     ctx->finishing = false;
     ctx->marker_active = false;
-    parallel_tx_all_gpio_inputs();
+    parallel_tx_all_gpio_outputs_low();
 }
 
 void parallel_tx_get_status(parallel_tx_t *ctx, parallel_tx_status_t *status) {
