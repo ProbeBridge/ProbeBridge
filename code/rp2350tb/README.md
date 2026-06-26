@@ -129,6 +129,10 @@ python tools/gpio_hid.py 28 1 --hold-us 1000
 python tools/start_counter16.py 10MHz rising 3 --port COM29
 ```
 
+For `start_counter16.py`, one loop is exactly 65536 transmitted samples:
+`0x0000..0xffff`. On a correctly captured 16-bit bus, `txd15` is high for one
+continuous half-period during `loops=1`, not four separate counter periods.
+
 Mode values:
 
 - `0`: counter16.

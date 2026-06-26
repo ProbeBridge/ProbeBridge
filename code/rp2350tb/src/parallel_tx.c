@@ -217,7 +217,8 @@ static void configure_sm(parallel_tx_t *ctx) {
         ctx->pio,
         ctx->sm,
         0,
-        ((1u << PARALLEL_TX_DATA_PIN_COUNT) - 1u) << PARALLEL_TX_DATA_BASE_PIN);
+        (((1u << PARALLEL_TX_DATA_PIN_COUNT) - 1u) << PARALLEL_TX_DATA_BASE_PIN) |
+            (1u << PARALLEL_TX_CLK_PIN));
 }
 
 static uint32_t dma_block_count(uint32_t word_count) {
@@ -348,7 +349,6 @@ void parallel_tx_init(parallel_tx_t *ctx, PIO pio, uint sm) {
 
     build_programs();
     init_marker_pin();
-    init_pins_for_pio(pio);
     ctx->offset_rising = pio_add_program(pio, &rising_program);
     ctx->offset_falling = pio_add_program(pio, &falling_program);
 
@@ -397,9 +397,6 @@ void parallel_tx_start(parallel_tx_t *ctx) {
     ctx->marker_active = true;
     ctx->dma_blocks = 0;
 
-    init_marker_pin();
-    init_pins_for_pio(ctx->pio);
-    configure_sm(ctx);
     const uint32_t preload_words =
         ctx->config.burst_words > PARALLEL_TX_BUFFER_WORDS ? PARALLEL_TX_BUFFER_WORDS : ctx->config.burst_words;
     if (preload_words == 0) {
@@ -409,6 +406,10 @@ void parallel_tx_start(parallel_tx_t *ctx) {
     ctx->samples_remaining = 0;
     ctx->active_dma_channels = 1;
     configure_all_dma_chunks(ctx);
+
+    init_marker_pin();
+    configure_sm(ctx);
+    init_pins_for_pio(ctx->pio);
     ctx->running = true;
     gpio_put(PARALLEL_TX_MARKER_PIN, 1);
     pio_sm_set_enabled(ctx->pio, ctx->sm, true);
