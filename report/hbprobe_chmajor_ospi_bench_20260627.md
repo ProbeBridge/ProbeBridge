@@ -231,3 +231,77 @@ python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-rx --iterations 256 --spi
 ### Current conclusion
 
 GPSPI2 octal DTR RX to internal RAM is usable in this benchmark without changing IDF. For the FPGA path, 40 MHz octal DTR provides roughly 75 MB/s measured DMA throughput for 32256-byte chunks, and 80 MHz octal DTR reaches about 141 MB/s in the same internal-RAM RX test. The remaining product risk is external timing/SI with a real FPGA source, especially because GPSPI2 cannot receive DQS.
+
+## Update: concurrent OSPI DTR + encoder + DMA2D PSRAM bench
+
+Added an independent combined mode to `hb_la_chmajor_bench`:
+
+- OSPI DTR RX runs at SCK 80 MHz by default.
+- OSPI writes into a 4-block internal raw ring.
+- Encoder reads a separate fifth internal raw block that is prefilled with worst-case channel-major data.
+- Encoder releases one OSPI raw-ring slot immediately after CPU block encode completes, then writes the encoded frame to PSRAM through DMA2D.
+- Host command: `python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-encoder --workers {1,2}`.
+
+Important implementation pitfall: the first combined attempt started the OSPI task first and gave it higher priority than the encoder. At 80 MHz DTR it filled all four raw-ring slots before the encoder got useful runtime, producing a false overflow. The benchmark now starts encoder workers first, pins OSPI to core0, pins worker0 to core1, and gives encoder tasks slightly higher priority than the OSPI producer.
+
+### Reference single-path repeats
+
+OSPI-only, current firmware:
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-rx --iterations 256 --spi-clock-hz 80000000 --spi-chunk-bytes 32256
+```
+
+- completed: 256 / 256
+- RX min/avg/max: 227 / 227 / 236 us
+- throughput: 140.477 MB/s
+- flags: `0x00000007`
+- `ms_dlen=0x0001f7ff`
+
+Encoder-only, current firmware:
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py encoder --iterations 256
+```
+
+- completed: 256 / 256
+- encode min/avg/max: 185 / 186 / 199 us
+- output bytes per block: 32400
+- raw fallback channels: 16
+
+### Combined, single worker
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-encoder --workers 1 --iterations 256 --spi-clock-hz 80000000 --spi-chunk-bytes 32256
+```
+
+- result: error, raw ring overflow
+- encoded blocks before stop: 4 / 256
+- OSPI blocks before stop: 7 / 256
+- raw ring high watermark: 4 / 4
+- encode min/avg/max: 189 / 190 / 194 us
+- OSPI RX min/avg/max: 228 / 230 / 235 us
+- DMA2D write avg/max: 83 / 85 us
+- total encode+DMA2D wall avg/max: 957 / 966 us
+
+Conclusion: single worker is not a viable 80 MHz DTR combined path with this release-after-encode model. It can encode quickly, but one worker cannot cycle through encode + DMA2D + cache maintenance fast enough to keep the 4-block raw ring below overflow.
+
+### Combined, dual worker
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-encoder --workers 2 --iterations 256 --spi-clock-hz 80000000 --spi-chunk-bytes 32256
+```
+
+- result: pass
+- completed encoder blocks: 256 / 256
+- completed OSPI blocks: 256 / 256
+- raw ring high watermark: 2 / 4
+- raw ring overflow: 0
+- encode min/avg/max: 201 / 204 / 535 us
+- OSPI RX min/avg/max: 228 / 229 / 244 us
+- DMA2D write avg/max: 86 / 402 us
+- total encode+DMA2D wall avg/max: 968 / 1399 us
+- input bytes: 8257536
+- output bytes: 8294400
+
+Conclusion: dual worker can keep the 4-block raw ring from overflowing at OSPI DTR SCK 80 MHz when release happens at CPU encode completion. However, the full per-block wall time remains much larger than `encode_us + dma2d_us` because the current DMA2D helper also does post-DMA cache synchronization before returning. This means the raw-ring producer is safe in this synthetic test, but PSRAM writer latency still needs separate attention if the product path uses a limited output-stage pool instead of a large PSRAM destination span.

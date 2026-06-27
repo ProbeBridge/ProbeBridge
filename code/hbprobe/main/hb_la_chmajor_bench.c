@@ -1,16 +1,23 @@
 #include "hb_la_chmajor_bench.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "driver/spi_common.h"
 #include "driver/spi_master.h"
 #include "esp_attr.h"
+#include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
+#include "esp_private/dma2d.h"
 #include "esp_timer.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "hal/dma2d_types.h"
 #include "hbprobe_usb.h"
+#include "soc/dma2d_channel.h"
 #include "soc/spi_struct.h"
 #include "tusb.h"
 
@@ -20,17 +27,25 @@
 #define HB_LA_CHMAJOR_STATE_ERROR 3U
 #define HB_LA_CHMAJOR_MODE_ENCODER 1U
 #define HB_LA_CHMAJOR_MODE_OSPI_RX 2U
+#define HB_LA_CHMAJOR_MODE_OSPI_ENCODER 3U
 #define HB_LA_CHMAJOR_DEFAULT_CHANNELS 16U
 #define HB_LA_CHMAJOR_DEFAULT_WORDS_PER_CHANNEL 252U
 #define HB_LA_CHMAJOR_DEFAULT_BLOCK_BYTES \
     (HB_LA_CHMAJOR_DEFAULT_CHANNELS * HB_LA_CHMAJOR_DEFAULT_WORDS_PER_CHANNEL * sizeof(uint64_t))
 #define HB_LA_CHMAJOR_MAX_BLOCK_BYTES (64U * 1024U)
 #define HB_LA_CHMAJOR_DEFAULT_ITERATIONS 1024U
-#define HB_LA_CHMAJOR_DEFAULT_SPI_CLOCK_HZ 40000000U
+#define HB_LA_CHMAJOR_DEFAULT_SPI_CLOCK_HZ 80000000U
 #define HB_LA_CHMAJOR_DEFAULT_SPI_QUEUE_DEPTH 4U
 #define HB_LA_CHMAJOR_FLAG_SPI_DDR (1U << 0)
 #define HB_LA_CHMAJOR_FLAG_SPI_OCTAL (1U << 1)
 #define HB_LA_CHMAJOR_FLAG_SPI_DTR_HALF_BITLEN (1U << 2)
+#define HB_LA_CHMAJOR_RAW_RING_DEPTH 4U
+#define HB_LA_CHMAJOR_MAX_WORKERS 2U
+#define HB_LA_CHMAJOR_CACHE_LINE_BYTES 64U
+#define HB_LA_CHMAJOR_TASK_STACK_WORDS 4096U
+#define HB_LA_CHMAJOR_DMA2D_TIMEOUT_MS 2000U
+#define HB_LA_CHMAJOR_OSPI_TASK_PRIORITY 21U
+#define HB_LA_CHMAJOR_ENCODER_TASK_PRIORITY 22U
 
 typedef struct {
     uint32_t iterations;
@@ -44,6 +59,7 @@ typedef struct {
     uint32_t spi_addr_bits;
     uint32_t spi_dummy_bits;
     uint32_t flags;
+    uint32_t worker_count;
 } hb_la_chmajor_bench_config_t;
 
 static hb_la_chmajor_bench_config_t s_cfg = {
@@ -60,10 +76,243 @@ static hb_la_chmajor_bench_config_t s_cfg = {
     .flags = HB_LA_CHMAJOR_FLAG_SPI_DDR |
         HB_LA_CHMAJOR_FLAG_SPI_OCTAL |
         HB_LA_CHMAJOR_FLAG_SPI_DTR_HALF_BITLEN,
+    .worker_count = 1U,
 };
 
 static hbprobe_la_chmajor_bench_info_t s_info;
 static bool s_ospi_dtr_active;
+
+typedef struct {
+    SemaphoreHandle_t done_sem;
+} hb_la_chmajor_dma2d_wait_ctx_t;
+
+typedef struct {
+    intptr_t tx_desc_base_addr;
+    intptr_t rx_desc_base_addr;
+    dma2d_transfer_ability_t ability;
+    hb_la_chmajor_dma2d_wait_ctx_t *wait_ctx;
+} hb_la_chmajor_dma2d_m2m_config_t;
+
+typedef struct hb_la_chmajor_dma2d_transaction {
+    hb_la_chmajor_dma2d_m2m_config_t config;
+    dma2d_trans_config_t transaction;
+    uint8_t transaction_placeholder[];
+} hb_la_chmajor_dma2d_transaction_t;
+
+typedef struct {
+    uint8_t *tx_desc;
+    uint8_t *rx_desc;
+    hb_la_chmajor_dma2d_transaction_t *transaction;
+    hb_la_chmajor_dma2d_wait_ctx_t wait_ctx;
+    SemaphoreHandle_t done_sem;
+} hb_la_chmajor_dma2d_worker_t;
+
+static uint32_t hb_la_chmajor_cache_sync_len(uint32_t len)
+{
+    return (len + HB_LA_CHMAJOR_CACHE_LINE_BYTES - 1U) &
+           ~(HB_LA_CHMAJOR_CACHE_LINE_BYTES - 1U);
+}
+
+static bool IRAM_ATTR hb_la_chmajor_dma2d_done_cb(
+    dma2d_channel_handle_t dma2d_chan, dma2d_event_data_t *event_data,
+    void *user_data)
+{
+    (void)dma2d_chan;
+    (void)event_data;
+    hb_la_chmajor_dma2d_transaction_t *transaction =
+        (hb_la_chmajor_dma2d_transaction_t *)user_data;
+    BaseType_t hp_task_woken = pdFALSE;
+    if (transaction != NULL && transaction->config.wait_ctx != NULL &&
+        transaction->config.wait_ctx->done_sem != NULL) {
+        xSemaphoreGiveFromISR(transaction->config.wait_ctx->done_sem,
+                              &hp_task_woken);
+    }
+    return hp_task_woken == pdTRUE;
+}
+
+static bool hb_la_chmajor_dma2d_on_picked(
+    uint32_t channel_num, const dma2d_trans_channel_info_t *dma2d_chans,
+    void *user_config)
+{
+    if (channel_num != 2U || dma2d_chans == NULL || user_config == NULL) {
+        return false;
+    }
+
+    hb_la_chmajor_dma2d_transaction_t *transaction =
+        (hb_la_chmajor_dma2d_transaction_t *)user_config;
+    dma2d_channel_handle_t tx_chan = NULL;
+    dma2d_channel_handle_t rx_chan = NULL;
+    for (uint32_t i = 0; i < channel_num; i++) {
+        if (dma2d_chans[i].dir == DMA2D_CHANNEL_DIRECTION_TX) {
+            tx_chan = dma2d_chans[i].chan;
+        } else {
+            rx_chan = dma2d_chans[i].chan;
+        }
+    }
+    if (tx_chan == NULL || rx_chan == NULL) {
+        return false;
+    }
+
+    dma2d_trigger_t trigger = {
+        .periph = DMA2D_TRIG_PERIPH_M2M,
+        .periph_sel_id = SOC_DMA2D_TRIG_PERIPH_M2M_TX,
+    };
+    (void)dma2d_connect(tx_chan, &trigger);
+    trigger.periph_sel_id = SOC_DMA2D_TRIG_PERIPH_M2M_RX;
+    (void)dma2d_connect(rx_chan, &trigger);
+    (void)dma2d_set_transfer_ability(tx_chan, &transaction->config.ability);
+    (void)dma2d_set_transfer_ability(rx_chan, &transaction->config.ability);
+
+    dma2d_rx_event_callbacks_t rx_callbacks = {
+        .on_recv_eof = hb_la_chmajor_dma2d_done_cb,
+    };
+    (void)dma2d_register_rx_event_callbacks(rx_chan, &rx_callbacks,
+                                            transaction);
+    (void)dma2d_set_desc_addr(tx_chan,
+                              transaction->config.tx_desc_base_addr);
+    (void)dma2d_set_desc_addr(rx_chan,
+                              transaction->config.rx_desc_base_addr);
+    (void)dma2d_start(tx_chan);
+    (void)dma2d_start(rx_chan);
+    return false;
+}
+
+static dma2d_descriptor_t *hb_la_chmajor_dma2d_desc_at(uint8_t *base)
+{
+    return (dma2d_descriptor_t *)(void *)base;
+}
+
+static void hb_la_chmajor_dma2d_init_desc_linear(dma2d_descriptor_t *desc,
+                                                 void *buffer,
+                                                 uint32_t length,
+                                                 bool tx_eof)
+{
+    memset(desc, 0, sizeof(*desc));
+    desc->vb_size = length & 0x3FFFU;
+    desc->hb_length = length & 0x3FFFU;
+    desc->va_size = (length >> 14) & 0x3FFFU;
+    desc->ha_length = (length >> 14) & 0x3FFFU;
+    desc->owner = DMA2D_DESCRIPTOR_BUFFER_OWNER_DMA;
+    desc->suc_eof = tx_eof ? 1U : 0U;
+    desc->dma2d_en = 0U;
+    desc->mode = DMA2D_DESCRIPTOR_BLOCK_RW_MODE_SINGLE;
+    desc->buffer = buffer;
+    desc->next = NULL;
+}
+
+static esp_err_t hb_la_chmajor_dma2d_worker_init(
+    hb_la_chmajor_dma2d_worker_t *worker)
+{
+    memset(worker, 0, sizeof(*worker));
+    worker->tx_desc = heap_caps_aligned_calloc(
+        HB_LA_CHMAJOR_CACHE_LINE_BYTES, 1, HB_LA_CHMAJOR_CACHE_LINE_BYTES,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    worker->rx_desc = heap_caps_aligned_calloc(
+        HB_LA_CHMAJOR_CACHE_LINE_BYTES, 1, HB_LA_CHMAJOR_CACHE_LINE_BYTES,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    worker->transaction = heap_caps_calloc(
+        1, sizeof(*worker->transaction) + SIZEOF_DMA2D_TRANS_T,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    worker->done_sem = xSemaphoreCreateBinary();
+    if (worker->tx_desc == NULL || worker->rx_desc == NULL ||
+        worker->transaction == NULL || worker->done_sem == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+static void hb_la_chmajor_dma2d_worker_deinit(
+    hb_la_chmajor_dma2d_worker_t *worker)
+{
+    if (worker->done_sem != NULL) {
+        vSemaphoreDelete(worker->done_sem);
+        worker->done_sem = NULL;
+    }
+    heap_caps_free(worker->tx_desc);
+    heap_caps_free(worker->rx_desc);
+    heap_caps_free(worker->transaction);
+    memset(worker, 0, sizeof(*worker));
+}
+
+static esp_err_t hb_la_chmajor_dma2d_copy_linear(
+    dma2d_pool_handle_t pool, hb_la_chmajor_dma2d_worker_t *worker,
+    const void *src, void *dst, uint32_t len, uint32_t *elapsed_us)
+{
+    if (elapsed_us != NULL) {
+        *elapsed_us = 0U;
+    }
+    if (pool == NULL || worker == NULL || src == NULL || dst == NULL ||
+        len == 0U || worker->tx_desc == NULL || worker->rx_desc == NULL ||
+        worker->transaction == NULL || worker->done_sem == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    dma2d_descriptor_t *tx = hb_la_chmajor_dma2d_desc_at(worker->tx_desc);
+    dma2d_descriptor_t *rx = hb_la_chmajor_dma2d_desc_at(worker->rx_desc);
+    hb_la_chmajor_dma2d_init_desc_linear(tx, (void *)src, len, true);
+    hb_la_chmajor_dma2d_init_desc_linear(rx, dst, len, false);
+
+    const uint32_t sync_len = hb_la_chmajor_cache_sync_len(len);
+    (void)esp_cache_msync((void *)src, sync_len,
+                          ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)esp_cache_msync(dst, sync_len,
+                          ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)esp_cache_msync(worker->tx_desc, HB_LA_CHMAJOR_CACHE_LINE_BYTES,
+                          ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+    (void)esp_cache_msync(worker->rx_desc, HB_LA_CHMAJOR_CACHE_LINE_BYTES,
+                          ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                          ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+
+    while (xSemaphoreTake(worker->done_sem, 0) == pdTRUE) {
+    }
+
+    hb_la_chmajor_dma2d_transaction_t *transaction = worker->transaction;
+    memset(transaction, 0, sizeof(*transaction) + SIZEOF_DMA2D_TRANS_T);
+    worker->wait_ctx.done_sem = worker->done_sem;
+    transaction->config.tx_desc_base_addr = (intptr_t)tx;
+    transaction->config.rx_desc_base_addr = (intptr_t)rx;
+    transaction->config.ability = (dma2d_transfer_ability_t) {
+        .desc_burst_en = true,
+        .data_burst_length = 128,
+        .access_ext_mem = true,
+        .mb_size = DMA2D_MACRO_BLOCK_SIZE_NONE,
+    };
+    transaction->config.wait_ctx = &worker->wait_ctx;
+    transaction->transaction = (dma2d_trans_config_t) {
+        .tx_channel_num = 1,
+        .rx_channel_num = 1,
+        .channel_flags = DMA2D_CHANNEL_FUNCTION_FLAG_SIBLING,
+        .on_job_picked = hb_la_chmajor_dma2d_on_picked,
+        .user_config = transaction,
+    };
+
+    const int64_t start = esp_timer_get_time();
+    esp_err_t ret = dma2d_enqueue(
+        pool, &transaction->transaction,
+        (dma2d_trans_t *)transaction->transaction_placeholder);
+    if (ret == ESP_OK &&
+        xSemaphoreTake(worker->done_sem,
+                       pdMS_TO_TICKS(HB_LA_CHMAJOR_DMA2D_TIMEOUT_MS)) != pdTRUE) {
+        bool need_yield = false;
+        (void)dma2d_force_end(
+            (dma2d_trans_t *)transaction->transaction_placeholder,
+            &need_yield);
+        ret = ESP_ERR_TIMEOUT;
+    }
+    const uint32_t us = (uint32_t)(esp_timer_get_time() - start);
+    if (elapsed_us != NULL) {
+        *elapsed_us = us;
+    }
+    if (ret == ESP_OK) {
+        (void)esp_cache_msync(dst, sync_len,
+                              ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
+                              ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    }
+    return ret;
+}
 
 static void IRAM_ATTR hb_la_chmajor_spi_pre_cb(spi_transaction_t *trans)
 {
@@ -147,6 +396,9 @@ static void hb_la_chmajor_reset_info(uint32_t mode)
     s_info.spi_cmd_bits = s_cfg.spi_cmd_bits;
     s_info.spi_addr_bits = s_cfg.spi_addr_bits;
     s_info.spi_dummy_bits = s_cfg.spi_dummy_bits;
+    s_info.worker_count = s_cfg.worker_count != 0U ?
+        s_cfg.worker_count : 1U;
+    s_info.raw_ring_depth = HB_LA_CHMAJOR_RAW_RING_DEPTH;
 }
 
 static void hb_la_chmajor_fill_worst_case(uint8_t *raw, uint32_t block_bytes,
@@ -363,6 +615,103 @@ static void hb_la_chmajor_spi_fill_bus(spi_bus_config_t *buscfg)
     buscfg->flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_OCTAL;
 }
 
+static void hb_la_chmajor_record_spi_regs(spi_transaction_t *trans)
+{
+    s_info.spi_result_flags = trans != NULL ? trans->flags : 0U;
+    s_info.spi_misc_reg = GPSPI2.misc.val;
+    s_info.spi_ctrl_reg = GPSPI2.ctrl.val;
+    s_info.spi_user_reg = GPSPI2.user.val;
+    s_info.spi_user1_reg = GPSPI2.user1.val;
+    s_info.spi_user2_reg = GPSPI2.user2.val;
+    s_info.spi_ms_dlen_reg = GPSPI2.ms_dlen.val;
+}
+
+static esp_err_t hb_la_chmajor_spi_start(spi_device_handle_t *out_dev)
+{
+    if (out_dev == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *out_dev = NULL;
+    spi_bus_config_t buscfg;
+    hb_la_chmajor_spi_fill_bus(&buscfg);
+    esp_err_t ret = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    spi_device_interface_config_t devcfg = {
+        .command_bits = (uint8_t)s_cfg.spi_cmd_bits,
+        .address_bits = (uint8_t)s_cfg.spi_addr_bits,
+        .dummy_bits = (uint8_t)s_cfg.spi_dummy_bits,
+        .mode = 0,
+        .clock_speed_hz = (int)s_cfg.spi_clock_hz,
+        .spics_io_num = 28,
+        .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_NO_DUMMY,
+        .queue_size = (int)(s_cfg.spi_queue_depth != 0U ?
+                            s_cfg.spi_queue_depth : 1U),
+        .pre_cb = hb_la_chmajor_spi_pre_cb,
+    };
+    s_ospi_dtr_active = (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DDR) != 0U;
+    if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DDR) {
+        devcfg.flags |= SPI_DEVICE_DDRCLK;
+    }
+    ret = spi_bus_add_device(SPI2_HOST, &devcfg, out_dev);
+    if (ret != ESP_OK) {
+        (void)spi_bus_free(SPI2_HOST);
+    }
+    return ret;
+}
+
+static void hb_la_chmajor_spi_stop(spi_device_handle_t dev)
+{
+    if (dev != NULL) {
+        (void)spi_bus_remove_device(dev);
+    }
+    (void)spi_bus_free(SPI2_HOST);
+    s_ospi_dtr_active = false;
+}
+
+static esp_err_t hb_la_chmajor_spi_rx_once(spi_device_handle_t dev,
+                                           uint8_t *rx, uint32_t chunk,
+                                           uint32_t *elapsed_us,
+                                           uint32_t *result_flags)
+{
+    if (elapsed_us != NULL) {
+        *elapsed_us = 0U;
+    }
+    if (result_flags != NULL) {
+        *result_flags = 0U;
+    }
+    if (dev == NULL || rx == NULL || chunk == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    spi_transaction_t trans = {
+        .flags = SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL,
+        .rxlength = chunk * 8U,
+        .rx_buffer = rx,
+    };
+    if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_OCTAL) {
+        trans.flags |= SPI_TRANS_MODE_OCT;
+    }
+
+    const int64_t start = esp_timer_get_time();
+    esp_err_t ret = spi_device_polling_transmit(dev, &trans);
+    const uint32_t us = (uint32_t)(esp_timer_get_time() - start);
+    hb_la_chmajor_record_spi_regs(&trans);
+    if (elapsed_us != NULL) {
+        *elapsed_us = us;
+    }
+    if (result_flags != NULL) {
+        *result_flags = trans.flags;
+    }
+    if (ret == ESP_OK &&
+        (trans.flags & (SPI_TRANS_DMA_RX_FAIL | SPI_TRANS_DMA_TX_FAIL)) != 0U) {
+        ret = ESP_ERR_INVALID_RESPONSE;
+    }
+    return ret;
+}
+
 static esp_err_t hb_la_chmajor_run_ospi_rx(void)
 {
     uint32_t chunk = s_cfg.spi_chunk_bytes != 0U ?
@@ -381,38 +730,11 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
     }
     memset(rx, 0xa5, chunk);
 
-    spi_bus_config_t buscfg;
-    hb_la_chmajor_spi_fill_bus(&buscfg);
-    esp_err_t ret = spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
-    if (ret != ESP_OK) {
-        s_info.last_error = (uint32_t)ret;
-        s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
-        heap_caps_free(rx);
-        return ret;
-    }
-
     spi_device_handle_t dev = NULL;
-    spi_device_interface_config_t devcfg = {
-        .command_bits = (uint8_t)s_cfg.spi_cmd_bits,
-        .address_bits = (uint8_t)s_cfg.spi_addr_bits,
-        .dummy_bits = (uint8_t)s_cfg.spi_dummy_bits,
-        .mode = 0,
-        .clock_speed_hz = (int)s_cfg.spi_clock_hz,
-        .spics_io_num = 28,
-        .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_NO_DUMMY,
-        .queue_size = (int)(s_cfg.spi_queue_depth != 0U ?
-                            s_cfg.spi_queue_depth : 1U),
-        .pre_cb = hb_la_chmajor_spi_pre_cb,
-    };
-    s_ospi_dtr_active = (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DDR) != 0U;
-    if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DDR) {
-        devcfg.flags |= SPI_DEVICE_DDRCLK;
-    }
-    ret = spi_bus_add_device(SPI2_HOST, &devcfg, &dev);
+    esp_err_t ret = hb_la_chmajor_spi_start(&dev);
     if (ret != ESP_OK) {
         s_info.last_error = (uint32_t)ret;
         s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
-        (void)spi_bus_free(SPI2_HOST);
         heap_caps_free(rx);
         return ret;
     }
@@ -422,34 +744,11 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
     uint64_t total_us = 0U;
     const int64_t bench_start = esp_timer_get_time();
     for (uint32_t i = 0; i < s_cfg.iterations; i++) {
-        spi_transaction_t trans = {
-            .flags = SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL,
-            .rxlength = chunk * 8U,
-            .rx_buffer = rx,
-        };
-        if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_OCTAL) {
-            trans.flags |= SPI_TRANS_MODE_OCT;
-        }
-        const int64_t start = esp_timer_get_time();
-        ret = spi_device_polling_transmit(dev, &trans);
-        const uint32_t us = (uint32_t)(esp_timer_get_time() - start);
-        s_info.spi_result_flags = trans.flags;
-        s_info.spi_misc_reg = GPSPI2.misc.val;
-        s_info.spi_ctrl_reg = GPSPI2.ctrl.val;
-        s_info.spi_user_reg = GPSPI2.user.val;
-        s_info.spi_user1_reg = GPSPI2.user1.val;
-        s_info.spi_user2_reg = GPSPI2.user2.val;
-        s_info.spi_ms_dlen_reg = GPSPI2.ms_dlen.val;
+        uint32_t us = 0U;
+        ret = hb_la_chmajor_spi_rx_once(dev, rx, chunk, &us, NULL);
         if (ret != ESP_OK) {
             s_info.last_error = (uint32_t)ret;
             s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
-            break;
-        }
-        if (trans.flags & (SPI_TRANS_DMA_RX_FAIL | SPI_TRANS_DMA_TX_FAIL)) {
-            s_info.spi_result_flags = trans.flags;
-            s_info.last_error = ESP_ERR_INVALID_RESPONSE;
-            s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
-            ret = ESP_ERR_INVALID_RESPONSE;
             break;
         }
         if (us < min_us) {
@@ -469,22 +768,8 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
     }
     if (ret == ESP_OK) {
         hb_la_chmajor_fill_sentinel(rx, chunk);
-        spi_transaction_t trans = {
-            .flags = SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL,
-            .rxlength = chunk * 8U,
-            .rx_buffer = rx,
-        };
-        if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_OCTAL) {
-            trans.flags |= SPI_TRANS_MODE_OCT;
-        }
-        ret = spi_device_polling_transmit(dev, &trans);
-        s_info.spi_result_flags = trans.flags;
-        s_info.spi_misc_reg = GPSPI2.misc.val;
-        s_info.spi_ctrl_reg = GPSPI2.ctrl.val;
-        s_info.spi_user_reg = GPSPI2.user.val;
-        s_info.spi_user1_reg = GPSPI2.user1.val;
-        s_info.spi_user2_reg = GPSPI2.user2.val;
-        s_info.spi_ms_dlen_reg = GPSPI2.ms_dlen.val;
+        uint32_t us = 0U;
+        ret = hb_la_chmajor_spi_rx_once(dev, rx, chunk, &us, NULL);
         if (ret == ESP_OK) {
             s_info.spi_sentinel_unchanged =
                 hb_la_chmajor_count_sentinel(rx, chunk);
@@ -493,6 +778,11 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
             s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
         }
     }
+    s_info.ospi_completed_iterations = s_info.completed_iterations;
+    s_info.ospi_min_us = min_us == UINT32_MAX ? 0U : min_us;
+    s_info.ospi_avg_us = s_info.completed_iterations != 0U ?
+        (uint32_t)(total_us / s_info.completed_iterations) : 0U;
+    s_info.ospi_max_us = max_us;
     s_info.encode_min_us = min_us == UINT32_MAX ? 0U : min_us;
     s_info.encode_avg_us = s_info.completed_iterations != 0U ?
         (uint32_t)(total_us / s_info.completed_iterations) : 0U;
@@ -507,9 +797,507 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
             (uint32_t)((s_info.input_bytes * 1000ULL) / elapsed_us);
     }
 
-    (void)spi_bus_remove_device(dev);
-    (void)spi_bus_free(SPI2_HOST);
+    hb_la_chmajor_spi_stop(dev);
     heap_caps_free(rx);
+    return ret;
+}
+
+typedef struct hb_la_chmajor_combined_ctx hb_la_chmajor_combined_ctx_t;
+
+typedef struct {
+    hb_la_chmajor_combined_ctx_t *ctx;
+    uint32_t worker;
+} hb_la_chmajor_encoder_task_arg_t;
+
+struct hb_la_chmajor_combined_ctx {
+    SemaphoreHandle_t lock;
+    SemaphoreHandle_t raw_ready_sem;
+    spi_device_handle_t spi_dev;
+    dma2d_pool_handle_t dma2d_pool;
+    uint8_t *rx_ring[HB_LA_CHMAJOR_RAW_RING_DEPTH];
+    uint8_t *encode_raw;
+    uint8_t *stage[HB_LA_CHMAJOR_MAX_WORKERS];
+    uint8_t *psram;
+    hb_la_chmajor_dma2d_worker_t dma2d_worker[HB_LA_CHMAJOR_MAX_WORKERS];
+    hb_la_chmajor_encoder_task_arg_t worker_arg[HB_LA_CHMAJOR_MAX_WORKERS];
+    uint32_t chunk;
+    uint32_t stage_bytes;
+    uint32_t psram_stride;
+    uint32_t iterations;
+    uint32_t worker_count;
+    bool stop;
+    bool ospi_done;
+    uint32_t encoder_started_workers;
+    uint32_t encoder_done_workers;
+    esp_err_t first_error;
+    uint32_t ring_used;
+    uint32_t rx_inflight;
+    uint32_t ring_write_index;
+    uint32_t ring_high_watermark;
+    uint32_t ring_overflow;
+    uint32_t rx_completed;
+    uint32_t encode_next;
+    uint32_t encode_completed;
+    uint32_t output_bytes_per_block;
+    uint32_t raw_channels;
+    uint32_t rle_channels;
+    uint32_t checksum;
+    uint32_t encode_min_us;
+    uint32_t encode_max_us;
+    uint32_t ospi_min_us;
+    uint32_t ospi_max_us;
+    uint32_t dma2d_max_us;
+    uint32_t total_max_us;
+    uint32_t dma2d_count;
+    uint64_t encode_total_us;
+    uint64_t ospi_total_us;
+    uint64_t dma2d_total_us;
+    uint64_t total_total_us;
+    uint64_t output_bytes;
+};
+
+static uint32_t hb_la_chmajor_combined_occupancy(
+    const hb_la_chmajor_combined_ctx_t *ctx)
+{
+    return ctx->ring_used + ctx->rx_inflight;
+}
+
+static void hb_la_chmajor_combined_update_high_locked(
+    hb_la_chmajor_combined_ctx_t *ctx)
+{
+    const uint32_t occupancy = hb_la_chmajor_combined_occupancy(ctx);
+    if (occupancy > ctx->ring_high_watermark) {
+        ctx->ring_high_watermark = occupancy;
+    }
+}
+
+static void hb_la_chmajor_combined_set_error_locked(
+    hb_la_chmajor_combined_ctx_t *ctx, esp_err_t err)
+{
+    if (ctx->first_error == ESP_OK) {
+        ctx->first_error = err;
+    }
+    ctx->stop = true;
+}
+
+static void hb_la_chmajor_combined_wake_workers(
+    hb_la_chmajor_combined_ctx_t *ctx)
+{
+    for (uint32_t i = 0; i < HB_LA_CHMAJOR_MAX_WORKERS; i++) {
+        if (ctx->raw_ready_sem != NULL) {
+            xSemaphoreGive(ctx->raw_ready_sem);
+        }
+    }
+}
+
+static void hb_la_chmajor_ospi_task(void *arg)
+{
+    hb_la_chmajor_combined_ctx_t *ctx = (hb_la_chmajor_combined_ctx_t *)arg;
+    for (uint32_t i = 0; i < ctx->iterations; i++) {
+        xSemaphoreTake(ctx->lock, portMAX_DELAY);
+        if (ctx->stop) {
+            xSemaphoreGive(ctx->lock);
+            break;
+        }
+        if (hb_la_chmajor_combined_occupancy(ctx) >=
+            HB_LA_CHMAJOR_RAW_RING_DEPTH) {
+            ctx->ring_overflow++;
+            hb_la_chmajor_combined_set_error_locked(ctx, ESP_ERR_NO_MEM);
+            xSemaphoreGive(ctx->lock);
+            hb_la_chmajor_combined_wake_workers(ctx);
+            break;
+        }
+        const uint32_t slot = ctx->ring_write_index;
+        ctx->ring_write_index =
+            (slot + 1U) % HB_LA_CHMAJOR_RAW_RING_DEPTH;
+        ctx->rx_inflight = 1U;
+        hb_la_chmajor_combined_update_high_locked(ctx);
+        xSemaphoreGive(ctx->lock);
+
+        uint32_t rx_us = 0U;
+        esp_err_t ret = hb_la_chmajor_spi_rx_once(
+            ctx->spi_dev, ctx->rx_ring[slot], ctx->chunk, &rx_us, NULL);
+
+        xSemaphoreTake(ctx->lock, portMAX_DELAY);
+        ctx->rx_inflight = 0U;
+        if (ret != ESP_OK) {
+            hb_la_chmajor_combined_set_error_locked(ctx, ret);
+            xSemaphoreGive(ctx->lock);
+            hb_la_chmajor_combined_wake_workers(ctx);
+            break;
+        }
+        ctx->ring_used++;
+        ctx->rx_completed++;
+        if (rx_us < ctx->ospi_min_us) {
+            ctx->ospi_min_us = rx_us;
+        }
+        if (rx_us > ctx->ospi_max_us) {
+            ctx->ospi_max_us = rx_us;
+        }
+        ctx->ospi_total_us += rx_us;
+        hb_la_chmajor_combined_update_high_locked(ctx);
+        xSemaphoreGive(ctx->lock);
+        xSemaphoreGive(ctx->raw_ready_sem);
+    }
+
+    xSemaphoreTake(ctx->lock, portMAX_DELAY);
+    ctx->ospi_done = true;
+    xSemaphoreGive(ctx->lock);
+    hb_la_chmajor_combined_wake_workers(ctx);
+    vTaskDelete(NULL);
+}
+
+static void hb_la_chmajor_encoder_task(void *arg)
+{
+    hb_la_chmajor_encoder_task_arg_t *task_arg =
+        (hb_la_chmajor_encoder_task_arg_t *)arg;
+    hb_la_chmajor_combined_ctx_t *ctx = task_arg->ctx;
+    const uint32_t worker = task_arg->worker;
+    uint8_t *stage = ctx->stage[worker];
+
+    while (true) {
+        xSemaphoreTake(ctx->lock, portMAX_DELAY);
+        if (ctx->stop || ctx->encode_next >= ctx->iterations) {
+            xSemaphoreGive(ctx->lock);
+            break;
+        }
+        const uint32_t seq = ctx->encode_next++;
+        xSemaphoreGive(ctx->lock);
+
+        if (xSemaphoreTake(ctx->raw_ready_sem, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        xSemaphoreTake(ctx->lock, portMAX_DELAY);
+        if (ctx->stop) {
+            xSemaphoreGive(ctx->lock);
+            break;
+        }
+        xSemaphoreGive(ctx->lock);
+
+        uint32_t raw_channels = 0U;
+        uint32_t rle_channels = 0U;
+        const int64_t total_start = esp_timer_get_time();
+        const int64_t encode_start = esp_timer_get_time();
+        const uint32_t frame_len = hb_la_chmajor_emit_raw_frame(
+            ctx->encode_raw, s_cfg.block_bytes, s_cfg.channel_count, stage,
+            ctx->stage_bytes, &raw_channels, &rle_channels);
+        const uint32_t encode_us =
+            (uint32_t)(esp_timer_get_time() - encode_start);
+        if (frame_len == 0U || frame_len > ctx->psram_stride) {
+            xSemaphoreTake(ctx->lock, portMAX_DELAY);
+            hb_la_chmajor_combined_set_error_locked(
+                ctx, frame_len == 0U ? ESP_ERR_INVALID_SIZE :
+                                       ESP_ERR_INVALID_ARG);
+            xSemaphoreGive(ctx->lock);
+            hb_la_chmajor_combined_wake_workers(ctx);
+            break;
+        }
+
+        xSemaphoreTake(ctx->lock, portMAX_DELAY);
+        if (ctx->ring_used == 0U) {
+            hb_la_chmajor_combined_set_error_locked(ctx, ESP_ERR_INVALID_STATE);
+            xSemaphoreGive(ctx->lock);
+            hb_la_chmajor_combined_wake_workers(ctx);
+            break;
+        }
+        ctx->ring_used--;
+        ctx->encode_completed++;
+        if (encode_us < ctx->encode_min_us) {
+            ctx->encode_min_us = encode_us;
+        }
+        if (encode_us > ctx->encode_max_us) {
+            ctx->encode_max_us = encode_us;
+        }
+        ctx->encode_total_us += encode_us;
+        ctx->output_bytes_per_block = frame_len;
+        ctx->raw_channels = raw_channels;
+        ctx->rle_channels = rle_channels;
+        ctx->checksum = hb_la_chmajor_checksum32(stage, frame_len);
+        xSemaphoreGive(ctx->lock);
+
+        uint32_t dma2d_us = 0U;
+        esp_err_t ret = hb_la_chmajor_dma2d_copy_linear(
+            ctx->dma2d_pool, &ctx->dma2d_worker[worker], stage,
+            ctx->psram + (uint64_t)seq * ctx->psram_stride, frame_len,
+            &dma2d_us);
+        const uint32_t total_us =
+            (uint32_t)(esp_timer_get_time() - total_start);
+
+        xSemaphoreTake(ctx->lock, portMAX_DELAY);
+        if (ret != ESP_OK) {
+            hb_la_chmajor_combined_set_error_locked(ctx, ret);
+            xSemaphoreGive(ctx->lock);
+            hb_la_chmajor_combined_wake_workers(ctx);
+            break;
+        }
+        ctx->dma2d_count++;
+        ctx->dma2d_total_us += dma2d_us;
+        ctx->output_bytes += frame_len;
+        if (dma2d_us > ctx->dma2d_max_us) {
+            ctx->dma2d_max_us = dma2d_us;
+        }
+        ctx->total_total_us += total_us;
+        if (total_us > ctx->total_max_us) {
+            ctx->total_max_us = total_us;
+        }
+        xSemaphoreGive(ctx->lock);
+    }
+
+    xSemaphoreTake(ctx->lock, portMAX_DELAY);
+    ctx->encoder_done_workers++;
+    xSemaphoreGive(ctx->lock);
+    hb_la_chmajor_combined_wake_workers(ctx);
+    vTaskDelete(NULL);
+}
+
+static void hb_la_chmajor_combined_cleanup(
+    hb_la_chmajor_combined_ctx_t *ctx)
+{
+    if (ctx->spi_dev != NULL) {
+        hb_la_chmajor_spi_stop(ctx->spi_dev);
+        ctx->spi_dev = NULL;
+    }
+    if (ctx->dma2d_pool != NULL) {
+        (void)dma2d_release_pool(ctx->dma2d_pool);
+        ctx->dma2d_pool = NULL;
+    }
+    for (uint32_t i = 0; i < HB_LA_CHMAJOR_RAW_RING_DEPTH; i++) {
+        heap_caps_free(ctx->rx_ring[i]);
+        ctx->rx_ring[i] = NULL;
+    }
+    for (uint32_t i = 0; i < HB_LA_CHMAJOR_MAX_WORKERS; i++) {
+        heap_caps_free(ctx->stage[i]);
+        ctx->stage[i] = NULL;
+        hb_la_chmajor_dma2d_worker_deinit(&ctx->dma2d_worker[i]);
+    }
+    heap_caps_free(ctx->encode_raw);
+    ctx->encode_raw = NULL;
+    heap_caps_free(ctx->psram);
+    ctx->psram = NULL;
+    if (ctx->raw_ready_sem != NULL) {
+        vSemaphoreDelete(ctx->raw_ready_sem);
+        ctx->raw_ready_sem = NULL;
+    }
+    if (ctx->lock != NULL) {
+        vSemaphoreDelete(ctx->lock);
+        ctx->lock = NULL;
+    }
+}
+
+static esp_err_t hb_la_chmajor_combined_alloc(
+    hb_la_chmajor_combined_ctx_t *ctx)
+{
+    ctx->stage_bytes = HB_LA_CHMAJOR_MAX_BLOCK_BYTES + 1024U;
+    ctx->lock = xSemaphoreCreateMutex();
+    ctx->raw_ready_sem = xSemaphoreCreateCounting(
+        HB_LA_CHMAJOR_RAW_RING_DEPTH, 0U);
+    if (ctx->lock == NULL || ctx->raw_ready_sem == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    ctx->encode_raw = heap_caps_aligned_alloc(
+        HB_LA_CHMAJOR_CACHE_LINE_BYTES, s_cfg.block_bytes,
+        MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (ctx->encode_raw == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    for (uint32_t i = 0; i < HB_LA_CHMAJOR_RAW_RING_DEPTH; i++) {
+        ctx->rx_ring[i] = heap_caps_aligned_alloc(
+            HB_LA_CHMAJOR_CACHE_LINE_BYTES, ctx->chunk,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        if (ctx->rx_ring[i] == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+        memset(ctx->rx_ring[i], 0xa5, ctx->chunk);
+    }
+    for (uint32_t i = 0; i < ctx->worker_count; i++) {
+        ctx->stage[i] = heap_caps_aligned_alloc(
+            HB_LA_CHMAJOR_CACHE_LINE_BYTES, ctx->stage_bytes,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+        if (ctx->stage[i] == NULL ||
+            hb_la_chmajor_dma2d_worker_init(&ctx->dma2d_worker[i]) != ESP_OK) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t hb_la_chmajor_run_ospi_encoder(void)
+{
+    uint32_t chunk = s_cfg.spi_chunk_bytes != 0U ?
+        s_cfg.spi_chunk_bytes : s_cfg.block_bytes;
+    if (!hb_la_chmajor_config_valid(s_cfg.block_bytes, s_cfg.channel_count) ||
+        chunk == 0U || chunk > HB_LA_CHMAJOR_MAX_BLOCK_BYTES ||
+        (chunk & 3U) != 0U || s_cfg.iterations == 0U ||
+        s_cfg.worker_count == 0U ||
+        s_cfg.worker_count > HB_LA_CHMAJOR_MAX_WORKERS) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    hb_la_chmajor_reset_info(HB_LA_CHMAJOR_MODE_OSPI_ENCODER);
+    s_info.spi_chunk_bytes = chunk;
+    s_info.worker_count = s_cfg.worker_count;
+    s_info.raw_ring_depth = HB_LA_CHMAJOR_RAW_RING_DEPTH;
+
+    hb_la_chmajor_combined_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.chunk = chunk;
+    ctx.iterations = s_cfg.iterations;
+    ctx.worker_count = s_cfg.worker_count;
+    ctx.first_error = ESP_OK;
+    ctx.encode_min_us = UINT32_MAX;
+    ctx.ospi_min_us = UINT32_MAX;
+
+    esp_err_t ret = hb_la_chmajor_combined_alloc(&ctx);
+    if (ret != ESP_OK) {
+        hb_la_chmajor_combined_cleanup(&ctx);
+        return ret;
+    }
+
+    hb_la_chmajor_fill_worst_case(ctx.encode_raw, s_cfg.block_bytes,
+                                  s_cfg.channel_count, s_cfg.pattern);
+    uint32_t warm_raw_channels = 0U;
+    uint32_t warm_rle_channels = 0U;
+    const uint32_t warm_frame_len = hb_la_chmajor_emit_raw_frame(
+        ctx.encode_raw, s_cfg.block_bytes, s_cfg.channel_count, ctx.stage[0],
+        ctx.stage_bytes, &warm_raw_channels, &warm_rle_channels);
+    if (warm_frame_len == 0U) {
+        hb_la_chmajor_combined_cleanup(&ctx);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ctx.output_bytes_per_block = warm_frame_len;
+    ctx.raw_channels = warm_raw_channels;
+    ctx.rle_channels = warm_rle_channels;
+    ctx.checksum = hb_la_chmajor_checksum32(ctx.stage[0], warm_frame_len);
+    ctx.psram_stride = hb_la_chmajor_cache_sync_len(warm_frame_len);
+    const uint64_t psram_bytes =
+        (uint64_t)ctx.psram_stride * (uint64_t)ctx.iterations;
+    if (psram_bytes == 0ULL || psram_bytes > (uint64_t)SIZE_MAX) {
+        hb_la_chmajor_combined_cleanup(&ctx);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ctx.psram = heap_caps_aligned_alloc(
+        HB_LA_CHMAJOR_CACHE_LINE_BYTES, (size_t)psram_bytes,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (ctx.psram == NULL) {
+        hb_la_chmajor_combined_cleanup(&ctx);
+        return ESP_ERR_NO_MEM;
+    }
+
+    dma2d_pool_config_t pool_config = {
+        .pool_id = 0,
+        .intr_priority = 0,
+    };
+    ret = dma2d_acquire_pool(&pool_config, &ctx.dma2d_pool);
+    if (ret != ESP_OK) {
+        hb_la_chmajor_combined_cleanup(&ctx);
+        return ret;
+    }
+
+    ret = hb_la_chmajor_spi_start(&ctx.spi_dev);
+    if (ret != ESP_OK) {
+        hb_la_chmajor_combined_cleanup(&ctx);
+        return ret;
+    }
+
+    const int64_t bench_start = esp_timer_get_time();
+    BaseType_t ok = pdPASS;
+    for (uint32_t i = 0; i < ctx.worker_count; i++) {
+        ctx.worker_arg[i].ctx = &ctx;
+        ctx.worker_arg[i].worker = i;
+        ok = xTaskCreatePinnedToCore(
+            hb_la_chmajor_encoder_task, i == 0U ? "chm_enc0" : "chm_enc1",
+            HB_LA_CHMAJOR_TASK_STACK_WORDS, &ctx.worker_arg[i],
+            HB_LA_CHMAJOR_ENCODER_TASK_PRIORITY, NULL,
+            (i + 1U) % portNUM_PROCESSORS);
+        if (ok != pdPASS) {
+            xSemaphoreTake(ctx.lock, portMAX_DELAY);
+            ctx.ospi_done = true;
+            hb_la_chmajor_combined_set_error_locked(&ctx, ESP_ERR_NO_MEM);
+            xSemaphoreGive(ctx.lock);
+            hb_la_chmajor_combined_wake_workers(&ctx);
+            break;
+        }
+        xSemaphoreTake(ctx.lock, portMAX_DELAY);
+        ctx.encoder_started_workers++;
+        xSemaphoreGive(ctx.lock);
+    }
+    if (ok == pdPASS) {
+        ok = xTaskCreatePinnedToCore(
+            hb_la_chmajor_ospi_task, "chm_ospi",
+            HB_LA_CHMAJOR_TASK_STACK_WORDS, &ctx,
+            HB_LA_CHMAJOR_OSPI_TASK_PRIORITY, NULL, 0);
+        if (ok != pdPASS) {
+            xSemaphoreTake(ctx.lock, portMAX_DELAY);
+            ctx.ospi_done = true;
+            hb_la_chmajor_combined_set_error_locked(&ctx, ESP_ERR_NO_MEM);
+            xSemaphoreGive(ctx.lock);
+            hb_la_chmajor_combined_wake_workers(&ctx);
+        }
+    }
+
+    const int64_t deadline = bench_start + 120000000LL;
+    while (true) {
+        xSemaphoreTake(ctx.lock, portMAX_DELAY);
+        const bool done =
+            ctx.ospi_done &&
+            ctx.encoder_done_workers >= ctx.encoder_started_workers;
+        xSemaphoreGive(ctx.lock);
+        if (done) {
+            break;
+        }
+        if (esp_timer_get_time() > deadline) {
+            xSemaphoreTake(ctx.lock, portMAX_DELAY);
+            hb_la_chmajor_combined_set_error_locked(&ctx, ESP_ERR_TIMEOUT);
+            xSemaphoreGive(ctx.lock);
+            hb_la_chmajor_combined_wake_workers(&ctx);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    const uint64_t elapsed_us = (uint64_t)(esp_timer_get_time() - bench_start);
+
+    xSemaphoreTake(ctx.lock, portMAX_DELAY);
+    ret = ctx.first_error;
+    s_info.state = ret == ESP_OK ? HB_LA_CHMAJOR_STATE_DONE :
+                                   HB_LA_CHMAJOR_STATE_ERROR;
+    s_info.last_error = (uint32_t)ret;
+    s_info.completed_iterations = ctx.encode_completed;
+    s_info.ospi_completed_iterations = ctx.rx_completed;
+    s_info.raw_ring_high_watermark = ctx.ring_high_watermark;
+    s_info.raw_ring_overflow = ctx.ring_overflow;
+    s_info.output_bytes_per_block = ctx.output_bytes_per_block;
+    s_info.raw_fallback_channels = ctx.raw_channels;
+    s_info.rle_channels = ctx.rle_channels;
+    s_info.checksum = ctx.checksum;
+    s_info.encode_min_us = ctx.encode_min_us == UINT32_MAX ? 0U :
+        ctx.encode_min_us;
+    s_info.encode_avg_us = ctx.encode_completed != 0U ?
+        (uint32_t)(ctx.encode_total_us / ctx.encode_completed) : 0U;
+    s_info.encode_max_us = ctx.encode_max_us;
+    s_info.ospi_min_us = ctx.ospi_min_us == UINT32_MAX ? 0U :
+        ctx.ospi_min_us;
+    s_info.ospi_avg_us = ctx.rx_completed != 0U ?
+        (uint32_t)(ctx.ospi_total_us / ctx.rx_completed) : 0U;
+    s_info.ospi_max_us = ctx.ospi_max_us;
+    s_info.dma2d_write_count = ctx.dma2d_count;
+    s_info.dma2d_write_avg_us = ctx.dma2d_count != 0U ?
+        (uint32_t)(ctx.dma2d_total_us / ctx.dma2d_count) : 0U;
+    s_info.dma2d_write_max_us = ctx.dma2d_max_us;
+    s_info.total_avg_us = ctx.dma2d_count != 0U ?
+        (uint32_t)(ctx.total_total_us / ctx.dma2d_count) : 0U;
+    s_info.total_max_us = ctx.total_max_us;
+    s_info.input_bytes = (uint64_t)chunk * ctx.rx_completed;
+    s_info.output_bytes = ctx.output_bytes;
+    s_info.elapsed_us = elapsed_us;
+    s_info.encode_total_us = ctx.encode_total_us;
+    if (elapsed_us != 0U) {
+        s_info.mbps_x1000 =
+            (uint32_t)((s_info.input_bytes * 1000ULL) / elapsed_us);
+    }
+    xSemaphoreGive(ctx.lock);
+
+    hb_la_chmajor_combined_cleanup(&ctx);
     return ret;
 }
 
@@ -558,6 +1346,12 @@ static esp_err_t hb_la_chmajor_config(uint32_t selector, uint32_t value)
         }
         s_cfg.spi_dummy_bits = value;
         return ESP_OK;
+    case 12:
+        if (value == 0U || value > HB_LA_CHMAJOR_MAX_WORKERS) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_cfg.worker_count = value;
+        return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -587,6 +1381,8 @@ bool hb_la_chmajor_bench_control_xfer_cb(
             ret = hb_la_chmajor_run_encoder();
         } else if (mode == HB_LA_CHMAJOR_MODE_OSPI_RX) {
             ret = hb_la_chmajor_run_ospi_rx();
+        } else if (mode == HB_LA_CHMAJOR_MODE_OSPI_ENCODER) {
+            ret = hb_la_chmajor_run_ospi_encoder();
         } else {
             ret = ESP_ERR_INVALID_ARG;
         }
