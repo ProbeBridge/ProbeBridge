@@ -159,3 +159,75 @@ So the current verified `spi_master` path can approach 80 MB/s using 80 MHz octa
 ## Next recommendation
 
 Use the channel-major encoder result as evidence that an FPGA/channel-major frontend can remove the current CPU gather bottleneck. For OSPI, decide whether the product can accept 80 MHz octal SDR, or add a next gate to implement and validate a low-level GPSPI2 DTR/DDR RX path before assuming 40 MHz DDR can deliver 80 MB/s.
+
+## Update: GPSPI2 DTR path
+
+After checking the ESP32-P4 errata and TRM again, the GPSPI2 DTR issue was not an erratum:
+
+- Official ESP32-P4 errata v1.2, dated 2026-04-20, has no GPSPI/GPSPI2/SPI DTR/DDR defect entry: https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32p4/index.html
+- The only nearby DMA erratum found, DMA-767, is for AHB DMA memory-to-memory channel 0 and does not apply to GPSPI RX DMA.
+- The ESP32-P4 TRM says GP-SPI2 supports DTR in 1/2/4/8-bit modes. It also notes GP-SPI2 can output DQS but cannot receive DQS, so an external source must use fixed timing/dummy rather than returned DQS.
+
+Implementation was kept in the independent benchmark path only; IDF was not modified.
+
+### Implementation detail
+
+The IDF `spi_master` path still does not wire `SPI_DEVICE_DDRCLK` into GPSPI2 DTR registers. The benchmark now uses the transaction `pre_cb`, after IDF has prepared the DMA descriptor and before `spi_hal_user_start()`, to set:
+
+- `GPSPI2.user.opi_mode`
+- `GPSPI2.misc.clk_data_dtr_en`
+- `GPSPI2.misc.data_dtr_en`
+- `GPSPI2.misc.cmd_dtr_en` / `addr_dtr_en` when command/address phases are enabled
+
+The key pitfall is data bit length. With DTR enabled, `GPSPI2.ms_dlen.ms_data_bitlen` must be set to half of the DMA bit length. IDF normally ties `rxlength` to both `ms_dlen` and RX DMA descriptor length, so the benchmark keeps the DMA descriptor at the full chunk size and overrides only `ms_dlen` in `pre_cb`.
+
+The host CLI now makes this the default DTR behavior. Use `--dtr-full-bitlen` only as a diagnostic comparison.
+
+### Validation
+
+The benchmark also performs one unmeasured sentinel RX after the timed loop: it fills the whole RX buffer with an index-dependent pattern, runs one more transfer, then counts bytes still equal to the sentinel. Counts near `chunk / 256` are expected random collisions and indicate the full DMA buffer was written.
+
+Commands and results:
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-rx --iterations 256 --spi-clock-hz 40000000 --spi-chunk-bytes 32256
+```
+
+- throughput: 75.001 MB/s
+- RX min/avg/max: 427 / 428 / 438 us
+- flags: `0x00000007` (DDR + octal + DTR half-bitlen)
+- `misc=0x0003003e`, `user=0x10004050`, `ms_dlen=0x0001f7ff`
+- sentinel unchanged: 254 bytes
+- final post-flash repeat: 74.955 MB/s, RX avg 428 us, sentinel unchanged 254 bytes
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-rx --iterations 256 --spi-clock-hz 40000000 --spi-chunk-bytes 32256 --dtr-full-bitlen
+```
+
+- throughput: 38.703 MB/s
+- RX min/avg/max: 831 / 831 / 840 us
+- flags: `0x00000003` (DDR + octal, full bitlen diagnostic)
+- `ms_dlen=0x0003efff`
+- sentinel unchanged: 126 bytes
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-rx --iterations 256 --spi-clock-hz 80000000 --spi-chunk-bytes 32256
+```
+
+- throughput: 141.246 MB/s
+- RX min/avg/max: 226 / 226 / 236 us
+- flags: `0x00000007`
+- sentinel unchanged: 190 bytes
+
+Read-like phases are not required for the DTR data-rate improvement, but were also checked:
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-rx --iterations 256 --spi-clock-hz 40000000 --spi-chunk-bytes 32256 --spi-cmd-bits 16 --spi-addr-bits 32 --spi-dummy-bits 8 --dtr-half-bitlen
+```
+
+- throughput: 74.876 MB/s
+- `misc=0x000f003e`, confirming cmd/addr/data DTR bits were all set
+
+### Current conclusion
+
+GPSPI2 octal DTR RX to internal RAM is usable in this benchmark without changing IDF. For the FPGA path, 40 MHz octal DTR provides roughly 75 MB/s measured DMA throughput for 32256-byte chunks, and 80 MHz octal DTR reaches about 141 MB/s in the same internal-RAM RX test. The remaining product risk is external timing/SI with a real FPGA source, especially because GPSPI2 cannot receive DQS.

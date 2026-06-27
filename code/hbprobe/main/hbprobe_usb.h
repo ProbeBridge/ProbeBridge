@@ -1364,6 +1364,16 @@ typedef struct __attribute__((packed)) {
     uint32_t spi_chunk_bytes;
     uint32_t spi_queue_depth;
     uint32_t spi_result_flags;
+    uint32_t spi_misc_reg;
+    uint32_t spi_ctrl_reg;
+    uint32_t spi_user_reg;
+    uint32_t spi_user1_reg;
+    uint32_t spi_user2_reg;
+    uint32_t spi_ms_dlen_reg;
+    uint32_t spi_cmd_bits;
+    uint32_t spi_addr_bits;
+    uint32_t spi_dummy_bits;
+    uint32_t spi_sentinel_unchanged;
     uint32_t output_bytes_per_block;
     uint32_t raw_fallback_channels;
     uint32_t rle_channels;

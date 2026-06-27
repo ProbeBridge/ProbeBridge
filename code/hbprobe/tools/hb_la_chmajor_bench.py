@@ -27,14 +27,18 @@ REQ_STATUS = 0x82
 REQ_CLEAR = 0x83
 
 INFO_MAGIC = 0x43484D42
-INFO_FMT = "<IHH" + ("I" * 22) + ("Q" * 4)
+INFO_FMT = "<IHH" + ("I" * 32) + ("Q" * 4)
 INFO_KEYS = (
     "magic", "version", "state", "mode", "flags", "last_error",
     "block_bytes", "channel_count", "words_per_channel", "iterations",
     "completed_iterations", "pattern", "spi_clock_hz", "spi_chunk_bytes",
-    "spi_queue_depth", "spi_result_flags", "output_bytes_per_block",
+    "spi_queue_depth", "spi_result_flags", "spi_misc_reg", "spi_ctrl_reg",
+    "spi_user_reg", "spi_user1_reg", "spi_user2_reg", "spi_ms_dlen_reg",
+    "spi_cmd_bits", "spi_addr_bits", "spi_dummy_bits",
+    "spi_sentinel_unchanged", "output_bytes_per_block",
     "raw_fallback_channels", "rle_channels", "checksum", "encode_min_us",
-    "encode_avg_us", "encode_max_us", "fill_us", "mbps_x1000",
+    "encode_avg_us", "encode_max_us",
+    "fill_us", "mbps_x1000",
     "input_bytes", "output_bytes", "elapsed_us", "encode_total_us",
 )
 
@@ -42,6 +46,7 @@ MODE_ENCODER = 1
 MODE_OSPI_RX = 2
 FLAG_SPI_DDR = 1 << 0
 FLAG_SPI_OCTAL = 1 << 1
+FLAG_SPI_DTR_HALF_BITLEN = 1 << 2
 
 
 def find_device() -> Any:
@@ -81,6 +86,12 @@ def ctrl_status(dev: Any, timeout_ms: int) -> dict[str, Any]:
     info["mbps"] = info["mbps_x1000"] / 1000.0
     info["last_error_hex"] = f"0x{info['last_error']:08x}"
     info["spi_result_flags_hex"] = f"0x{info['spi_result_flags']:08x}"
+    info["spi_misc_reg_hex"] = f"0x{info['spi_misc_reg']:08x}"
+    info["spi_ctrl_reg_hex"] = f"0x{info['spi_ctrl_reg']:08x}"
+    info["spi_user_reg_hex"] = f"0x{info['spi_user_reg']:08x}"
+    info["spi_user1_reg_hex"] = f"0x{info['spi_user1_reg']:08x}"
+    info["spi_user2_reg_hex"] = f"0x{info['spi_user2_reg']:08x}"
+    info["spi_ms_dlen_reg_hex"] = f"0x{info['spi_ms_dlen_reg']:08x}"
     return info
 
 
@@ -112,10 +123,15 @@ def run_ospi_rx(args: argparse.Namespace) -> dict[str, Any]:
         flags |= FLAG_SPI_DDR
     if not args.single:
         flags |= FLAG_SPI_OCTAL
+    if not args.sdr and (args.dtr_half_bitlen or not args.dtr_full_bitlen):
+        flags |= FLAG_SPI_DTR_HALF_BITLEN
     ctrl_config(dev, 5, args.spi_clock_hz, args.timeout_ms)
     ctrl_config(dev, 6, args.spi_chunk_bytes, args.timeout_ms)
     ctrl_config(dev, 7, args.spi_queue_depth, args.timeout_ms)
     ctrl_config(dev, 8, flags, args.timeout_ms)
+    ctrl_config(dev, 9, args.spi_cmd_bits, args.timeout_ms)
+    ctrl_config(dev, 10, args.spi_addr_bits, args.timeout_ms)
+    ctrl_config(dev, 11, args.spi_dummy_bits, args.timeout_ms)
     ctrl_start(dev, MODE_OSPI_RX, args.timeout_ms)
     return ctrl_status(dev, args.timeout_ms)
 
@@ -140,6 +156,16 @@ def print_summary(info: dict[str, Any]) -> None:
         f"raw_ch={info['raw_fallback_channels']} "
         f"rle_ch={info['rle_channels']} checksum=0x{info['checksum']:08x}"
     )
+    if info["mode"] == MODE_OSPI_RX:
+        print(
+            f"spi flags=0x{info['flags']:08x} result=0x{info['spi_result_flags']:08x} "
+            f"cmd/addr/dummy={info['spi_cmd_bits']}/"
+            f"{info['spi_addr_bits']}/{info['spi_dummy_bits']} "
+            f"misc={info['spi_misc_reg_hex']} ctrl={info['spi_ctrl_reg_hex']} "
+            f"user={info['spi_user_reg_hex']} user1={info['spi_user1_reg_hex']} "
+            f"user2={info['spi_user2_reg_hex']} ms_dlen={info['spi_ms_dlen_reg_hex']} "
+            f"sentinel_unchanged={info['spi_sentinel_unchanged']}"
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -162,10 +188,17 @@ def build_parser() -> argparse.ArgumentParser:
     ospi.add_argument("--spi-clock-hz", type=int, default=40000000)
     ospi.add_argument("--spi-chunk-bytes", type=int, default=32256)
     ospi.add_argument("--spi-queue-depth", type=int, default=4)
+    ospi.add_argument("--spi-cmd-bits", type=int, default=0)
+    ospi.add_argument("--spi-addr-bits", type=int, default=0)
+    ospi.add_argument("--spi-dummy-bits", type=int, default=0)
     ospi.add_argument("--sdr", action="store_true",
                       help="disable SPI_DEVICE_DDRCLK")
     ospi.add_argument("--single", action="store_true",
                       help="disable SPI_TRANS_MODE_OCT")
+    ospi.add_argument("--dtr-half-bitlen", action="store_true",
+                      help="force DTR half-bitlen mode; this is already the DTR default")
+    ospi.add_argument("--dtr-full-bitlen", action="store_true",
+                      help="diagnostic: keep SPI ms_dlen equal to DMA bit length")
 
     status = sub.add_parser("status")
     status.add_argument("--json", action="store_true")

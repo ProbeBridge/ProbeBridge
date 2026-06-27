@@ -11,6 +11,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "hbprobe_usb.h"
+#include "soc/spi_struct.h"
 #include "tusb.h"
 
 #define HB_LA_CHMAJOR_VERSION 1U
@@ -29,6 +30,7 @@
 #define HB_LA_CHMAJOR_DEFAULT_SPI_QUEUE_DEPTH 4U
 #define HB_LA_CHMAJOR_FLAG_SPI_DDR (1U << 0)
 #define HB_LA_CHMAJOR_FLAG_SPI_OCTAL (1U << 1)
+#define HB_LA_CHMAJOR_FLAG_SPI_DTR_HALF_BITLEN (1U << 2)
 
 typedef struct {
     uint32_t iterations;
@@ -38,6 +40,9 @@ typedef struct {
     uint32_t spi_clock_hz;
     uint32_t spi_chunk_bytes;
     uint32_t spi_queue_depth;
+    uint32_t spi_cmd_bits;
+    uint32_t spi_addr_bits;
+    uint32_t spi_dummy_bits;
     uint32_t flags;
 } hb_la_chmajor_bench_config_t;
 
@@ -49,10 +54,34 @@ static hb_la_chmajor_bench_config_t s_cfg = {
     .spi_clock_hz = HB_LA_CHMAJOR_DEFAULT_SPI_CLOCK_HZ,
     .spi_chunk_bytes = HB_LA_CHMAJOR_DEFAULT_BLOCK_BYTES,
     .spi_queue_depth = HB_LA_CHMAJOR_DEFAULT_SPI_QUEUE_DEPTH,
-    .flags = HB_LA_CHMAJOR_FLAG_SPI_DDR | HB_LA_CHMAJOR_FLAG_SPI_OCTAL,
+    .spi_cmd_bits = 0U,
+    .spi_addr_bits = 0U,
+    .spi_dummy_bits = 0U,
+    .flags = HB_LA_CHMAJOR_FLAG_SPI_DDR |
+        HB_LA_CHMAJOR_FLAG_SPI_OCTAL |
+        HB_LA_CHMAJOR_FLAG_SPI_DTR_HALF_BITLEN,
 };
 
 static hbprobe_la_chmajor_bench_info_t s_info;
+static bool s_ospi_dtr_active;
+
+static void IRAM_ATTR hb_la_chmajor_spi_pre_cb(spi_transaction_t *trans)
+{
+    (void)trans;
+    GPSPI2.user.opi_mode = s_ospi_dtr_active ? 1U : 0U;
+    GPSPI2.misc.clk_data_dtr_en = s_ospi_dtr_active ? 1U : 0U;
+    GPSPI2.misc.data_dtr_en = s_ospi_dtr_active ? 1U : 0U;
+    GPSPI2.misc.addr_dtr_en =
+        s_ospi_dtr_active && s_cfg.spi_addr_bits != 0U ? 1U : 0U;
+    GPSPI2.misc.cmd_dtr_en =
+        s_ospi_dtr_active && s_cfg.spi_cmd_bits != 0U ? 1U : 0U;
+    GPSPI2.misc.dqs_idle_edge = 0U;
+    if (s_ospi_dtr_active &&
+        (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DTR_HALF_BITLEN) != 0U &&
+        trans->rxlength >= 2U) {
+        GPSPI2.ms_dlen.ms_data_bitlen = (trans->rxlength / 2U) - 1U;
+    }
+}
 
 static uint32_t hb_la_chmajor_checksum32(const void *data, uint32_t len)
 {
@@ -63,6 +92,25 @@ static uint32_t hb_la_chmajor_checksum32(const void *data, uint32_t len)
         h *= 16777619u;
     }
     return h;
+}
+
+static void hb_la_chmajor_fill_sentinel(uint8_t *data, uint32_t len)
+{
+    for (uint32_t i = 0; i < len; i++) {
+        data[i] = (uint8_t)(0x5aU ^ ((i * 17U) & 0xffU));
+    }
+}
+
+static uint32_t hb_la_chmajor_count_sentinel(const uint8_t *data, uint32_t len)
+{
+    uint32_t unchanged = 0U;
+    for (uint32_t i = 0; i < len; i++) {
+        const uint8_t expected = (uint8_t)(0x5aU ^ ((i * 17U) & 0xffU));
+        if (data[i] == expected) {
+            unchanged++;
+        }
+    }
+    return unchanged;
 }
 
 static bool hb_la_chmajor_config_valid(uint32_t block_bytes,
@@ -96,6 +144,9 @@ static void hb_la_chmajor_reset_info(uint32_t mode)
     s_info.spi_clock_hz = s_cfg.spi_clock_hz;
     s_info.spi_chunk_bytes = s_cfg.spi_chunk_bytes;
     s_info.spi_queue_depth = s_cfg.spi_queue_depth;
+    s_info.spi_cmd_bits = s_cfg.spi_cmd_bits;
+    s_info.spi_addr_bits = s_cfg.spi_addr_bits;
+    s_info.spi_dummy_bits = s_cfg.spi_dummy_bits;
 }
 
 static void hb_la_chmajor_fill_worst_case(uint8_t *raw, uint32_t block_bytes,
@@ -342,16 +393,18 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
 
     spi_device_handle_t dev = NULL;
     spi_device_interface_config_t devcfg = {
-        .command_bits = 0,
-        .address_bits = 0,
-        .dummy_bits = 0,
+        .command_bits = (uint8_t)s_cfg.spi_cmd_bits,
+        .address_bits = (uint8_t)s_cfg.spi_addr_bits,
+        .dummy_bits = (uint8_t)s_cfg.spi_dummy_bits,
         .mode = 0,
         .clock_speed_hz = (int)s_cfg.spi_clock_hz,
         .spics_io_num = 28,
         .flags = SPI_DEVICE_HALFDUPLEX | SPI_DEVICE_NO_DUMMY,
         .queue_size = (int)(s_cfg.spi_queue_depth != 0U ?
                             s_cfg.spi_queue_depth : 1U),
+        .pre_cb = hb_la_chmajor_spi_pre_cb,
     };
+    s_ospi_dtr_active = (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DDR) != 0U;
     if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_DDR) {
         devcfg.flags |= SPI_DEVICE_DDRCLK;
     }
@@ -381,6 +434,12 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
         ret = spi_device_polling_transmit(dev, &trans);
         const uint32_t us = (uint32_t)(esp_timer_get_time() - start);
         s_info.spi_result_flags = trans.flags;
+        s_info.spi_misc_reg = GPSPI2.misc.val;
+        s_info.spi_ctrl_reg = GPSPI2.ctrl.val;
+        s_info.spi_user_reg = GPSPI2.user.val;
+        s_info.spi_user1_reg = GPSPI2.user1.val;
+        s_info.spi_user2_reg = GPSPI2.user2.val;
+        s_info.spi_ms_dlen_reg = GPSPI2.ms_dlen.val;
         if (ret != ESP_OK) {
             s_info.last_error = (uint32_t)ret;
             s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
@@ -407,6 +466,32 @@ static esp_err_t hb_la_chmajor_run_ospi_rx(void)
     if (ret == ESP_OK) {
         s_info.state = HB_LA_CHMAJOR_STATE_DONE;
         s_info.last_error = ESP_OK;
+    }
+    if (ret == ESP_OK) {
+        hb_la_chmajor_fill_sentinel(rx, chunk);
+        spi_transaction_t trans = {
+            .flags = SPI_TRANS_DMA_BUFFER_ALIGN_MANUAL,
+            .rxlength = chunk * 8U,
+            .rx_buffer = rx,
+        };
+        if (s_cfg.flags & HB_LA_CHMAJOR_FLAG_SPI_OCTAL) {
+            trans.flags |= SPI_TRANS_MODE_OCT;
+        }
+        ret = spi_device_polling_transmit(dev, &trans);
+        s_info.spi_result_flags = trans.flags;
+        s_info.spi_misc_reg = GPSPI2.misc.val;
+        s_info.spi_ctrl_reg = GPSPI2.ctrl.val;
+        s_info.spi_user_reg = GPSPI2.user.val;
+        s_info.spi_user1_reg = GPSPI2.user1.val;
+        s_info.spi_user2_reg = GPSPI2.user2.val;
+        s_info.spi_ms_dlen_reg = GPSPI2.ms_dlen.val;
+        if (ret == ESP_OK) {
+            s_info.spi_sentinel_unchanged =
+                hb_la_chmajor_count_sentinel(rx, chunk);
+        } else {
+            s_info.last_error = (uint32_t)ret;
+            s_info.state = HB_LA_CHMAJOR_STATE_ERROR;
+        }
     }
     s_info.encode_min_us = min_us == UINT32_MAX ? 0U : min_us;
     s_info.encode_avg_us = s_info.completed_iterations != 0U ?
@@ -454,6 +539,24 @@ static esp_err_t hb_la_chmajor_config(uint32_t selector, uint32_t value)
         return ESP_OK;
     case 8:
         s_cfg.flags = value;
+        return ESP_OK;
+    case 9:
+        if (value > 16U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_cfg.spi_cmd_bits = value;
+        return ESP_OK;
+    case 10:
+        if (value > 32U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_cfg.spi_addr_bits = value;
+        return ESP_OK;
+    case 11:
+        if (value > 255U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_cfg.spi_dummy_bits = value;
         return ESP_OK;
     default:
         return ESP_ERR_INVALID_ARG;
