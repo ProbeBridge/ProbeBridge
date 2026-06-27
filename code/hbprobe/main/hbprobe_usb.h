@@ -126,6 +126,10 @@
 #define HBPROBE_REQ_LA_SUBMIT_DEBUG_INFO             0x7B
 #define HBPROBE_REQ_LA_SUBMIT_DEBUG_READ             0x7C
 #define HBPROBE_REQ_LA_SUBMIT_DEBUG_CLEAR            0x7D
+#define HBPROBE_REQ_LA_CHMAJOR_BENCH_CONFIG          0x80
+#define HBPROBE_REQ_LA_CHMAJOR_BENCH_START           0x81
+#define HBPROBE_REQ_LA_CHMAJOR_BENCH_STATUS          0x82
+#define HBPROBE_REQ_LA_CHMAJOR_BENCH_CLEAR           0x83
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -1340,6 +1344,40 @@ typedef struct __attribute__((packed)) {
 } hbprobe_la_prle_channel_map_t;
 
 #define HBPROBE_LA_PRLE_CHANNEL_MAP_MAGIC 0x504D414Cu
+
+#define HBPROBE_LA_CHMAJOR_BENCH_MAGIC 0x43484D42u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t mode;
+    uint32_t flags;
+    uint32_t last_error;
+    uint32_t block_bytes;
+    uint32_t channel_count;
+    uint32_t words_per_channel;
+    uint32_t iterations;
+    uint32_t completed_iterations;
+    uint32_t pattern;
+    uint32_t spi_clock_hz;
+    uint32_t spi_chunk_bytes;
+    uint32_t spi_queue_depth;
+    uint32_t spi_result_flags;
+    uint32_t output_bytes_per_block;
+    uint32_t raw_fallback_channels;
+    uint32_t rle_channels;
+    uint32_t checksum;
+    uint32_t encode_min_us;
+    uint32_t encode_avg_us;
+    uint32_t encode_max_us;
+    uint32_t fill_us;
+    uint32_t mbps_x1000;
+    uint64_t input_bytes;
+    uint64_t output_bytes;
+    uint64_t elapsed_us;
+    uint64_t encode_total_us;
+} hbprobe_la_chmajor_bench_info_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

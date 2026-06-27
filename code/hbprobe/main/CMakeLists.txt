@@ -9,6 +9,7 @@ idf_component_register(
         "hb_la_bs_verify.c"
         "hb_la_bs_standalone_debug.c"
         "hb_la_parlio_raw_debug.c"
+        "hb_la_chmajor_bench.c"
         "hbprobe_la.c"
         "hbprobe_profile.c"
         "hbprobe_swo.c"

@@ -28,6 +28,7 @@
 #include "hal/dma2d_types.h"
 #include "DAP_queue.h"
 #include "DAP.h"
+#include "hb_la_chmajor_bench.h"
 #include "hbprobe_dap.h"
 #include "hbprobe_la.h"
 #include "hbprobe_profile.h"
@@ -4192,6 +4193,12 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_LA_HW_PATTERN_STOP:
     case HBPROBE_REQ_LA_HW_PATTERN_INFO:
         return hbprobe_la_control_xfer_cb(rhport, stage, request);
+
+    case HBPROBE_REQ_LA_CHMAJOR_BENCH_CONFIG:
+    case HBPROBE_REQ_LA_CHMAJOR_BENCH_START:
+    case HBPROBE_REQ_LA_CHMAJOR_BENCH_STATUS:
+    case HBPROBE_REQ_LA_CHMAJOR_BENCH_CLEAR:
+        return hb_la_chmajor_bench_control_xfer_cb(rhport, stage, request);
 
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
         hbprobe_gpio_toggle_bench(((uint32_t)request->wValue << 16) | request->wIndex);
