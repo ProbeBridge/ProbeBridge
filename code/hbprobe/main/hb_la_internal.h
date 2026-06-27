@@ -51,6 +51,10 @@ extern "C" {
 #define HB_LA_PRLE_ENTROPY_RAW_RATIO_NUM 3U
 #define HB_LA_PRLE_ENTROPY_RAW_RATIO_DEN 4U
 #define HB_LA_PRLE_DIRECT_WARMUP_RINGS 2ULL
+#define HB_LA_PRLE_FULL_STOP_REASON_NONE 0U
+#define HB_LA_PRLE_FULL_STOP_REASON_PSRAM_LOW_FREE 1U
+#define HB_LA_PRLE_FULL_STOP_REASON_RAW_RING_PRESSURE 2U
+#define HB_LA_PRLE_FULL_STOP_REASON_PSRAM_NO_FREE 3U
 #define HB_LA_RX_CLOCK_INTERNAL 0U
 #define HB_LA_RX_CLOCK_EXTERNAL 1U
 #define HB_LA_RX_SAMPLE_EDGE_NEG 0U
@@ -122,6 +126,9 @@ typedef struct {
     uint32_t direct_payload_bytes;
     uint32_t direct_block_count;
     uint32_t raw_queue_high_watermark;
+    uint32_t full_stop_reason;
+    uint32_t full_stop_threshold_blocks;
+    uint32_t full_stop_pending_blocks;
     bool stop_requested;
 } hb_la_input_stats_t;
 

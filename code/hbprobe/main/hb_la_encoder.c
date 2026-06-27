@@ -149,6 +149,14 @@ static uint32_t s_psram_block_padding_bytes;
 static uint32_t s_psram_block_overflow_count;
 static uint32_t s_psram_block_last_sequence_low;
 static uint32_t s_psram_block_last_payload_bytes;
+static uint32_t s_psram_full_stop_requested;
+static uint32_t s_psram_full_stop_reason;
+static uint32_t s_psram_full_stop_threshold_blocks;
+static uint32_t s_psram_full_stop_free_count;
+static uint32_t s_psram_full_stop_ready_count;
+static uint32_t s_psram_full_stop_inflight_count;
+static uint32_t s_psram_full_stop_sequence_low;
+static uint32_t s_psram_full_stop_block_index;
 static uint64_t s_psram_next_sequence;
 static bool s_usb_stream_active;
 static uint32_t s_usb_stream_ep_count;
@@ -859,6 +867,50 @@ static uint32_t hb_la_usb_stream_inflight_count_locked(void)
     return count;
 }
 
+static uint32_t hb_la_psram_full_stop_threshold_locked(void)
+{
+    uint32_t threshold = HB_LA_RAW_BLOCK_COUNT + HB_LA_PRLE_WORKER_COUNT + 1U;
+    if (s_psram_block_count > 1U && threshold >= s_psram_block_count) {
+        threshold = s_psram_block_count - 1U;
+    }
+    return threshold;
+}
+
+static uint32_t hb_la_psram_free_blocks_locked(uint32_t *ready_count,
+                                               uint32_t *inflight_count)
+{
+    const uint32_t ready = s_psram_block_ready_count;
+    const uint32_t inflight = hb_la_usb_stream_inflight_count_locked();
+    const uint32_t occupied = ready + s_psram_block_filling_count + inflight;
+    if (ready_count != NULL) {
+        *ready_count = ready;
+    }
+    if (inflight_count != NULL) {
+        *inflight_count = inflight;
+    }
+    return s_psram_block_count > occupied ? s_psram_block_count - occupied : 0U;
+}
+
+static void hb_la_note_full_stop_locked(uint32_t reason,
+                                        uint32_t threshold_blocks,
+                                        uint32_t free_blocks,
+                                        uint32_t ready_blocks,
+                                        uint32_t inflight_blocks,
+                                        uint32_t block_index)
+{
+    if (s_psram_full_stop_requested == 0U) {
+        s_psram_full_stop_requested = 1U;
+        s_psram_full_stop_reason = reason;
+        s_psram_full_stop_threshold_blocks = threshold_blocks;
+        s_psram_full_stop_free_count = free_blocks;
+        s_psram_full_stop_ready_count = ready_blocks;
+        s_psram_full_stop_inflight_count = inflight_blocks;
+        s_psram_full_stop_sequence_low = (uint32_t)s_psram_next_sequence;
+        s_psram_full_stop_block_index = block_index;
+    }
+    s_stop_requested = true;
+}
+
 static uint32_t hb_la_usb_stream_inflight_mask_locked(void)
 {
     uint32_t mask = 0U;
@@ -922,7 +974,12 @@ static bool hb_la_worker_open_block(uint32_t worker)
 
     s_psram_overflow++;
     s_psram_block_overflow_count++;
-    s_stop_requested = true;
+    uint32_t ready = 0U;
+    uint32_t inflight = 0U;
+    uint32_t free_blocks = hb_la_psram_free_blocks_locked(&ready, &inflight);
+    hb_la_note_full_stop_locked(HB_LA_PRLE_FULL_STOP_REASON_PSRAM_NO_FREE,
+                                hb_la_psram_full_stop_threshold_locked(),
+                                free_blocks, ready, inflight, UINT32_MAX);
     xSemaphoreGive(s_state_lock);
     return false;
 }
@@ -993,6 +1050,15 @@ static esp_err_t hb_la_worker_finalize_block(uint32_t worker, uint32_t extra_fla
         s_psram_block_last_sequence_low = (uint32_t)sequence;
         s_psram_block_last_payload_bytes = payload;
         s_bytes_written += HB_LA_PRLE_PSRAM_BLOCK_HEADER_BYTES;
+        uint32_t ready = 0U;
+        uint32_t inflight = 0U;
+        uint32_t free_blocks = hb_la_psram_free_blocks_locked(&ready, &inflight);
+        uint32_t threshold = hb_la_psram_full_stop_threshold_locked();
+        if (threshold != 0U && free_blocks <= threshold) {
+            hb_la_note_full_stop_locked(
+                HB_LA_PRLE_FULL_STOP_REASON_PSRAM_LOW_FREE, threshold,
+                free_blocks, ready, inflight, block);
+        }
     } else {
         s_psram_block_header_error_count++;
         us = 0U;
@@ -1312,6 +1378,14 @@ static void hb_la_encoder_reset_stats(void)
     s_psram_block_overflow_count = 0U;
     s_psram_block_last_sequence_low = 0U;
     s_psram_block_last_payload_bytes = 0U;
+    s_psram_full_stop_requested = 0U;
+    s_psram_full_stop_reason = HB_LA_PRLE_FULL_STOP_REASON_NONE;
+    s_psram_full_stop_threshold_blocks = 0U;
+    s_psram_full_stop_free_count = 0U;
+    s_psram_full_stop_ready_count = 0U;
+    s_psram_full_stop_inflight_count = 0U;
+    s_psram_full_stop_sequence_low = 0U;
+    s_psram_full_stop_block_index = 0U;
     s_psram_next_sequence = 0ULL;
     s_usb_stream_active = false;
     s_usb_stream_ep_count = 0U;
@@ -2039,6 +2113,27 @@ void hb_la_encoder_get_info(hbprobe_la_prle_bench_info_t *info,
     info->psram_block_overflow_count = s_psram_block_overflow_count;
     info->psram_block_last_sequence_low = s_psram_block_last_sequence_low;
     info->psram_block_last_payload_bytes = s_psram_block_last_payload_bytes;
+    info->psram_full_stop_requested = s_psram_full_stop_requested;
+    info->psram_full_stop_reason = s_psram_full_stop_reason;
+    info->psram_full_stop_threshold_blocks = s_psram_full_stop_threshold_blocks;
+    info->psram_full_stop_free_count = s_psram_full_stop_free_count;
+    info->psram_full_stop_ready_count = s_psram_full_stop_ready_count;
+    info->psram_full_stop_inflight_count = s_psram_full_stop_inflight_count;
+    info->psram_full_stop_sequence_low = s_psram_full_stop_sequence_low;
+    info->psram_full_stop_block_index = s_psram_full_stop_block_index;
+    if (info->psram_full_stop_requested == 0U &&
+        input.full_stop_reason != HB_LA_PRLE_FULL_STOP_REASON_NONE) {
+        info->psram_full_stop_requested = 1U;
+        info->psram_full_stop_reason = input.full_stop_reason;
+        info->psram_full_stop_threshold_blocks =
+            input.full_stop_threshold_blocks;
+        info->psram_full_stop_free_count = input.full_stop_pending_blocks;
+        info->psram_full_stop_ready_count = s_psram_block_ready_count;
+        info->psram_full_stop_inflight_count = stream_inflight;
+        info->psram_full_stop_sequence_low =
+            s_psram_block_finalized_count ? s_psram_block_last_sequence_low : 0U;
+        info->psram_full_stop_block_index = s_psram_write_index;
+    }
     info->usb_stream_active = s_usb_stream_active ? 1U : 0U;
     info->usb_stream_ep_count = s_usb_stream_ep_count;
     info->usb_stream_ready_count = s_psram_block_ready_count;

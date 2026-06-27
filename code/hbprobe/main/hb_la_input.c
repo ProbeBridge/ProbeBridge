@@ -520,19 +520,24 @@ static bool IRAM_ATTR hb_la_input_note_direct_fault(
     return false;
 }
 
-static bool IRAM_ATTR hb_la_input_note_direct_pressure(
-    BaseType_t *hp_task_woken)
-{
-    s_stats.direct_overwrite_risk_count++;
-    s_stats.raw_overflow++;
-    s_stop_requested = true;
-    hb_la_input_notify_stop_from_isr(hp_task_woken);
-    return false;
-}
-
 static uint32_t IRAM_ATTR hb_la_input_raw_pressure_limit(void)
 {
     return s_payload_block_count > 2U ? s_payload_block_count - 2U : 1U;
+}
+
+static bool IRAM_ATTR hb_la_input_note_direct_pressure(
+    uint32_t pending_blocks, BaseType_t *hp_task_woken)
+{
+    s_stats.direct_overwrite_risk_count++;
+    if (s_stats.full_stop_reason == HB_LA_PRLE_FULL_STOP_REASON_NONE) {
+        s_stats.full_stop_reason =
+            HB_LA_PRLE_FULL_STOP_REASON_RAW_RING_PRESSURE;
+        s_stats.full_stop_threshold_blocks = hb_la_input_raw_pressure_limit();
+        s_stats.full_stop_pending_blocks = pending_blocks;
+    }
+    s_stop_requested = true;
+    hb_la_input_notify_stop_from_isr(hp_task_woken);
+    return false;
 }
 
 static bool IRAM_ATTR hb_la_input_submit_completed_block_from_isr(
@@ -554,7 +559,8 @@ static bool IRAM_ATTR hb_la_input_submit_completed_block_from_isr(
         const uint32_t encoded = hb_la_encoder_completed_blocks();
         const uint32_t outstanding = completed - encoded;
         if (outstanding >= hb_la_input_raw_pressure_limit()) {
-            return hb_la_input_note_direct_pressure(hp_task_woken);
+            return hb_la_input_note_direct_pressure(outstanding,
+                                                   hp_task_woken);
         }
     }
 
@@ -584,7 +590,8 @@ static bool IRAM_ATTR hb_la_input_submit_completed_block_from_isr(
                 };
                 if (xQueueSendFromISR(s_submit_debug_copy_queue, &copy_item,
                                       hp_task_woken) != pdTRUE) {
-                    return hb_la_input_note_direct_pressure(hp_task_woken);
+                    return hb_la_input_note_direct_pressure(0U,
+                                                           hp_task_woken);
                 }
             } else {
                 s_submit_debug_captured_blocks = capture + 1U;
@@ -611,7 +618,8 @@ static bool IRAM_ATTR hb_la_input_submit_completed_block_from_isr(
             s_stats.raw_queue_high_watermark = queue_depth;
         }
         if (queue_depth >= hb_la_input_raw_pressure_limit()) {
-            (void)hb_la_input_note_direct_pressure(hp_task_woken);
+            (void)hb_la_input_note_direct_pressure(queue_depth,
+                                                  hp_task_woken);
         }
     } else if (s_submit_debug_queued_blocks >=
                s_submit_debug_requested_blocks) {

@@ -242,6 +242,12 @@ LA_PRLE_PRODUCT_ASYNC_STREAM_CHUNK_SIZE = 65536
 LA_PRLE_PRODUCT_ASYNC_DEPTH = 8
 LA_PRLE_PAIR_FRAME_MAGIC = 0x3150525A
 LA_PRLE_PAIR_FRAME_FLAG_GROUP_RAW_16CH_4S = 0x00000004
+LA_PRLE_FULL_STOP_REASONS = {
+    0: "none",
+    1: "psram_low_free",
+    2: "raw_ring_pressure",
+    3: "psram_no_free",
+}
 LA_CHANNEL_HEADER_FMT = "<BBBBII"
 LA_CHANNEL_HEADER_SIZE = struct.calcsize(LA_CHANNEL_HEADER_FMT)
 LA_ENCODING_RAW = 0
@@ -3225,18 +3231,19 @@ def la_raw_buffer_result_class(status, readback_safe, physical_overwritten,
 
 
 def la_prle_stream_result_class(status):
-    realtime_overflow = any(int(status.get(name) or 0) for name in
-                            ("raw_overflow", "encode_overflow",
-                             "direct_overwrite_risk_count"))
     internal_error = any(int(status.get(name) or 0) for name in
                          ("psram_block_header_error_count",
                           "usb_stream_xfer_fail_count"))
-    if realtime_overflow or internal_error or not int(status.get("done") or 0):
+    if internal_error or not int(status.get("done") or 0):
         return LA_RESULT_CAPTURE_OVERFLOW
-    bounded_full = any(int(status.get(name) or 0) for name in
-                       ("psram_full_stop_requested", "psram_overflow",
-                        "psram_block_overflow_count"))
-    if bounded_full:
+    if int(status.get("psram_full_stop_requested") or 0):
+        return LA_RESULT_BOUNDED_FULL
+    realtime_overflow = any(int(status.get(name) or 0) for name in
+                            ("raw_overflow", "encode_overflow",
+                             "direct_overwrite_risk_count"))
+    if realtime_overflow:
+        return LA_RESULT_CAPTURE_OVERFLOW
+    if int(status.get("psram_overflow") or 0) or int(status.get("psram_block_overflow_count") or 0):
         return LA_RESULT_BOUNDED_FULL
     return LA_RESULT_STREAMING_LIVE
 
@@ -3278,10 +3285,22 @@ def la_overflow_class(selected_mode, result_class, status):
     return "capture_overflow"
 
 
-def la_recommended_action(selected_mode, result_class, overflow_class):
+def la_prle_full_stop_reason(status):
+    if not status or not int(status.get("psram_full_stop_requested") or 0):
+        return 0
+    return int(status.get("psram_full_stop_reason") or 0)
+
+
+def la_recommended_action(selected_mode, result_class, overflow_class, status=None):
     if result_class in (LA_RESULT_STREAMING_LIVE, LA_RESULT_BOUNDED_COMPLETE):
         return "capture_complete"
     if result_class == LA_RESULT_BOUNDED_FULL:
+        reason = la_prle_full_stop_reason(status)
+        if selected_mode == "block-worker-prle-usb-stream":
+            if reason == 2:
+                return "raw_ring_pressure_stop_upload_saved_data"
+            if reason in (1, 3):
+                return "capture_depth_exceeded_upload_saved_data"
         return "capture_depth_exceeded_upload_saved_data"
     if selected_mode == "direct-psram-raw-buffer":
         if overflow_class == "capture_storage_overflow":
@@ -3299,10 +3318,27 @@ def la_recommended_action(selected_mode, result_class, overflow_class):
     return "investigate_capture_overflow"
 
 
-def la_user_message(selected_mode, result_class, overflow_class):
+def la_user_message(selected_mode, result_class, overflow_class, status=None):
     if result_class in (LA_RESULT_STREAMING_LIVE, LA_RESULT_BOUNDED_COMPLETE):
         return "Capture completed. Saved artifacts are ready for PC/HBView."
     if result_class == LA_RESULT_BOUNDED_FULL:
+        reason = la_prle_full_stop_reason(status)
+        if selected_mode == "block-worker-prle-usb-stream" and reason == 2:
+            return (
+                "PRLE raw ring reached its protective pressure threshold and "
+                "stopped cleanly before overwrite. Saved data is valid; "
+                "upload/readout can continue. For a longer window, lower "
+                "sample rate, reduce active channels, or force high-activity "
+                "pairs to RAW."
+            )
+        if selected_mode == "block-worker-prle-usb-stream" and reason in (1, 3):
+            return (
+                "PRLE PSRAM storage reached its bounded stop threshold and "
+                "stopped cleanly. Saved data is valid; upload/readout can "
+                "continue. For a longer window, lower sample rate, reduce "
+                "active channels, improve compression, or increase capture "
+                "storage."
+            )
         return (
             "Capture storage reached its configured depth and stopped cleanly. "
             "Saved data is valid; upload/readout can continue. For a longer "
@@ -3416,6 +3452,14 @@ def la_product_summary(command, selected_mode, result_class, status,
             pair_raw_mask,
             active_channels,
         )
+    full_stop_reason = int(status.get("psram_full_stop_reason") or 0)
+    full_stop_count = int(status.get("psram_full_stop_free_count") or 0)
+    if full_stop_reason == 2:
+        full_stop_metric_name = "raw_pending_blocks"
+    elif full_stop_reason in (1, 3):
+        full_stop_metric_name = "psram_free_blocks"
+    else:
+        full_stop_metric_name = "none"
     summary = {
         "schema": "hb_la_product_summary",
         "schema_version": LA_PRODUCT_SUMMARY_SCHEMA_VERSION,
@@ -3424,8 +3468,9 @@ def la_product_summary(command, selected_mode, result_class, status,
         "result_class": result_class,
         "overflow_class": overflow_class,
         "recommended_action": la_recommended_action(
-            selected_mode, result_class, overflow_class),
-        "user_message": la_user_message(selected_mode, result_class, overflow_class),
+            selected_mode, result_class, overflow_class, status),
+        "user_message": la_user_message(
+            selected_mode, result_class, overflow_class, status),
         "decision_reason": decision_reason,
         "high_entropy": high_entropy,
         "sample_rate_hz": sample_rate_hz,
@@ -3463,6 +3508,22 @@ def la_product_summary(command, selected_mode, result_class, status,
                 status.get("raw_mem_edata_out_of_range_count") or
                 status.get("direct_edata_out_of_range_count") or 0),
             "overwrite_risk": int(status.get("direct_overwrite_risk_count") or 0),
+        },
+        "full_stop": {
+            "requested": bool(int(status.get("psram_full_stop_requested") or 0)),
+            "reason": full_stop_reason,
+            "reason_text": LA_PRLE_FULL_STOP_REASONS.get(
+                full_stop_reason, "unknown"),
+            "threshold_blocks": int(status.get("psram_full_stop_threshold_blocks") or 0),
+            "free_count": full_stop_count,
+            "metric_name": full_stop_metric_name,
+            "metric_count": full_stop_count,
+            "raw_pending_blocks": full_stop_count if full_stop_reason == 2 else 0,
+            "psram_free_blocks": full_stop_count if full_stop_reason in (1, 3) else 0,
+            "ready_count": int(status.get("psram_full_stop_ready_count") or 0),
+            "inflight_count": int(status.get("psram_full_stop_inflight_count") or 0),
+            "sequence_low": int(status.get("psram_full_stop_sequence_low") or 0),
+            "block_index": int(status.get("psram_full_stop_block_index") or 0),
         },
         "trigger": {
             "mode": (trigger_info or {}).get("trigger_mode") or "none",
@@ -4426,6 +4487,9 @@ def la_parlio_rle_psram_bench(args):
             ("group_raw_append", "group_raw"),
         ):
             print("prle-cache-scope:", prle_cache_scope_line(status, prefix, label))
+    full_stop_reason = int(status.get("psram_full_stop_reason") or 0)
+    full_stop_count_label = (
+        "raw_pending" if full_stop_reason == 2 else "psram_free")
     print(
         "prle-memory:",
         f"psram_ring={status.get('psram_buffer_bytes')}",
@@ -4443,9 +4507,10 @@ def la_parlio_rle_psram_bench(args):
         f"pad={status.get('psram_block_padding_bytes')}",
         f"block_overflow={status.get('psram_block_overflow_count')}",
         f"full_stop={status.get('psram_full_stop_requested')}/"
-        f"{status.get('psram_full_stop_reason')}",
+        f"{status.get('psram_full_stop_reason')}"
+        f"({LA_PRLE_FULL_STOP_REASONS.get(int(status.get('psram_full_stop_reason') or 0), 'unknown')})",
         f"full_stop_threshold={status.get('psram_full_stop_threshold_blocks')}",
-        f"full_stop_free/ready/inflight={status.get('psram_full_stop_free_count')}/"
+        f"full_stop_{full_stop_count_label}/ready/inflight={status.get('psram_full_stop_free_count')}/"
         f"{status.get('psram_full_stop_ready_count')}/"
         f"{status.get('psram_full_stop_inflight_count')}",
         f"full_stop_seq/block={status.get('psram_full_stop_sequence_low')}/"
@@ -4745,7 +4810,8 @@ def la_parlio_rle_psram_bench(args):
         "prle-result:",
         f"class={result_class}",
         f"full_stop={status.get('psram_full_stop_requested')}",
-        f"reason={status.get('psram_full_stop_reason')}",
+        f"reason={status.get('psram_full_stop_reason')}"
+        f"({LA_PRLE_FULL_STOP_REASONS.get(int(status.get('psram_full_stop_reason') or 0), 'unknown')})",
         f"seq={status.get('psram_full_stop_sequence_low')}",
         f"block={status.get('psram_full_stop_block_index')}",
         f"frames={status.get('frame_count')}",
@@ -7455,13 +7521,7 @@ def la_capture_auto(args):
             "sr_output": result.get("sr_output") if result else "",
             "trigger_info": result.get("trigger_info") if result else None,
             "product_summary": product_summary,
-            "recommended_action": (
-                "capture_depth_exceeded_lower_sample_rate_or_increase_payload"
-                if result_class == LA_RESULT_BOUNDED_FULL else
-                "investigate_capture_overflow"
-                if result_class == LA_RESULT_CAPTURE_OVERFLOW else
-                "raw_buffer_capture_complete"
-            ),
+            "recommended_action": product_summary.get("recommended_action"),
         }
         print_la_product_guidance(product_summary)
         write_capture_summary_json(args.summary_json, summary)
@@ -7520,32 +7580,33 @@ def la_capture_auto(args):
         f"raw_frames={status.get('raw_frame_count')}",
         f"psram_full_stop={status.get('psram_full_stop_requested')}",
     )
+    product_summary = la_product_summary(
+        command_name,
+        "block-worker-prle-usb-stream",
+        result_class,
+        status,
+        requested_target_bytes=int(prle_args.target_bytes),
+        target_bytes=int(status.get("target_bytes") or prle_args.target_bytes),
+        payload_bytes=int(prle_args.payload_bytes),
+        psram_bytes=int(prle_args.psram_buffer_bytes),
+        sr_output=actual_sr_output,
+        prle_output=actual_prle_output,
+        trigger_info=actual_trigger_info,
+        decision_reason=reason,
+        high_entropy=high_entropy,
+        readback_safe=True,
+        validity="prle-stream",
+        capture_config=la_capture_config_summary(prle_args, product_pair_policy),
+        extra={
+            "product_storage_bytes": product_storage_bytes,
+            "probe_status": probe_status,
+            "preflight_entropy_probe_skipped": True,
+            "runtime_mix_entropy_enabled": True,
+            "product_pair_policy": product_pair_policy,
+        },
+    )
     summary = {
-        **la_product_summary(
-            command_name,
-            "block-worker-prle-usb-stream",
-            result_class,
-            status,
-            requested_target_bytes=int(prle_args.target_bytes),
-            target_bytes=int(status.get("target_bytes") or prle_args.target_bytes),
-            payload_bytes=int(prle_args.payload_bytes),
-            psram_bytes=int(prle_args.psram_buffer_bytes),
-            sr_output=actual_sr_output,
-            prle_output=actual_prle_output,
-            trigger_info=actual_trigger_info,
-            decision_reason=reason,
-            high_entropy=high_entropy,
-            readback_safe=True,
-            validity="prle-stream",
-            capture_config=la_capture_config_summary(prle_args, product_pair_policy),
-            extra={
-                "product_storage_bytes": product_storage_bytes,
-                "probe_status": probe_status,
-                "preflight_entropy_probe_skipped": True,
-                "runtime_mix_entropy_enabled": True,
-                "product_pair_policy": product_pair_policy,
-            },
-        ),
+        **product_summary,
         "command": command_name,
         "selected_mode": "block-worker-prle-usb-stream",
         "result_class": result_class,
@@ -7568,13 +7629,7 @@ def la_capture_auto(args):
             "dsl_output": la_existing_dsl_path(actual_sr_output),
             "trigger_info": actual_trigger_info,
         },
-        "recommended_action": (
-            "prle_capture_complete"
-            if result_class == LA_RESULT_STREAMING_LIVE else
-            "capture_depth_exceeded_lower_sample_rate_or_improve_compression"
-            if result_class == LA_RESULT_BOUNDED_FULL else
-            "investigate_capture_overflow"
-        ),
+        "recommended_action": product_summary.get("recommended_action"),
     }
     print_la_product_guidance(summary)
     write_capture_summary_json(args.summary_json, summary)
