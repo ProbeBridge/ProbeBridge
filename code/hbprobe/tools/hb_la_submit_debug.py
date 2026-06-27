@@ -36,9 +36,10 @@ HBPROBE_LA_SUBMIT_DEBUG_MAGIC = 0x4C415344
 HB_LA_RX_CLOCK_EXTERNAL = 1
 HB_LA_RX_SAMPLE_EDGE_NEG = 0
 HB_LA_RX_SAMPLE_EDGE_POS = 1
-HB_LA_RAW_BLOCK_COUNT = 5
+HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS = 8
 
-INFO_FMT = "<IHH" + ("I" * 17) + "Q" + ("I" * 18)
+INFO_FMT = "<IHH" + ("I" * 17) + "Q" + (
+    "I" * (3 + HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS * 3))
 INFO_SIZE = struct.calcsize(INFO_FMT)
 
 INFO_KEYS = (
@@ -90,11 +91,12 @@ def parse_info(raw):
     values = struct.unpack(INFO_FMT, raw)
     info = dict(zip(INFO_KEYS, values[:len(INFO_KEYS)]))
     base = len(INFO_KEYS)
-    info["block_index"] = list(values[base:base + HB_LA_RAW_BLOCK_COUNT])
-    base += HB_LA_RAW_BLOCK_COUNT
-    info["sequence"] = list(values[base:base + HB_LA_RAW_BLOCK_COUNT])
-    base += HB_LA_RAW_BLOCK_COUNT
-    info["submit_offset"] = list(values[base:base + HB_LA_RAW_BLOCK_COUNT])
+    max_blocks = HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS
+    info["block_index"] = list(values[base:base + max_blocks])
+    base += max_blocks
+    info["sequence"] = list(values[base:base + max_blocks])
+    base += max_blocks
+    info["submit_offset"] = list(values[base:base + max_blocks])
     if info["magic"] != HBPROBE_LA_SUBMIT_DEBUG_MAGIC:
         raise RuntimeError(
             f"bad submit-debug magic: 0x{info['magic']:08x}")
@@ -204,6 +206,34 @@ def analyze_block(raw, max_errors):
     }
 
 
+def analyze_boundaries(results):
+    boundaries = []
+    ok = True
+    for index in range(1, len(results)):
+        prev = results[index - 1]["natural"]
+        cur = results[index]["natural"]
+        expected = None
+        actual = None
+        boundary_ok = False
+        if prev["last"] is not None and cur["first"] is not None:
+            expected = (int(prev["last"]) + 1) & 0xFFFF
+            actual = int(cur["first"]) & 0xFFFF
+            boundary_ok = actual == expected
+        ok = ok and boundary_ok
+        boundaries.append({
+            "prev_capture_block": results[index - 1]["capture_block"],
+            "next_capture_block": results[index]["capture_block"],
+            "prev_sequence": results[index - 1]["sequence"],
+            "next_sequence": results[index]["sequence"],
+            "prev_raw_block_index": results[index - 1]["raw_block_index"],
+            "next_raw_block_index": results[index]["raw_block_index"],
+            "expected_first": expected,
+            "actual_first": actual,
+            "ok": boundary_ok,
+        })
+    return ok, boundaries
+
+
 def set_clock(dev, args):
     if args.rx_clock != "external":
         raise RuntimeError("submit-debug script currently supports external RX clock only")
@@ -279,8 +309,9 @@ def main():
                         help="return success even if offset-0 natural decode fails")
     args = parser.parse_args()
 
-    if args.blocks < 1 or args.blocks > HB_LA_RAW_BLOCK_COUNT:
-        raise SystemExit(f"--blocks must be 1..{HB_LA_RAW_BLOCK_COUNT}")
+    if args.blocks < 1 or args.blocks > HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS:
+        raise SystemExit(
+            f"--blocks must be 1..{HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS}")
     if args.bytes_per_block <= 0 or args.bytes_per_block % 8:
         raise SystemExit("--bytes-per-block must be a positive 8-byte multiple")
     if args.control_chunk_size <= 0 or args.control_chunk_size > 4096:
@@ -303,11 +334,14 @@ def main():
             **analysis,
         }
         results.append(result)
+    boundary_ok, boundaries = analyze_boundaries(results)
 
     summary = {
         "info": info,
         "blocks": results,
         "natural_ok": natural_ok,
+        "boundary_ok": boundary_ok,
+        "boundaries": boundaries,
         "note": (
             "Offset scores are diagnostic only. The script does not apply "
             "offset or rotation compensation."
@@ -324,6 +358,7 @@ def main():
         f"bytes_observed={info['bytes_observed']}",
         f"partial={info['partial_min_bytes']}/{info['partial_max_bytes']}",
         f"natural_ok={int(natural_ok)}",
+        f"boundary_ok={int(boundary_ok)}",
     )
     for result in results:
         natural = result["natural"]
@@ -342,8 +377,22 @@ def main():
         )
         if natural.get("errors"):
             print(" first_errors:", natural["errors"])
+    for boundary in boundaries:
+        expected = boundary["expected_first"]
+        actual = boundary["actual_first"]
+        expected_hex = "none" if expected is None else f"0x{expected:04x}"
+        actual_hex = "none" if actual is None else f"0x{actual:04x}"
+        print(
+            "boundary:",
+            f"{boundary['prev_capture_block']}->{boundary['next_capture_block']}",
+            f"seq={boundary['prev_sequence']}->{boundary['next_sequence']}",
+            f"raw={boundary['prev_raw_block_index']}->{boundary['next_raw_block_index']}",
+            f"ok={1 if boundary['ok'] else 0}",
+            f"expected={expected_hex}",
+            f"actual={actual_hex}",
+        )
 
-    if not natural_ok and not args.allow_natural_mismatch:
+    if (not natural_ok or not boundary_ok) and not args.allow_natural_mismatch:
         return 2
     return 0
 

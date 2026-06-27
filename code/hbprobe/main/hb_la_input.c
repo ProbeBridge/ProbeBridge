@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_rom_gpio.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "hal/bitscrambler_peri_select.h"
 #include "soc/gpio_sig_map.h"
@@ -48,6 +49,12 @@ typedef struct {
     uint32_t eof_data_len;
 } hb_la_input_parlio_delimiter_prefix_t;
 
+typedef struct {
+    uint32_t capture;
+    uint32_t block_idx;
+    uint32_t bytes;
+} hb_la_input_submit_debug_copy_item_t;
+
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
 static bitscrambler_handle_t s_rx_bitscrambler;
@@ -72,10 +79,15 @@ static uint32_t s_debug_capture_target_bytes;
 static hb_la_input_run_mode_t s_run_mode;
 static uint32_t s_submit_debug_requested_blocks;
 static uint32_t s_submit_debug_capture_bytes_per_block;
-static uint32_t s_submit_debug_captured_blocks;
-static uint32_t s_submit_debug_block_index[HB_LA_RAW_BLOCK_COUNT];
-static uint32_t s_submit_debug_sequence[HB_LA_RAW_BLOCK_COUNT];
-static uint32_t s_submit_debug_submit_offset[HB_LA_RAW_BLOCK_COUNT];
+static volatile uint32_t s_submit_debug_captured_blocks;
+static volatile uint32_t s_submit_debug_queued_blocks;
+static uint32_t s_submit_debug_block_index[HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS];
+static uint32_t s_submit_debug_sequence[HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS];
+static uint32_t s_submit_debug_submit_offset[HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS];
+static uint8_t *s_submit_debug_copy_buffer;
+static uint32_t s_submit_debug_copy_bytes;
+static QueueHandle_t s_submit_debug_copy_queue;
+static TaskHandle_t s_submit_debug_copy_task;
 static TaskHandle_t s_stop_notify_task;
 
 static bool hb_la_input_partial_cb(parlio_rx_unit_handle_t rx_unit,
@@ -150,7 +162,8 @@ static bool hb_la_bs_emit_instruction(uint8_t *program, uint32_t *byte_pos,
 static void hb_la_input_clear_submit_debug_records(void)
 {
     s_submit_debug_captured_blocks = 0U;
-    for (uint32_t i = 0; i < HB_LA_RAW_BLOCK_COUNT; i++) {
+    s_submit_debug_queued_blocks = 0U;
+    for (uint32_t i = 0; i < HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS; i++) {
         s_submit_debug_block_index[i] = UINT32_MAX;
         s_submit_debug_sequence[i] = UINT32_MAX;
         s_submit_debug_submit_offset[i] = UINT32_MAX;
@@ -215,6 +228,118 @@ static esp_err_t hb_la_input_build_runtime_bitscrambler(
     }
     return byte_pos == HB_LA_PRLE_BS_RUNTIME_PROGRAM_BYTES ?
         ESP_OK : ESP_ERR_INVALID_SIZE;
+}
+
+static void hb_la_input_submit_debug_copy_task(void *arg)
+{
+    (void)arg;
+    hb_la_input_submit_debug_copy_item_t item;
+    while (xQueueReceive(s_submit_debug_copy_queue, &item, portMAX_DELAY) == pdTRUE) {
+        if (item.capture == UINT32_MAX) {
+            break;
+        }
+        if (s_submit_debug_copy_buffer == NULL ||
+            item.capture >= HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS ||
+            item.block_idx >= s_payload_block_count ||
+            item.bytes > s_submit_debug_capture_bytes_per_block) {
+            s_stats.raw_overflow++;
+            s_stop_requested = true;
+            continue;
+        }
+        const uint32_t dst_offset =
+            item.capture * s_submit_debug_capture_bytes_per_block;
+        if (dst_offset >= s_submit_debug_copy_bytes ||
+            item.bytes > s_submit_debug_copy_bytes - dst_offset) {
+            s_stats.raw_overflow++;
+            s_stop_requested = true;
+            continue;
+        }
+        uint8_t *dst = s_submit_debug_copy_buffer + dst_offset;
+        uint8_t *src = s_payload + item.block_idx * HB_LA_RAW_BLOCK_BYTES;
+        hb_la_input_msync_m2c(src, item.bytes);
+        memcpy(dst, src, item.bytes);
+        if (s_submit_debug_captured_blocks == item.capture) {
+            s_submit_debug_captured_blocks = item.capture + 1U;
+        }
+    }
+    s_submit_debug_copy_task = NULL;
+    vTaskDelete(NULL);
+}
+
+static void hb_la_input_stop_submit_debug_copy_task(void)
+{
+    QueueHandle_t queue = s_submit_debug_copy_queue;
+    TaskHandle_t task = s_submit_debug_copy_task;
+    if (queue != NULL && task != NULL) {
+        const hb_la_input_submit_debug_copy_item_t stop_item = {
+            .capture = UINT32_MAX,
+            .block_idx = UINT32_MAX,
+            .bytes = 0U,
+        };
+        (void)xQueueSend(queue, &stop_item, pdMS_TO_TICKS(100));
+        TaskHandle_t self = xTaskGetCurrentTaskHandle();
+        for (uint32_t i = 0U;
+             s_submit_debug_copy_task != NULL &&
+             s_submit_debug_copy_task != self &&
+             i < 500U; i++) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+    }
+    if (s_submit_debug_copy_queue != NULL) {
+        vQueueDelete(s_submit_debug_copy_queue);
+        s_submit_debug_copy_queue = NULL;
+    }
+    s_submit_debug_copy_task = NULL;
+}
+
+static void hb_la_input_free_submit_debug_copy_buffer(void)
+{
+    heap_caps_free(s_submit_debug_copy_buffer);
+    s_submit_debug_copy_buffer = NULL;
+    s_submit_debug_copy_bytes = 0U;
+}
+
+static esp_err_t hb_la_input_prepare_submit_debug_copy(uint32_t blocks,
+                                                       uint32_t bytes_per_block)
+{
+    hb_la_input_stop_submit_debug_copy_task();
+    hb_la_input_free_submit_debug_copy_buffer();
+    if (blocks < s_payload_block_count) {
+        return ESP_OK;
+    }
+    ESP_RETURN_ON_FALSE(blocks <= HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS &&
+                        bytes_per_block != 0U &&
+                        blocks <= UINT32_MAX / bytes_per_block,
+                        ESP_ERR_INVALID_ARG, TAG,
+                        "invalid submit-debug copy geometry");
+    s_submit_debug_copy_bytes = blocks * bytes_per_block;
+    s_submit_debug_copy_buffer = heap_caps_aligned_calloc(
+        HB_LA_CACHE_LINE_BYTES, 1, s_submit_debug_copy_bytes,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_submit_debug_copy_buffer == NULL) {
+        s_submit_debug_copy_buffer = heap_caps_aligned_calloc(
+            HB_LA_CACHE_LINE_BYTES, 1, s_submit_debug_copy_bytes,
+            MALLOC_CAP_8BIT);
+    }
+    ESP_RETURN_ON_FALSE(s_submit_debug_copy_buffer != NULL, ESP_ERR_NO_MEM,
+                        TAG, "allocate submit-debug copy buffer failed");
+
+    s_submit_debug_copy_queue = xQueueCreate(
+        HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS,
+        sizeof(hb_la_input_submit_debug_copy_item_t));
+    if (s_submit_debug_copy_queue == NULL) {
+        hb_la_input_free_submit_debug_copy_buffer();
+        return ESP_ERR_NO_MEM;
+    }
+    BaseType_t task_ok = xTaskCreatePinnedToCore(
+        hb_la_input_submit_debug_copy_task, "la_subdbg_copy", 4096, NULL,
+        HB_LA_PRLE_STOP_TASK_PRIORITY - 1U, &s_submit_debug_copy_task, 0);
+    if (task_ok != pdPASS) {
+        hb_la_input_stop_submit_debug_copy_task();
+        hb_la_input_free_submit_debug_copy_buffer();
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t hb_la_input_prepare_bitscrambler(const hb_la_config_t *config)
@@ -443,13 +568,27 @@ static bool IRAM_ATTR hb_la_input_submit_completed_block_from_isr(
 
     if (s_run_mode == HB_LA_INPUT_RUN_SUBMIT_DEBUG) {
         if (s_submit_debug_captured_blocks < s_submit_debug_requested_blocks &&
-            s_submit_debug_captured_blocks < HB_LA_RAW_BLOCK_COUNT) {
-            const uint32_t capture = s_submit_debug_captured_blocks;
+            s_submit_debug_queued_blocks < s_submit_debug_requested_blocks &&
+            s_submit_debug_queued_blocks < HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS) {
+            const uint32_t capture = s_submit_debug_queued_blocks;
             s_submit_debug_block_index[capture] = block_idx;
             s_submit_debug_sequence[capture] = completed;
             s_submit_debug_submit_offset[capture] =
                 block_idx * HB_LA_RAW_BLOCK_BYTES;
-            s_submit_debug_captured_blocks = capture + 1U;
+            s_submit_debug_queued_blocks = capture + 1U;
+            if (s_submit_debug_copy_queue != NULL) {
+                const hb_la_input_submit_debug_copy_item_t copy_item = {
+                    .capture = capture,
+                    .block_idx = block_idx,
+                    .bytes = s_submit_debug_capture_bytes_per_block,
+                };
+                if (xQueueSendFromISR(s_submit_debug_copy_queue, &copy_item,
+                                      hp_task_woken) != pdTRUE) {
+                    return hb_la_input_note_direct_pressure(hp_task_woken);
+                }
+            } else {
+                s_submit_debug_captured_blocks = capture + 1U;
+            }
         }
     } else if (!hb_la_encoder_submit_block_from_isr(&item, hp_task_woken)) {
         if (hb_la_encoder_stop_requested()) {
@@ -474,7 +613,7 @@ static bool IRAM_ATTR hb_la_input_submit_completed_block_from_isr(
         if (queue_depth >= hb_la_input_raw_pressure_limit()) {
             (void)hb_la_input_note_direct_pressure(hp_task_woken);
         }
-    } else if (s_submit_debug_captured_blocks >=
+    } else if (s_submit_debug_queued_blocks >=
                s_submit_debug_requested_blocks) {
         s_stop_requested = true;
         hb_la_input_notify_stop_from_isr(hp_task_woken);
@@ -687,6 +826,7 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
         sample_rate_hz = HB_LA_DEFAULT_SAMPLE_RATE_HZ;
     }
     hb_la_input_stop();
+    hb_la_input_free_submit_debug_copy_buffer();
     s_sample_rate_hz = sample_rate_hz;
 
     ESP_RETURN_ON_ERROR(hb_la_input_alloc_payload(config), TAG,
@@ -722,12 +862,11 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
         s_debug_capture_target_bytes = debug_target_bytes;
     }
     if (run_mode == HB_LA_INPUT_RUN_SUBMIT_DEBUG) {
-        if (submit_debug_blocks == 0U ||
-            submit_debug_blocks > s_payload_block_count) {
+        if (submit_debug_blocks == 0U) {
             submit_debug_blocks = s_payload_block_count;
         }
-        if (submit_debug_blocks > HB_LA_RAW_BLOCK_COUNT) {
-            submit_debug_blocks = HB_LA_RAW_BLOCK_COUNT;
+        if (submit_debug_blocks > HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS) {
+            submit_debug_blocks = HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS;
         }
         if (submit_debug_bytes == 0U ||
             submit_debug_bytes > HB_LA_RAW_BLOCK_BYTES) {
@@ -739,6 +878,9 @@ static esp_err_t hb_la_input_start_common(const hb_la_config_t *config,
         }
         s_submit_debug_requested_blocks = submit_debug_blocks;
         s_submit_debug_capture_bytes_per_block = submit_debug_bytes;
+        ESP_RETURN_ON_ERROR(hb_la_input_prepare_submit_debug_copy(
+                                submit_debug_blocks, submit_debug_bytes),
+                            TAG, "prepare submit-debug copy failed");
     }
     s_stop_requested = false;
 
@@ -840,6 +982,7 @@ void hb_la_input_stop(void)
     }
     hb_la_input_stop_bitscrambler();
     hb_la_input_destroy_parlio();
+    hb_la_input_stop_submit_debug_copy_task();
 }
 
 void hb_la_input_release(void)
@@ -849,6 +992,7 @@ void hb_la_input_release(void)
     s_payload = NULL;
     s_payload_bytes = 0U;
     s_payload_block_count = 0U;
+    hb_la_input_free_submit_debug_copy_buffer();
 }
 
 void hb_la_input_get_stats(hb_la_input_stats_t *stats)
@@ -943,7 +1087,7 @@ void hb_la_input_get_submit_debug_info(hbprobe_la_submit_debug_info_t *info)
     info->partial_callback_count = stats.partial_callback_count;
     info->partial_min_bytes = stats.partial_min_bytes;
     info->partial_max_bytes = stats.partial_max_bytes;
-    for (uint32_t i = 0; i < HB_LA_RAW_BLOCK_COUNT; i++) {
+    for (uint32_t i = 0; i < HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS; i++) {
         info->block_index[i] = s_submit_debug_block_index[i];
         info->sequence[i] = s_submit_debug_sequence[i];
         info->submit_offset[i] = s_submit_debug_submit_offset[i];
@@ -969,6 +1113,10 @@ uint32_t hb_la_input_read_submit_debug_capture(uint32_t offset, uint8_t *dst,
     if (remaining > len) {
         remaining = len;
     }
+    if (s_submit_debug_copy_buffer != NULL) {
+        memcpy(dst, s_submit_debug_copy_buffer + offset, remaining);
+        return remaining;
+    }
 
     uint32_t copied = 0U;
     while (copied < remaining) {
@@ -978,7 +1126,7 @@ uint32_t hb_la_input_read_submit_debug_capture(uint32_t offset, uint8_t *dst,
         const uint32_t in_block =
             virtual_offset % s_submit_debug_capture_bytes_per_block;
         if (capture_block >= s_submit_debug_captured_blocks ||
-            capture_block >= HB_LA_RAW_BLOCK_COUNT) {
+            capture_block >= HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS) {
             break;
         }
         const uint32_t raw_block = s_submit_debug_block_index[capture_block];

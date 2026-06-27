@@ -29,6 +29,7 @@ REQ_BS_VERIFY_CLEAR = 0x73
 INFO_MAGIC = 0x4C425356
 INFO_FMT = "<IHH" + ("I" * 26) + "16B16B"
 MAX_READ = 4096
+RAW_BLOCK_BYTES = 32256
 VID = 0x0D28
 PID = 0x0205
 CTRL_OUT = 0x40
@@ -302,6 +303,67 @@ def analyze_counter16(samples: list[int], info: dict[str, object],
     }
 
 
+def analyze_counter16_blocks(samples: list[int],
+                             info: dict[str, object]) -> dict[str, object]:
+    samples_per_block = RAW_BLOCK_BYTES // 2
+    blocks: list[dict[str, object]] = []
+    boundaries: list[dict[str, object]] = []
+    if not samples:
+        return {
+            "raw_block_bytes": RAW_BLOCK_BYTES,
+            "samples_per_full_block": samples_per_block,
+            "blocks": blocks,
+            "boundaries": boundaries,
+        }
+
+    enabled = int(info["resolved_enabled_mask"])
+    base = reconstruct_physical(samples[0], info)
+    prev_last = None
+    block_count = (len(samples) + samples_per_block - 1) // samples_per_block
+    for block_index in range(block_count):
+        start = block_index * samples_per_block
+        end = min(start + samples_per_block, len(samples))
+        block_samples = samples[start:end]
+        bad = 0
+        first_bad = -1
+        first = reconstruct_physical(block_samples[0], info)
+        last = reconstruct_physical(block_samples[-1], info)
+        for local_idx, value in enumerate(block_samples):
+            global_idx = start + local_idx
+            phys = reconstruct_physical(value, info)
+            expected = (base + global_idx) & 0xFFFF
+            if (phys & enabled) != (expected & enabled):
+                bad += 1
+                if first_bad < 0:
+                    first_bad = global_idx
+        blocks.append({
+            "index": block_index,
+            "byte_offset": start * 2,
+            "bytes": (end - start) * 2,
+            "samples": end - start,
+            "first": first,
+            "last": last,
+            "bad_samples": bad,
+            "first_bad_sample": first_bad,
+        })
+        if prev_last is not None:
+            expected = (prev_last + 1) & 0xFFFF
+            boundaries.append({
+                "prev_block": block_index - 1,
+                "next_block": block_index,
+                "ok": first == expected,
+                "expected": expected,
+                "actual": first,
+            })
+        prev_last = last
+    return {
+        "raw_block_bytes": RAW_BLOCK_BYTES,
+        "samples_per_full_block": samples_per_block,
+        "blocks": blocks,
+        "boundaries": boundaries,
+    }
+
+
 def analyze_walking16(samples: list[int], info: dict[str, object],
                       discard: int) -> dict[str, object]:
     view = samples[discard:]
@@ -417,7 +479,9 @@ def start_tx_if_requested(args: argparse.Namespace) -> None:
 
 
 def print_summary(info: dict[str, object], map_result: dict[str, object],
-                  pattern_result: dict[str, object], samples: list[int]) -> None:
+                  pattern_result: dict[str, object],
+                  block_result: dict[str, object] | None,
+                  samples: list[int]) -> None:
     l2p = ",".join(str(v) if v < 16 else "pad" for v in info["logical_to_physical"])
     print(
         "bs-verify:",
@@ -439,6 +503,27 @@ def print_summary(info: dict[str, object], map_result: dict[str, object],
                                     "mismatches": map_result["mismatches"]},
                                    sort_keys=True))
     print("pattern_check:", json.dumps(pattern_result, sort_keys=True))
+    if block_result is not None:
+        for block in block_result["blocks"]:
+            print(
+                "raw_block:",
+                f"index={block['index']}",
+                f"byte_offset={block['byte_offset']}",
+                f"bytes={block['bytes']}",
+                f"samples={block['samples']}",
+                f"bad={block['bad_samples']}",
+                f"first=0x{block['first']:04x}",
+                f"last=0x{block['last']:04x}",
+                f"first_bad={block['first_bad_sample']}",
+            )
+        for boundary in block_result["boundaries"]:
+            print(
+                "raw_boundary:",
+                f"{boundary['prev_block']}->{boundary['next_block']}",
+                f"ok={1 if boundary['ok'] else 0}",
+                f"expected=0x{boundary['expected']:04x}",
+                f"actual=0x{boundary['actual']:04x}",
+            )
     preview = " ".join(f"0x{value:04x}" for value in samples[:16])
     print(f"logical_preview: {preview}")
 
@@ -502,11 +587,14 @@ def main() -> None:
                                      int(info["active_channels"]))
     map_result = check_map(info)
     pattern_result = analyze_pattern(samples, info, args)
-    print_summary(info, map_result, pattern_result, samples)
+    block_result = (analyze_counter16_blocks(samples, info)
+                    if args.pattern == "counter16" else None)
+    print_summary(info, map_result, pattern_result, block_result, samples)
     output = {
         "info": info,
         "map_check": map_result,
         "pattern_check": pattern_result,
+        "raw_block_analysis": block_result,
         "logical_preview": samples[:64],
     }
     if args.json_output:
@@ -519,6 +607,11 @@ def main() -> None:
     for key, value in pattern_result.items():
         if key.startswith("bad_") and value:
             failed = True
+    if block_result is not None:
+        failed = failed or any(block["bad_samples"]
+                               for block in block_result["blocks"])
+        failed = failed or any(not boundary["ok"]
+                               for boundary in block_result["boundaries"])
     if failed:
         raise SystemExit(3)
     print("bs-verify PASS")

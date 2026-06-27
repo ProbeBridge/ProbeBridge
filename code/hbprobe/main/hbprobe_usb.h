@@ -143,6 +143,8 @@ typedef enum {
     HBPROBE_CDC_MODE_BIDIR = 4,
 } hbprobe_cdc_mode_t;
 
+#define HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS 8U
+
 typedef struct __attribute__((packed)) {
     uint32_t magic;
     uint16_t version;
@@ -646,9 +648,9 @@ typedef struct __attribute__((packed)) {
     uint32_t partial_callback_count;
     uint32_t partial_min_bytes;
     uint32_t partial_max_bytes;
-    uint32_t block_index[5];
-    uint32_t sequence[5];
-    uint32_t submit_offset[5];
+    uint32_t block_index[HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS];
+    uint32_t sequence[HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS];
+    uint32_t submit_offset[HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS];
 } hbprobe_la_submit_debug_info_t;
 
 #define HBPROBE_LA_SUBMIT_DEBUG_MAGIC 0x4C415344u

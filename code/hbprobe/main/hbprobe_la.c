@@ -624,7 +624,7 @@ static esp_err_t hbprobe_la_submit_debug_config(uint32_t selector,
     }
     switch (selector) {
     case 1:
-        if (value == 0U || value > HB_LA_RAW_BLOCK_COUNT) {
+        if (value == 0U || value > HBPROBE_LA_SUBMIT_DEBUG_MAX_BLOCKS) {
             return ESP_ERR_INVALID_ARG;
         }
         s_submit_debug_blocks = value;
