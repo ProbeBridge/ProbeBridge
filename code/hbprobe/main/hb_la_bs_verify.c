@@ -24,7 +24,7 @@ static const char *TAG = "hb_la_bs_verify";
 #define HB_LA_BS_VERIFY_MAX_SAMPLES 65536U
 #define HB_LA_BS_VERIFY_BYTES_PER_SAMPLE 2U
 #define HB_LA_BS_VERIFY_GUARD_BYTES (64U * 1024U)
-#define HB_LA_BS_VERIFY_EOF_BYTES HB_LA_RAW_BLOCK_BYTES
+#define HB_LA_BS_VERIFY_EOF_BYTES 0U
 
 #define HB_LA_BS_VERIFY_PROGRAM_BYTES 120U
 #define HB_LA_BS_IN_LOW 94U
@@ -35,6 +35,15 @@ static const char *TAG = "hb_la_bs_verify";
 #define HB_LA_BS_OPCODE_NOP 0x00C00000UL
 #define HB_LA_BS_OPCODE_JMP_LOOP 0x0001005FUL
 
+typedef struct {
+    int mode;
+    bool under_using;
+    uint32_t valid_sig;
+    gpio_num_t valid_sig_line_id;
+    parlio_sample_edge_t sample_edge;
+    parlio_bit_pack_order_t bit_pack_order;
+    uint32_t eof_data_len;
+} hb_la_bs_verify_parlio_delimiter_prefix_t;
 
 static parlio_rx_unit_handle_t s_rx_unit;
 static parlio_rx_delimiter_handle_t s_rx_delimiter;
@@ -368,6 +377,16 @@ static void hb_la_bs_verify_release_payload(void)
     s_payload_bytes = 0U;
 }
 
+static void hb_la_bs_verify_disable_soft_eof(parlio_rx_delimiter_handle_t delimiter)
+{
+    if (delimiter == NULL) {
+        return;
+    }
+    hb_la_bs_verify_parlio_delimiter_prefix_t *prefix =
+        (hb_la_bs_verify_parlio_delimiter_prefix_t *)delimiter;
+    prefix->eof_data_len = 0U;
+}
+
 static void hb_la_bs_verify_stop_task(void *arg)
 {
     (void)arg;
@@ -528,7 +547,7 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz)
         .clk_out_gpio_num = GPIO_NUM_NC,
         .valid_gpio_num = GPIO_NUM_NC,
         .flags = {
-            .free_clk = 0,
+            .free_clk = 1,
             .clk_gate_en = false,
         },
     };
@@ -541,15 +560,19 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz)
     ret = parlio_new_rx_unit(&rx_cfg, &s_rx_unit);
     ESP_GOTO_ON_ERROR(ret, err, TAG, "create verify PARLIO RX failed");
 
+    const bool continuous_soft_rx = HB_LA_BS_VERIFY_EOF_BYTES == 0U;
     parlio_rx_soft_delimiter_config_t delimiter_cfg = {
         .sample_edge = s_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ?
             PARLIO_SAMPLE_EDGE_NEG : PARLIO_SAMPLE_EDGE_POS,
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
-        .eof_data_len = HB_LA_BS_VERIFY_EOF_BYTES,
+        .eof_data_len = continuous_soft_rx ? 1U : HB_LA_BS_VERIFY_EOF_BYTES,
         .timeout_ticks = 0,
     };
     ret = parlio_new_rx_soft_delimiter(&delimiter_cfg, &s_rx_delimiter);
     ESP_GOTO_ON_ERROR(ret, err, TAG, "create verify delimiter failed");
+    if (continuous_soft_rx) {
+        hb_la_bs_verify_disable_soft_eof(s_rx_delimiter);
+    }
 
     parlio_rx_event_callbacks_t callbacks = {
         .on_partial_receive = hb_la_bs_verify_partial_cb,
@@ -569,13 +592,9 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz)
                       err, TAG, "load verify BitScrambler program failed");
     ESP_GOTO_ON_ERROR(bitscrambler_reset(s_rx_bitscrambler),
                       err, TAG, "reset verify BitScrambler failed");
-    ESP_GOTO_ON_ERROR(bitscrambler_start(s_rx_bitscrambler),
-                      err, TAG, "start verify BitScrambler failed");
 
     ret = parlio_rx_unit_enable(s_rx_unit, true);
     ESP_GOTO_ON_ERROR(ret, err, TAG, "enable verify PARLIO RX failed");
-    ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
-    ESP_GOTO_ON_ERROR(ret, err, TAG, "start verify delimiter failed");
 
     BaseType_t task_ok = xTaskCreatePinnedToCore(
         hb_la_bs_verify_stop_task, "la_bs_verify_stop", 4096, NULL,
@@ -592,6 +611,13 @@ esp_err_t hb_la_bs_verify_start(uint32_t sample_rate_hz)
     };
     s_active = true;
     ret = parlio_rx_unit_receive(s_rx_unit, s_payload, buffer_bytes, &recv_cfg);
+    if (ret != ESP_OK) {
+        s_active = false;
+        goto err;
+    }
+    ESP_GOTO_ON_ERROR(bitscrambler_start(s_rx_bitscrambler),
+                      err, TAG, "start verify BitScrambler failed");
+    ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
     if (ret != ESP_OK) {
         s_active = false;
         goto err;
