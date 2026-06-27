@@ -44,6 +44,10 @@ static const char *TAG = "hb_la_bss_standalone_debug";
 #define HB_LA_BSS_PROGRAM_EXPLICIT_READ 1U
 #define HB_LA_BSS_EOF_DOWNSTREAM 0U
 #define HB_LA_BSS_EOF_UPSTREAM 1U
+#define HB_LA_BSS_READ_FIXED 0U
+#define HB_LA_BSS_READ_COMPACT 1U
+#define HB_LA_BSS_READ_PARTIAL_LOG 2U
+#define HB_LA_BSS_PARTIAL_LOG_CAP 128U
 
 
 static parlio_rx_unit_handle_t s_rx_unit;
@@ -51,7 +55,9 @@ static parlio_rx_delimiter_handle_t s_rx_delimiter;
 static bitscrambler_handle_t s_rx_bitscrambler;
 static TaskHandle_t s_stop_task;
 static uint8_t *s_payload;
+static uint8_t *s_compact_payload;
 static uint32_t s_payload_bytes;
+static uint32_t s_compact_payload_bytes;
 static uint8_t s_program[HB_LA_BS_STANDALONE_DEBUG_PROGRAM_BYTES];
 
 static uint32_t s_sample_count = HB_LA_BS_STANDALONE_DEBUG_DEFAULT_SAMPLES;
@@ -67,6 +73,8 @@ static uint32_t s_program_eof_on = HB_LA_BSS_EOF_DOWNSTREAM;
 static uint32_t s_program_trailing_bits;
 static uint32_t s_eof_bytes = HB_LA_BS_STANDALONE_DEBUG_EOF_BYTES;
 static uint32_t s_program_bytes;
+static uint32_t s_read_mode = HB_LA_BSS_READ_FIXED;
+static uint32_t s_compact_enabled;
 static uint32_t s_resolved_enabled_mask;
 static uint32_t s_resolved_raw_mask;
 static uint32_t s_valid_logical_mask;
@@ -82,12 +90,19 @@ static volatile bool s_active;
 static volatile bool s_done;
 static volatile bool s_stop_requested;
 static volatile uint32_t s_captured_bytes;
+static volatile uint32_t s_compact_bytes;
 static volatile uint32_t s_overflow;
 static volatile uint32_t s_last_error;
 static volatile uint64_t s_bytes_observed;
 static volatile uint32_t s_partial_callback_count;
 static volatile uint32_t s_partial_min_bytes;
 static volatile uint32_t s_partial_max_bytes;
+static volatile uint32_t s_partial_log_count;
+static volatile uint32_t s_partial_log_overflow;
+static uint32_t s_partial_log_offset[HB_LA_BSS_PARTIAL_LOG_CAP];
+static uint32_t s_partial_log_len[HB_LA_BSS_PARTIAL_LOG_CAP];
+static uint32_t s_partial_log_observed_before[HB_LA_BSS_PARTIAL_LOG_CAP];
+static uint8_t s_partial_log_blob[HB_LA_BSS_PARTIAL_LOG_CAP * 12U];
 static volatile uint32_t s_bs_rx_ctrl_after_load;
 static volatile uint32_t s_bs_rx_state_after_load;
 static volatile uint32_t s_bs_rx_ctrl_after_reset;
@@ -474,6 +489,9 @@ static void hb_la_bss_standalone_debug_release_payload(void)
     heap_caps_free(s_payload);
     s_payload = NULL;
     s_payload_bytes = 0U;
+    heap_caps_free(s_compact_payload);
+    s_compact_payload = NULL;
+    s_compact_payload_bytes = 0U;
 }
 
 static void hb_la_bss_standalone_debug_stop_task(void *arg)
@@ -499,7 +517,7 @@ static bool IRAM_ATTR hb_la_bss_standalone_debug_partial_cb(
     if (!s_active) {
         return false;
     }
-    if (edata == NULL || edata->recv_bytes == 0U) {
+    if (edata == NULL || edata->data == NULL || edata->recv_bytes == 0U) {
         s_overflow++;
         return false;
     }
@@ -508,9 +526,28 @@ static bool IRAM_ATTR hb_la_bss_standalone_debug_partial_cb(
     const uint32_t bs_ctrl = hb_la_bss_standalone_debug_rx_ctrl();
     const uint32_t bs_state = hb_la_bss_standalone_debug_rx_state();
     const uint32_t target_bytes = hb_la_bss_standalone_debug_target_bytes();
-    uint64_t observed = s_bytes_observed + recv_bytes;
+    const uint64_t observed_before = s_bytes_observed;
+    uint64_t observed = observed_before + recv_bytes;
     s_bytes_observed = observed;
     s_partial_callback_count++;
+    uint32_t edata_offset = UINT32_MAX;
+    if (s_payload != NULL && s_payload_bytes != 0U) {
+        const uintptr_t data_addr = (uintptr_t)edata->data;
+        const uintptr_t payload_addr = (uintptr_t)s_payload;
+        const uintptr_t payload_end = payload_addr + s_payload_bytes;
+        if (data_addr >= payload_addr && data_addr < payload_end) {
+            edata_offset = (uint32_t)(data_addr - payload_addr);
+        }
+    }
+    const uint32_t log_idx = s_partial_log_count;
+    if (log_idx < HB_LA_BSS_PARTIAL_LOG_CAP) {
+        s_partial_log_offset[log_idx] = edata_offset;
+        s_partial_log_len[log_idx] = recv_bytes;
+        s_partial_log_observed_before[log_idx] = (uint32_t)observed_before;
+    } else {
+        s_partial_log_overflow++;
+    }
+    s_partial_log_count = log_idx + 1U;
     if (s_partial_min_bytes == 0U || recv_bytes < s_partial_min_bytes) {
         s_partial_min_bytes = recv_bytes;
     }
@@ -520,6 +557,23 @@ static bool IRAM_ATTR hb_la_bss_standalone_debug_partial_cb(
     s_bs_rx_ctrl_last_partial = bs_ctrl;
     s_bs_rx_state_last_partial = bs_state;
     hb_la_bss_standalone_debug_note_bs_state(bs_ctrl, bs_state);
+    if (s_compact_enabled && s_compact_payload != NULL &&
+        s_compact_payload_bytes != 0U) {
+        uint32_t compact = s_compact_bytes;
+        if (compact < s_compact_payload_bytes) {
+            uint32_t copy_len = s_compact_payload_bytes - compact;
+            if (copy_len > recv_bytes) {
+                copy_len = recv_bytes;
+            }
+            memcpy(s_compact_payload + compact, edata->data, copy_len);
+            s_compact_bytes = compact + copy_len;
+            if (copy_len < recv_bytes) {
+                s_overflow++;
+            }
+        } else {
+            s_overflow++;
+        }
+    }
     s_captured_bytes = observed >= target_bytes ?
         target_bytes : (uint32_t)observed;
 
@@ -621,6 +675,20 @@ esp_err_t hb_la_bss_standalone_debug_config(uint32_t selector, uint32_t value)
         }
         s_program_trailing_bits = value * 8U;
         return ESP_OK;
+    case 12:
+        if (value != HB_LA_BSS_READ_FIXED &&
+            value != HB_LA_BSS_READ_COMPACT &&
+            value != HB_LA_BSS_READ_PARTIAL_LOG) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_read_mode = value;
+        return ESP_OK;
+    case 13:
+        if (value > 1U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_compact_enabled = value;
+        return ESP_OK;
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -637,12 +705,19 @@ esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz)
     s_done = false;
     s_stop_requested = false;
     s_captured_bytes = 0U;
+    s_compact_bytes = 0U;
     s_overflow = 0U;
     s_last_error = ESP_OK;
     s_bytes_observed = 0ULL;
     s_partial_callback_count = 0U;
     s_partial_min_bytes = 0U;
     s_partial_max_bytes = 0U;
+    s_partial_log_count = 0U;
+    s_partial_log_overflow = 0U;
+    memset(s_partial_log_offset, 0, sizeof(s_partial_log_offset));
+    memset(s_partial_log_len, 0, sizeof(s_partial_log_len));
+    memset(s_partial_log_observed_before, 0,
+           sizeof(s_partial_log_observed_before));
     hb_la_bss_standalone_debug_reset_bs_snapshots();
 
     esp_err_t ret = hb_la_bss_standalone_debug_resolve_map();
@@ -666,6 +741,24 @@ esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz)
     }
     memset(s_payload, 0, buffer_bytes);
     hb_la_bss_standalone_debug_msync_c2m_invalidate(s_payload, buffer_bytes);
+    if (s_compact_enabled) {
+        if (s_compact_payload == NULL || s_compact_payload_bytes < buffer_bytes) {
+            heap_caps_free(s_compact_payload);
+            s_compact_payload = heap_caps_aligned_alloc(HB_LA_CACHE_LINE_BYTES,
+                                                        buffer_bytes,
+                                                        MALLOC_CAP_INTERNAL |
+                                                        MALLOC_CAP_8BIT);
+            if (s_compact_payload == NULL) {
+                s_compact_payload_bytes = 0U;
+                ret = ESP_ERR_NO_MEM;
+                goto err;
+            }
+            s_compact_payload_bytes = buffer_bytes;
+        }
+        memset(s_compact_payload, 0, buffer_bytes);
+        hb_la_bss_standalone_debug_msync_c2m_invalidate(s_compact_payload,
+                                                        buffer_bytes);
+    }
 
     hb_la_prepare_rx_pins(HB_LA_CHANNEL_COUNT, (gpio_num_t)s_rx_clk_gpio);
 
@@ -856,6 +949,9 @@ void hb_la_bss_standalone_debug_get_info(hbprobe_la_bs_standalone_debug_info_t *
     info->partial_callback_count = s_partial_callback_count;
     info->partial_min_bytes = s_partial_min_bytes;
     info->partial_max_bytes = s_partial_max_bytes;
+    info->compact_bytes = s_compact_bytes;
+    info->partial_log_count = s_partial_log_count;
+    info->partial_log_overflow = s_partial_log_overflow;
     info->requested_enabled_mask = s_requested_enabled_mask;
     info->requested_raw_mask = s_requested_raw_mask;
     info->resolved_enabled_mask = s_resolved_enabled_mask;
@@ -896,16 +992,42 @@ void hb_la_bss_standalone_debug_get_info(hbprobe_la_bs_standalone_debug_info_t *
 
 uint32_t hb_la_bss_standalone_debug_read(uint32_t offset, uint8_t *dst, uint32_t len)
 {
-    const uint32_t captured_bytes = s_captured_bytes;
-    if (dst == NULL || len == 0U || s_payload == NULL ||
-        offset >= captured_bytes) {
+    const uint8_t *src = NULL;
+    uint32_t source_bytes = 0U;
+    const uint32_t read_mode = s_read_mode;
+
+    if (read_mode == HB_LA_BSS_READ_COMPACT) {
+        src = s_compact_payload;
+        source_bytes = s_compact_bytes;
+    } else if (read_mode == HB_LA_BSS_READ_PARTIAL_LOG) {
+        uint32_t count = s_partial_log_count;
+        if (count > HB_LA_BSS_PARTIAL_LOG_CAP) {
+            count = HB_LA_BSS_PARTIAL_LOG_CAP;
+        }
+        for (uint32_t i = 0; i < count; i++) {
+            uint8_t *record = s_partial_log_blob + i * 12U;
+            memcpy(record, &s_partial_log_offset[i], sizeof(uint32_t));
+            memcpy(record + 4U, &s_partial_log_len[i], sizeof(uint32_t));
+            memcpy(record + 8U, &s_partial_log_observed_before[i],
+                   sizeof(uint32_t));
+        }
+        src = s_partial_log_blob;
+        source_bytes = count * 12U;
+    } else {
+        src = s_payload;
+        source_bytes = s_captured_bytes;
+    }
+
+    if (dst == NULL || len == 0U || src == NULL || offset >= source_bytes) {
         return 0U;
     }
-    uint32_t read_len = captured_bytes - offset;
+    uint32_t read_len = source_bytes - offset;
     if (read_len > len) {
         read_len = len;
     }
-    hb_la_bss_standalone_debug_msync_m2c(s_payload + offset, read_len);
-    memcpy(dst, s_payload + offset, read_len);
+    if (read_mode == HB_LA_BSS_READ_FIXED) {
+        hb_la_bss_standalone_debug_msync_m2c(s_payload + offset, read_len);
+    }
+    memcpy(dst, src + offset, read_len);
     return read_len;
 }

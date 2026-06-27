@@ -31,10 +31,15 @@ REQ_BS_STANDALONE_DEBUG_READ = 0x77
 REQ_BS_STANDALONE_DEBUG_CLEAR = 0x78
 
 INFO_MAGIC = 0x4C425344
-INFO_FMT = "<IHH" + ("I" * 46) + "16B16B"
+INFO_FMT = "<IHH" + ("I" * 49) + "16B16B"
 MAX_READ = 4096
 WINDOWS_RX_CLK_GPIO = 47
 MACOS_RX_CLK_GPIO = 16
+READ_SOURCES = {
+    "fixed": 0,
+    "compact": 1,
+    "partial-log": 2,
+}
 
 
 def resolve_pinmap(name: str) -> str:
@@ -70,6 +75,7 @@ def ctrl_info(dev, timeout_ms: int) -> dict[str, object]:
         "stop_requested", "last_error", "rx_clk_gpio", "sample_edge",
         "data_width", "buffer_bytes", "bytes_observed",
         "partial_callback_count", "partial_min_bytes", "partial_max_bytes",
+        "compact_bytes", "partial_log_count", "partial_log_overflow",
         "requested_enabled_mask", "requested_raw_mask",
         "resolved_enabled_mask", "resolved_raw_mask", "valid_logical_mask",
         "padding_logical_mask", "active_channels", "raw_pair_mask",
@@ -135,6 +141,26 @@ def read_capture(dev, byte_count: int, timeout_ms: int) -> bytes:
     if len(out) != byte_count:
         raise RuntimeError(f"short bs standalone debug read: expected {byte_count}, got {len(out)}")
     return bytes(out)
+
+
+def read_source(dev, source: str, byte_count: int, timeout_ms: int) -> bytes:
+    ctrl_config(dev, 12, READ_SOURCES[source], timeout_ms)
+    return read_capture(dev, byte_count, timeout_ms)
+
+
+def parse_partial_log(data: bytes) -> list[dict[str, int]]:
+    records = []
+    for offset in range(0, len(data) - 11, 12):
+        payload_offset, recv_bytes, observed_before = struct.unpack_from(
+            "<III", data, offset
+        )
+        records.append({
+            "index": len(records),
+            "payload_offset": payload_offset,
+            "recv_bytes": recv_bytes,
+            "observed_before": observed_before,
+        })
+    return records
 
 
 def expected_map(enabled_mask: int, raw_mask: int) -> dict[str, object]:
@@ -405,6 +431,10 @@ def print_summary(info: dict[str, object], map_result: dict[str, object],
         f"trailing_bits={info['program_trailing_bits']}",
         f"eof_bytes={info['eof_bytes']}",
         f"program_bytes={info['program_bytes']}",
+        f"compact_bytes={info['compact_bytes']}",
+        f"partial={info['partial_min_bytes']}/{info['partial_max_bytes']}",
+        f"callbacks={info['partial_callback_count']}",
+        f"log={info['partial_log_count']}/{info['partial_log_overflow']}",
         f"done={info['done']}",
         f"overflow={info['overflow']}",
         f"err=0x{info['last_error']:08x}",
@@ -449,7 +479,12 @@ def main() -> None:
     parser.add_argument("--static-value", default="0x0000")
     parser.add_argument("--discard-samples", type=int, default=0)
     parser.add_argument("--timeout-ms", type=int, default=5000)
+    parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--read-source", choices=tuple(READ_SOURCES),
+                        default="fixed")
     parser.add_argument("--raw-output", default="")
+    parser.add_argument("--compact-output", default="")
+    parser.add_argument("--partial-log-output", default="")
     parser.add_argument("--json-output", default="")
     args = parser.parse_args()
 
@@ -472,6 +507,7 @@ def main() -> None:
     if args.eof_bytes is not None:
         ctrl_config(dev, 10, args.eof_bytes, args.timeout_ms)
     ctrl_config(dev, 11, args.trailing_bytes, args.timeout_ms)
+    ctrl_config(dev, 13, 1 if args.compact else 0, args.timeout_ms)
     ctrl_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     deadline = time.monotonic() + args.timeout_ms / 1000.0
@@ -482,10 +518,29 @@ def main() -> None:
     if not info["done"]:
         raise RuntimeError(f"bs standalone debug timed out: {info}")
 
-    raw = read_capture(dev, int(info["captured_bytes"]), args.timeout_ms)
+    source_bytes = int(info["captured_bytes"])
+    if args.read_source == "compact":
+        source_bytes = int(info["compact_bytes"])
+    elif args.read_source == "partial-log":
+        source_bytes = min(int(info["partial_log_count"]), 128) * 12
+    raw = read_source(dev, args.read_source, source_bytes, args.timeout_ms)
     if args.raw_output:
         Path(args.raw_output).write_bytes(raw)
-    samples = decode_logical_samples(raw, int(info["captured_samples"]),
+    compact_raw = b""
+    if args.compact_output:
+        compact_raw = read_source(dev, "compact", int(info["compact_bytes"]),
+                                  args.timeout_ms)
+        Path(args.compact_output).write_bytes(compact_raw)
+    partial_log = []
+    if args.partial_log_output:
+        log_raw = read_source(dev, "partial-log",
+                              min(int(info["partial_log_count"]), 128) * 12,
+                              args.timeout_ms)
+        partial_log = parse_partial_log(log_raw)
+        Path(args.partial_log_output).write_text(
+            json.dumps(partial_log, indent=2, sort_keys=True) + "\n"
+        )
+    samples = decode_logical_samples(raw, int(info["requested_samples"]),
                                      int(info["active_channels"]))
     map_result = check_map(info)
     pattern_result = analyze_pattern(samples, info, args)
@@ -495,6 +550,9 @@ def main() -> None:
         "map_check": map_result,
         "pattern_check": pattern_result,
         "bs_state": bs_snapshot_summary(info),
+        "read_source": args.read_source,
+        "read_bytes": len(raw),
+        "partial_log": partial_log,
         "logical_preview": samples[:64],
     }
     if args.json_output:

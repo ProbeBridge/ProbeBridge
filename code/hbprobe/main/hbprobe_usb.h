@@ -734,6 +734,9 @@ typedef struct __attribute__((packed)) {
     uint32_t partial_callback_count;
     uint32_t partial_min_bytes;
     uint32_t partial_max_bytes;
+    uint32_t compact_bytes;
+    uint32_t partial_log_count;
+    uint32_t partial_log_overflow;
     uint32_t requested_enabled_mask;
     uint32_t requested_raw_mask;
     uint32_t resolved_enabled_mask;
