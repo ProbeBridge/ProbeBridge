@@ -466,8 +466,9 @@ static void hbprobe_la_stop_task(void *arg)
             (void)hbprobe_la_stop();
             break;
         }
-        vTaskDelay(pdMS_TO_TICKS(1));
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1));
     }
+    hb_la_input_set_stop_notify_task(NULL);
     s_stop_task = NULL;
     vTaskDelete(NULL);
 }
@@ -530,6 +531,7 @@ static esp_err_t hbprobe_la_start(uint32_t sample_rate_hz)
         s_start_result = (uint32_t)ESP_ERR_NO_MEM;
         return ESP_ERR_NO_MEM;
     }
+    hb_la_input_set_stop_notify_task(s_stop_task);
     ESP_LOGI(TAG, "LA product path started rate=%" PRIu32
              " raw_blocks=%u raw_block_bytes=%u direct_payload=%" PRIu32
              " psram=%" PRIu32,
@@ -546,6 +548,7 @@ static esp_err_t hbprobe_la_stop(void)
     }
 
     s_active = false;
+    hb_la_input_set_stop_notify_task(NULL);
     if (!s_synthetic_active) {
         hb_la_input_stop();
     }
@@ -607,6 +610,7 @@ static esp_err_t hbprobe_la_debug_capture_start(uint32_t sample_rate_hz)
         s_start_result = (uint32_t)ESP_ERR_NO_MEM;
         return ESP_ERR_NO_MEM;
     }
+    hb_la_input_set_stop_notify_task(s_stop_task);
     ESP_LOGI(TAG, "LA input-only debug capture started rate=%" PRIu32
              " bytes=%u", sample_rate_hz, HB_LA_RAW_BLOCK_BYTES);
     return ESP_OK;
@@ -681,6 +685,7 @@ static esp_err_t hbprobe_la_submit_debug_start(uint32_t sample_rate_hz)
         s_start_result = (uint32_t)ESP_ERR_NO_MEM;
         return ESP_ERR_NO_MEM;
     }
+    hb_la_input_set_stop_notify_task(s_stop_task);
     ESP_LOGI(TAG, "LA submit-debug capture started rate=%" PRIu32
              " blocks=%" PRIu32 " bytes_per_block=%" PRIu32,
              sample_rate_hz, s_submit_debug_blocks,

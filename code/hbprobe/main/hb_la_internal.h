@@ -5,6 +5,7 @@
 
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "hbprobe_usb.h"
 
 #ifdef __cplusplus
@@ -136,6 +137,7 @@ esp_err_t hb_la_input_debug_start(const hb_la_config_t *config,
 esp_err_t hb_la_input_submit_debug_start(const hb_la_config_t *config,
                                          uint32_t target_blocks,
                                          uint32_t bytes_per_block);
+void hb_la_input_set_stop_notify_task(TaskHandle_t task);
 void hb_la_input_stop(void);
 void hb_la_input_release(void);
 void hb_la_input_get_stats(hb_la_input_stats_t *stats);

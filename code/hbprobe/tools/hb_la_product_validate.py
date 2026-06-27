@@ -50,6 +50,8 @@ def require_ok(condition, message, failures):
 def product_summary_status(summary):
     if not isinstance(summary, dict):
         return {}, {}
+    if isinstance(summary.get("capture_status"), dict):
+        return summary, summary["capture_status"]
     product = summary.get("product_summary") or {}
     status = summary.get("status") or {}
     return product, status
