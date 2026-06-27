@@ -46,10 +46,21 @@ static TaskHandle_t s_stop_task;
 static uint8_t s_read_bounce[4096];
 static TaskHandle_t s_synthetic_task;
 static uint8_t *s_synthetic_raw;
+static uint32_t s_synthetic_mode;
+static uint32_t s_synthetic_raw_mode = UINT32_MAX;
 static bool s_synthetic_active;
 static hb_la_input_stats_t s_synthetic_stats;
 static uint32_t s_submit_debug_blocks = 3U;
 static uint32_t s_submit_debug_bytes_per_block = 4096U;
+
+enum {
+    HBPROBE_LA_SYNTH_ALL_RAW_DIRECT = 0U,
+    HBPROBE_LA_SYNTH_MIXED_RAW_RLE = 1U,
+    HBPROBE_LA_SYNTH_RLE_ABORT_TO_RAW = 2U,
+    HBPROBE_LA_SYNTH_CHECKER_BY_PAIR = 3U,
+    HBPROBE_LA_SYNTH_BOUNDARY_MIX = 4U,
+    HBPROBE_LA_SYNTH_MAX = HBPROBE_LA_SYNTH_BOUNDARY_MIX,
+};
 
 void hb_la_put_u16(uint8_t *dst, uint16_t value)
 {
@@ -306,12 +317,79 @@ static void hbprobe_la_get_channel_map(hbprobe_la_prle_channel_map_t *map)
 
 static esp_err_t hbprobe_la_stop(void);
 static void hbprobe_la_wait_old_stop_task(void);
+
+static uint64_t hbprobe_la_mix64(uint32_t seed)
+{
+    uint64_t x = (uint64_t)seed + 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+static void hbprobe_la_set_pair_word(uint8_t *dst, uint32_t word,
+                                     uint32_t pair, uint64_t value)
+{
+    const uint32_t base_group = word * 8U;
+    for (uint32_t byte = 0; byte < 8U; byte++) {
+        dst[(base_group + byte) * HB_LA_PAIR_COUNT + pair] =
+            (uint8_t)(value >> (byte * 8U));
+    }
+}
+
+static uint64_t hbprobe_la_pair_pattern(uint32_t pair, uint32_t state)
+{
+    const uint64_t salt = 0x1111111111111111ULL * (uint64_t)(pair + 1U);
+    return (state & 1U) != 0U ?
+        (0xA55AA55AA55AA55AULL ^ salt) :
+        (0x3CC33CC33CC33CC3ULL ^ salt);
+}
+
 static void hbprobe_la_fill_synthetic_raw(uint8_t *dst, uint32_t len)
 {
-    uint32_t x = 0x6D2B79F5U;
-    for (uint32_t i = 0; i < len; i++) {
-        x = x * 1664525U + 1013904223U;
-        dst[i] = (uint8_t)(x >> 24);
+    memset(dst, 0, len);
+    const uint32_t group_count = len / HB_LA_PAIR_COUNT;
+    const uint32_t word_count = group_count / 8U;
+
+    if (s_synthetic_mode == HBPROBE_LA_SYNTH_ALL_RAW_DIRECT) {
+        uint32_t x = 0x6D2B79F5U;
+        for (uint32_t i = 0; i < len; i++) {
+            x = x * 1664525U + 1013904223U;
+            dst[i] = (uint8_t)(x >> 24);
+        }
+        return;
+    }
+
+    for (uint32_t word = 0; word < word_count; word++) {
+        for (uint32_t pair = 0; pair < HB_LA_PAIR_COUNT; pair++) {
+            uint64_t value = 0ULL;
+            switch (s_synthetic_mode) {
+            case HBPROBE_LA_SYNTH_MIXED_RAW_RLE:
+                if ((pair & 1U) == 0U) {
+                    value = hbprobe_la_mix64(word * 17U + pair * 257U);
+                } else {
+                    value = 0x0101010101010101ULL * (uint64_t)(pair + 1U);
+                }
+                break;
+            case HBPROBE_LA_SYNTH_RLE_ABORT_TO_RAW:
+                value = hbprobe_la_pair_pattern(
+                    pair, word < 64U ? (word / 4U) : word);
+                break;
+            case HBPROBE_LA_SYNTH_CHECKER_BY_PAIR:
+                value = hbprobe_la_pair_pattern(pair, word / 2U);
+                break;
+            case HBPROBE_LA_SYNTH_BOUNDARY_MIX:
+                if (pair < 4U) {
+                    value = hbprobe_la_mix64(word * 31U + pair * 4099U);
+                } else {
+                    value = 0x1010101010101010ULL * (uint64_t)(pair + 1U);
+                }
+                break;
+            default:
+                value = hbprobe_la_mix64(word * 17U + pair);
+                break;
+            }
+            hbprobe_la_set_pair_word(dst, word, pair, value);
+        }
     }
 }
 
@@ -431,11 +509,14 @@ static esp_err_t hbprobe_la_synthetic_start(uint32_t sample_rate_hz)
             s_start_result = (uint32_t)ESP_ERR_NO_MEM;
             return ESP_ERR_NO_MEM;
         }
+    }
+    if (s_synthetic_raw_mode != s_synthetic_mode) {
         hbprobe_la_fill_synthetic_raw(s_synthetic_raw, HB_LA_RAW_BLOCK_BYTES);
         (void)esp_cache_msync(s_synthetic_raw,
                               hb_la_cache_sync_len(HB_LA_RAW_BLOCK_BYTES),
                               ESP_CACHE_MSYNC_FLAG_TYPE_DATA |
                               ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+        s_synthetic_raw_mode = s_synthetic_mode;
     }
 
     s_start_us = esp_timer_get_time();
@@ -452,9 +533,10 @@ static esp_err_t hbprobe_la_synthetic_start(uint32_t sample_rate_hz)
         s_start_result = (uint32_t)ESP_ERR_NO_MEM;
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "LA synthetic PRLE bench started rate=%" PRIu32
-             " raw_block_bytes=%u psram=%" PRIu32,
-             sample_rate_hz, HB_LA_RAW_BLOCK_BYTES, s_la_config.psram_bytes);
+    ESP_LOGI(TAG, "LA synthetic PRLE bench started mode=%" PRIu32
+             " rate=%" PRIu32 " raw_block_bytes=%u psram=%" PRIu32,
+             s_synthetic_mode, sample_rate_hz, HB_LA_RAW_BLOCK_BYTES,
+             s_la_config.psram_bytes);
     return ESP_OK;
 }
 
@@ -759,6 +841,12 @@ static esp_err_t hbprobe_la_prle_config(uint32_t selector, uint32_t value)
         s_la_config.requested_raw_mask =
             value & HB_LA_DEFAULT_CHANNEL_MASK;
         return hbprobe_la_apply_config();
+    case 12:
+        if (value > HBPROBE_LA_SYNTH_MAX) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_synthetic_mode = value;
+        return ESP_OK;
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -894,6 +982,7 @@ bool hbprobe_la_control_xfer_cb(uint8_t rhport, uint8_t stage,
         hb_la_encoder_release_capture();
         heap_caps_free(s_synthetic_raw);
         s_synthetic_raw = NULL;
+        s_synthetic_raw_mode = UINT32_MAX;
         s_synthetic_active = false;
         memset(&s_synthetic_stats, 0, sizeof(s_synthetic_stats));
         return tud_control_status(rhport, request);

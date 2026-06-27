@@ -409,6 +409,13 @@ LA_PRLE_MODES = {
     "direct-internal-pair": 1,
     "direct-internal-block": 2,
 }
+LA_PRLE_SYNTHETIC_MODES = {
+    "all_raw_direct": 0,
+    "mixed_raw_rle": 1,
+    "rle_abort_to_raw": 2,
+    "checker_by_pair": 3,
+    "boundary_mix": 4,
+}
 LA_PRLE_ZC_BLOCK_BYTES = 32256
 LA_PRLE_ZC_BLOCK_COUNT = 5
 LA_PRLE_ZC_PAYLOAD_BYTES = LA_PRLE_ZC_BLOCK_BYTES * LA_PRLE_ZC_BLOCK_COUNT
@@ -3694,6 +3701,9 @@ def la_parlio_rle_psram_bench(args):
     else:
         pair_raw_mask = parse_prle_pair_policy(args, args.active_channels)
     product_start = bool(getattr(args, "product_start", False))
+    synthetic_mode_name = getattr(args, "synthetic_mode", "all_raw_direct")
+    if synthetic_mode_name not in LA_PRLE_SYNTHETIC_MODES:
+        raise SystemExit("--synthetic-mode is invalid")
     print(
         "prle-pair-policy:",
         f"source={'product' if product_start else 'bench'}",
@@ -3705,6 +3715,7 @@ def la_parlio_rle_psram_bench(args):
         f"raw_mask=0x{pair_raw_mask:02x}",
         ("mix_pairs=pending" if physical_channel_policy else
          f"mix_pairs={prle_pair_policy_mix_pair_count(pair_raw_mask, args.active_channels)}"),
+        f"synthetic_mode={synthetic_mode_name if not product_start else 'n/a'}",
     )
     if not physical_channel_policy:
         print_prle_pair_policy_guidance(
@@ -3731,6 +3742,9 @@ def la_parlio_rle_psram_bench(args):
     ctrl_la_prle_bench_config(dev, 8, 1 if args.prle_force_group_raw else 0)
     if not physical_channel_policy:
         ctrl_la_prle_bench_config(dev, 9, pair_raw_mask)
+    if not product_start:
+        ctrl_la_prle_bench_config(
+            dev, 12, LA_PRLE_SYNTHETIC_MODES[synthetic_mode_name])
     if product_start:
         ctrl_la_start(dev, args.sample_rate_hz, args.timeout_ms)
     else:
@@ -4210,6 +4224,17 @@ def la_parlio_rle_psram_bench(args):
         status["host_prle_psram_readback"] = prle_psram_readback_stats
 
     status["host_prle_channel_map"] = prle_channel_map
+    summary_decode_info = prle_decode_info or readback_decode_info
+    if summary_decode_info is not None:
+        frame_errors = list(summary_decode_info.get("frame_sequence_errors") or [])
+        status["host_prle_decode"] = {
+            "blocks": int(summary_decode_info.get("blocks") or 0),
+            "frames": int(summary_decode_info.get("frames") or 0),
+            "samples": int(summary_decode_info.get("samples") or 0),
+            "sample_rate_hz": int(summary_decode_info.get("sample_rate_hz") or 0),
+            "frame_sequence_error_count": len(frame_errors),
+            "frame_sequence_errors": frame_errors[:8],
+        }
     if prle_decode_error is not None:
         status["host_prle_decode_error"] = prle_decode_error
     print("la-parlio-rle-psram-stop:", status)
@@ -4728,6 +4753,9 @@ def la_parlio_rle_psram_bench(args):
     print_la_product_guidance(product_summary)
     if args.summary_json:
         write_capture_summary_json(args.summary_json, {
+            "bench": {
+                "synthetic_mode": synthetic_mode_name if not product_start else "",
+            },
             "product_summary": product_summary,
             "status": status,
         })
@@ -9079,6 +9107,10 @@ def main():
                         help="benchmark-only: bypass PRLE entropy raw-force and attempt pair RLE")
     parser.add_argument("--prle-force-group-raw", action="store_true",
                         help="diagnostic: force PRLE direct-block group-raw frames")
+    parser.add_argument("--synthetic-mode",
+                        choices=tuple(sorted(LA_PRLE_SYNTHETIC_MODES)),
+                        default="all_raw_direct",
+                        help="synthetic raw block pattern for la-parlio-rle-psram-bench")
     parser.add_argument("--raw-pairs", default="",
                         help="comma-separated PRLE pair indexes forced to RAW, e.g. 2,3")
     parser.add_argument("--pair-policy", default="",
