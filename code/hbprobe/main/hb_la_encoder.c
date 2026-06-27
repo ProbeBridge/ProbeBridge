@@ -52,6 +52,24 @@ typedef struct hb_la_dma2d_transaction {
     uint8_t transaction_placeholder[];
 } hb_la_dma2d_transaction_t;
 
+typedef struct {
+    uint32_t entropy_raw_mask;
+    uint32_t user_raw_mask;
+    uint32_t entropy_precheck_count;
+    uint32_t entropy_precheck_raw_forced_count;
+    uint32_t entropy_precheck_rle_allowed_count;
+    uint32_t entropy_precheck_us;
+    uint32_t profile_pair_rle_emit_count;
+    uint64_t profile_pair_rle_emit_total_us;
+    uint32_t profile_pair_rle_emit_max_us;
+    uint32_t profile_pair_rle_abort_count;
+    uint32_t profile_pair_raw_emit_count;
+    uint64_t profile_pair_raw_emit_total_us;
+    uint32_t profile_pair_raw_emit_max_us;
+    uint32_t profile_pair_raw_entropy_count;
+    uint32_t profile_group_raw_fast_count;
+} hb_la_encode_profile_t;
+
 static hb_la_config_t s_config = {
     .sample_rate_hz = HB_LA_DEFAULT_SAMPLE_RATE_HZ,
     .requested_active_channels = HB_LA_CHANNEL_COUNT,
@@ -63,6 +81,7 @@ static hb_la_config_t s_config = {
     .requested_enabled_mask = HB_LA_DEFAULT_CHANNEL_MASK,
     .requested_raw_mask = 0U,
     .force_group_raw = false,
+    .profile_enabled = false,
 };
 static QueueHandle_t s_worker_q[HB_LA_PRLE_WORKER_COUNT];
 static TaskHandle_t s_worker_task[HB_LA_PRLE_WORKER_COUNT];
@@ -162,6 +181,22 @@ static uint32_t s_worker_queue_high_watermark[HB_LA_PRLE_WORKER_COUNT];
 static uint64_t s_msync_total_us;
 static uint32_t s_msync_max_us;
 static uint32_t s_msync_count;
+static uint32_t s_last_entropy_raw_mask;
+static uint32_t s_last_user_raw_mask;
+static uint32_t s_entropy_precheck_count;
+static uint32_t s_entropy_precheck_raw_forced_count;
+static uint32_t s_entropy_precheck_rle_allowed_count;
+static uint64_t s_entropy_precheck_total_us;
+static uint32_t s_entropy_precheck_max_us;
+static uint32_t s_profile_pair_rle_emit_count;
+static uint64_t s_profile_pair_rle_emit_total_us;
+static uint32_t s_profile_pair_rle_emit_max_us;
+static uint32_t s_profile_pair_rle_abort_count;
+static uint32_t s_profile_pair_raw_emit_count;
+static uint64_t s_profile_pair_raw_emit_total_us;
+static uint32_t s_profile_pair_raw_emit_max_us;
+static uint32_t s_profile_pair_raw_entropy_count;
+static uint32_t s_profile_group_raw_fast_count;
 
 FORCE_INLINE_ATTR void hb_la_store_u16(uint8_t *dst, uint16_t value)
 {
@@ -442,8 +477,12 @@ static bool IRAM_ATTR hb_la_encode_pair_word_rle_frame(const uint8_t *raw,
                                                        uint64_t bytes_observed,
                                                        uint32_t *frame_len,
                                                        uint32_t *rle_mask_out,
-                                                       uint32_t *raw_mask_out)
+                                                       uint32_t *raw_mask_out,
+                                                       hb_la_encode_profile_t *profile)
 {
+    if (profile != NULL) {
+        memset(profile, 0, sizeof(*profile));
+    }
     if (frame_len != NULL) {
         *frame_len = 0U;
     }
@@ -467,9 +506,35 @@ static bool IRAM_ATTR hb_la_encode_pair_word_rle_frame(const uint8_t *raw,
         return false;
     }
 
-    uint32_t entropy_raw_mask = s_config.force_group_raw ?
-        all_pairs_mask : hb_la_entropy_force_mask(raw, group_count, active_pairs);
-    entropy_raw_mask |= s_config.raw_pair_mask & all_pairs_mask;
+    const uint32_t user_raw_mask = s_config.raw_pair_mask & all_pairs_mask;
+    uint32_t entropy_only_mask = 0U;
+    uint32_t entropy_us = 0U;
+    if (s_config.force_group_raw) {
+        entropy_only_mask = all_pairs_mask;
+    } else {
+        const int64_t entropy_start =
+            profile != NULL ? esp_timer_get_time() : 0;
+        entropy_only_mask = hb_la_entropy_force_mask(raw, group_count,
+                                                     active_pairs);
+        if (profile != NULL) {
+            entropy_us = (uint32_t)(esp_timer_get_time() - entropy_start);
+        }
+    }
+    uint32_t entropy_raw_mask = entropy_only_mask | user_raw_mask;
+    if (profile != NULL) {
+        const uint32_t forced_pairs =
+            (uint32_t)__builtin_popcount(entropy_only_mask);
+        const uint32_t raw_pairs =
+            (uint32_t)__builtin_popcount(entropy_raw_mask);
+        profile->entropy_raw_mask = entropy_only_mask;
+        profile->user_raw_mask = user_raw_mask;
+        profile->entropy_precheck_count = 1U;
+        profile->entropy_precheck_raw_forced_count = forced_pairs;
+        profile->entropy_precheck_rle_allowed_count =
+            active_pairs > raw_pairs ? active_pairs - raw_pairs : 0U;
+        profile->entropy_precheck_us = entropy_us;
+        profile->profile_pair_raw_entropy_count = forced_pairs;
+    }
 
     if (entropy_raw_mask == all_pairs_mask) {
         if (capacity < HB_LA_FRAME_HEADER_BYTES + raw_len) {
@@ -486,6 +551,9 @@ static bool IRAM_ATTR hb_la_encode_pair_word_rle_frame(const uint8_t *raw,
         }
         if (raw_mask_out != NULL) {
             *raw_mask_out = all_pairs_mask;
+        }
+        if (profile != NULL) {
+            profile->profile_group_raw_fast_count = 1U;
         }
         return true;
     }
@@ -507,20 +575,45 @@ static bool IRAM_ATTR hb_la_encode_pair_word_rle_frame(const uint8_t *raw,
         uint8_t initial_level = 0U;
         uint32_t run_count = 0U;
         if (!use_raw) {
+            const int64_t rle_start =
+                profile != NULL ? esp_timer_get_time() : 0;
             rle_ok = hb_la_word_rle_emit_16x4_pair_u64(
                 raw, group_count, pair, dst + off, capacity - off,
                 &encoded_len, &initial_level, &run_count, &aborted);
+            if (profile != NULL) {
+                uint32_t rle_us =
+                    (uint32_t)(esp_timer_get_time() - rle_start);
+                profile->profile_pair_rle_emit_count++;
+                profile->profile_pair_rle_emit_total_us += rle_us;
+                if (rle_us > profile->profile_pair_rle_emit_max_us) {
+                    profile->profile_pair_rle_emit_max_us = rle_us;
+                }
+            }
             if (!rle_ok || aborted || encoded_len >= group_count) {
+                if (profile != NULL) {
+                    profile->profile_pair_rle_abort_count++;
+                }
                 use_raw = true;
             }
         }
         if (use_raw) {
             encoded_len = 0U;
             run_count = 0U;
+            const int64_t raw_start =
+                profile != NULL ? esp_timer_get_time() : 0;
             if (!hb_la_emit_16x4_pair_raw(raw, group_count, pair,
                                           dst + off, capacity - off,
                                           &encoded_len, &initial_level)) {
                 return false;
+            }
+            if (profile != NULL) {
+                uint32_t raw_us =
+                    (uint32_t)(esp_timer_get_time() - raw_start);
+                profile->profile_pair_raw_emit_count++;
+                profile->profile_pair_raw_emit_total_us += raw_us;
+                if (raw_us > profile->profile_pair_raw_emit_max_us) {
+                    profile->profile_pair_raw_emit_max_us = raw_us;
+                }
             }
             hb_la_write_channel_header(channel_header, (uint8_t)pair,
                                        HB_LA_ENCODING_RAW, initial_level, 0U,
@@ -980,7 +1073,8 @@ static void hb_la_note_frame_result(uint32_t worker, uint32_t frame_len,
                                     uint32_t raw_len, uint32_t rle_mask,
                                     uint32_t raw_mask, uint32_t encode_us,
                                     uint32_t psram_us, uint32_t total_us,
-                                    esp_err_t dma_ret)
+                                    esp_err_t dma_ret,
+                                    const hb_la_encode_profile_t *profile)
 {
     xSemaphoreTake(s_state_lock, portMAX_DELAY);
     s_completed_blocks++;
@@ -1017,6 +1111,43 @@ static void hb_la_note_frame_result(uint32_t worker, uint32_t frame_len,
             s_total_max_us = total_us;
         }
         s_dma2d_write_count++;
+        if (profile != NULL) {
+            s_last_entropy_raw_mask = profile->entropy_raw_mask;
+            s_last_user_raw_mask = profile->user_raw_mask;
+            s_entropy_precheck_count += profile->entropy_precheck_count;
+            s_entropy_precheck_raw_forced_count +=
+                profile->entropy_precheck_raw_forced_count;
+            s_entropy_precheck_rle_allowed_count +=
+                profile->entropy_precheck_rle_allowed_count;
+            s_entropy_precheck_total_us += profile->entropy_precheck_us;
+            if (profile->entropy_precheck_us > s_entropy_precheck_max_us) {
+                s_entropy_precheck_max_us = profile->entropy_precheck_us;
+            }
+            s_profile_pair_rle_emit_count +=
+                profile->profile_pair_rle_emit_count;
+            s_profile_pair_rle_emit_total_us +=
+                profile->profile_pair_rle_emit_total_us;
+            if (profile->profile_pair_rle_emit_max_us >
+                s_profile_pair_rle_emit_max_us) {
+                s_profile_pair_rle_emit_max_us =
+                    profile->profile_pair_rle_emit_max_us;
+            }
+            s_profile_pair_rle_abort_count +=
+                profile->profile_pair_rle_abort_count;
+            s_profile_pair_raw_emit_count +=
+                profile->profile_pair_raw_emit_count;
+            s_profile_pair_raw_emit_total_us +=
+                profile->profile_pair_raw_emit_total_us;
+            if (profile->profile_pair_raw_emit_max_us >
+                s_profile_pair_raw_emit_max_us) {
+                s_profile_pair_raw_emit_max_us =
+                    profile->profile_pair_raw_emit_max_us;
+            }
+            s_profile_pair_raw_entropy_count +=
+                profile->profile_pair_raw_entropy_count;
+            s_profile_group_raw_fast_count +=
+                profile->profile_group_raw_fast_count;
+        }
     } else {
         s_psram_overflow++;
         s_psram_block_overflow_count++;
@@ -1094,11 +1225,14 @@ static void hb_la_encoder_worker(void *arg)
         uint32_t frame_len = 0U;
         uint32_t rle_mask = 0U;
         uint32_t raw_mask = 0U;
+        hb_la_encode_profile_t profile;
+        hb_la_encode_profile_t *profile_ptr =
+            s_config.profile_enabled ? &profile : NULL;
         const int64_t encode_start = esp_timer_get_time();
         bool ok = hb_la_encode_pair_word_rle_frame(
             item.data, item.len, frame, HB_LA_PRLE_PAIR_RAW_FRAME_BYTES,
             item.sequence, item.sequence * (uint64_t)item.len,
-            &frame_len, &rle_mask, &raw_mask);
+            &frame_len, &rle_mask, &raw_mask, profile_ptr);
         const uint32_t encode_us =
             (uint32_t)(esp_timer_get_time() - encode_start);
         if (!ok || frame_len == 0U ||
@@ -1121,7 +1255,8 @@ static void hb_la_encoder_worker(void *arg)
         const uint32_t total_us =
             (uint32_t)(esp_timer_get_time() - total_start);
         hb_la_note_frame_result(worker, frame_len, item.len, rle_mask, raw_mask,
-                                encode_us, psram_us, total_us, dma_ret);
+                                encode_us, psram_us, total_us, dma_ret,
+                                profile_ptr);
     }
     uint32_t flush_us = 0U;
     (void)hb_la_worker_finalize_block(worker, HB_LA_PSRAM_BLOCK_FLAG_STOP,
@@ -1220,6 +1355,22 @@ static void hb_la_encoder_reset_stats(void)
     s_msync_total_us = 0ULL;
     s_msync_max_us = 0U;
     s_msync_count = 0U;
+    s_last_entropy_raw_mask = 0U;
+    s_last_user_raw_mask = 0U;
+    s_entropy_precheck_count = 0U;
+    s_entropy_precheck_raw_forced_count = 0U;
+    s_entropy_precheck_rle_allowed_count = 0U;
+    s_entropy_precheck_total_us = 0ULL;
+    s_entropy_precheck_max_us = 0U;
+    s_profile_pair_rle_emit_count = 0U;
+    s_profile_pair_rle_emit_total_us = 0ULL;
+    s_profile_pair_rle_emit_max_us = 0U;
+    s_profile_pair_rle_abort_count = 0U;
+    s_profile_pair_raw_emit_count = 0U;
+    s_profile_pair_raw_emit_total_us = 0ULL;
+    s_profile_pair_raw_emit_max_us = 0U;
+    s_profile_pair_raw_entropy_count = 0U;
+    s_profile_group_raw_fast_count = 0U;
     memset(s_worker_blocks, 0, sizeof(s_worker_blocks));
     memset(s_worker_total_us, 0, sizeof(s_worker_total_us));
     memset(s_worker_max_us, 0, sizeof(s_worker_max_us));
@@ -1939,6 +2090,27 @@ void hb_la_encoder_get_info(hbprobe_la_prle_bench_info_t *info,
     info->entropy_precheck_sample_words = HB_LA_PRLE_ENTROPY_SAMPLE_WORDS;
     info->entropy_precheck_ratio_num = HB_LA_PRLE_ENTROPY_RAW_RATIO_NUM;
     info->entropy_precheck_ratio_den = HB_LA_PRLE_ENTROPY_RAW_RATIO_DEN;
+    info->entropy_precheck_count = s_entropy_precheck_count;
+    info->entropy_precheck_raw_forced_count =
+        s_entropy_precheck_raw_forced_count;
+    info->entropy_precheck_rle_allowed_count =
+        s_entropy_precheck_rle_allowed_count;
+    info->entropy_precheck_avg_us = s_entropy_precheck_count ?
+        (uint32_t)(s_entropy_precheck_total_us / s_entropy_precheck_count) : 0U;
+    info->entropy_precheck_max_us = s_entropy_precheck_max_us;
+    info->profile_pair_rle_emit_count = s_profile_pair_rle_emit_count;
+    info->profile_pair_rle_emit_avg_us = s_profile_pair_rle_emit_count ?
+        (uint32_t)(s_profile_pair_rle_emit_total_us /
+                   s_profile_pair_rle_emit_count) : 0U;
+    info->profile_pair_rle_emit_max_us = s_profile_pair_rle_emit_max_us;
+    info->profile_pair_rle_abort_count = s_profile_pair_rle_abort_count;
+    info->profile_pair_raw_emit_count = s_profile_pair_raw_emit_count;
+    info->profile_pair_raw_emit_avg_us = s_profile_pair_raw_emit_count ?
+        (uint32_t)(s_profile_pair_raw_emit_total_us /
+                   s_profile_pair_raw_emit_count) : 0U;
+    info->profile_pair_raw_emit_max_us = s_profile_pair_raw_emit_max_us;
+    info->profile_pair_raw_entropy_count = s_profile_pair_raw_entropy_count;
+    info->profile_group_raw_fast_count = s_profile_group_raw_fast_count;
     info->direct_block_worker_count = HB_LA_PRLE_WORKER_COUNT;
     info->direct_block_worker0_blocks = s_worker_blocks[0];
     info->direct_block_worker1_blocks = s_worker_blocks[1];
@@ -1979,6 +2151,8 @@ void hb_la_encoder_get_info(hbprobe_la_prle_bench_info_t *info,
     info->pair_policy_mix_mask =
         ((1UL << ((s_config.active_channels + 1U) / 2U)) - 1UL) &
         ~s_config.raw_pair_mask;
+    info->last_entropy_raw_mask = s_last_entropy_raw_mask;
+    info->last_user_raw_mask = s_last_user_raw_mask;
     info->target_bytes = s_config.target_bytes;
     info->bytes_observed = input.bytes_observed;
     info->raw_bytes_encoded = s_raw_bytes_encoded;

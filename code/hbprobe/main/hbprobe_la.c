@@ -34,6 +34,7 @@ static hb_la_config_t s_la_config = {
     .rx_sample_edge = HB_LA_RX_SAMPLE_EDGE_POS,
     .physical_config_valid = false,
     .force_group_raw = false,
+    .profile_enabled = false,
 };
 static bool s_initialized;
 static bool s_active;
@@ -846,6 +847,9 @@ static esp_err_t hbprobe_la_prle_config(uint32_t selector, uint32_t value)
             return ESP_ERR_INVALID_ARG;
         }
         s_synthetic_mode = value;
+        return ESP_OK;
+    case 13:
+        s_la_config.profile_enabled = value != 0U;
         return ESP_OK;
     default:
         return ESP_ERR_NOT_SUPPORTED;

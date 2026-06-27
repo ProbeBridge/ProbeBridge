@@ -94,6 +94,7 @@ typedef struct {
     uint32_t rx_sample_edge;
     bool physical_config_valid;
     bool force_group_raw;
+    bool profile_enabled;
     uint8_t logical_to_physical[HB_LA_CHANNEL_COUNT];
     uint8_t physical_to_logical[HB_LA_CHANNEL_COUNT];
 } hb_la_config_t;

@@ -3745,6 +3745,7 @@ def la_parlio_rle_psram_bench(args):
     if not product_start:
         ctrl_la_prle_bench_config(
             dev, 12, LA_PRLE_SYNTHETIC_MODES[synthetic_mode_name])
+    ctrl_la_prle_bench_config(dev, 13, 1 if args.prle_profile_counters else 0)
     if product_start:
         ctrl_la_start(dev, args.sample_rate_hz, args.timeout_ms)
     else:
@@ -9103,6 +9104,8 @@ def main():
                         help="use python-libusb1 async IN transfers for PRLE USB stream")
     parser.add_argument("--cache-counters", action="store_true",
                         help="enable ESP32-P4 L1/L2 DBUS cache counters for PRLE hot scopes")
+    parser.add_argument("--prle-profile-counters", action="store_true",
+                        help="enable PRLE entropy/RLE/raw profile counters")
     parser.add_argument("--prle-force-rle", action="store_true",
                         help="benchmark-only: bypass PRLE entropy raw-force and attempt pair RLE")
     parser.add_argument("--prle-force-group-raw", action="store_true",
