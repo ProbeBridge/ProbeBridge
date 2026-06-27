@@ -714,7 +714,59 @@ typedef struct __attribute__((packed)) {
 #define HBPROBE_LA_BS_VERIFY_MAGIC 0x4C425356u
 #define HBPROBE_LA_BS_STANDALONE_DEBUG_MAGIC 0x4C425344u
 
-typedef hbprobe_la_bs_verify_info_t hbprobe_la_bs_standalone_debug_info_t;
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t sample_rate_hz;
+    uint32_t requested_samples;
+    uint32_t captured_samples;
+    uint32_t captured_bytes;
+    uint32_t done;
+    uint32_t overflow;
+    uint32_t stop_requested;
+    uint32_t last_error;
+    uint32_t rx_clk_gpio;
+    uint32_t sample_edge;
+    uint32_t data_width;
+    uint32_t buffer_bytes;
+    uint32_t bytes_observed;
+    uint32_t partial_callback_count;
+    uint32_t partial_min_bytes;
+    uint32_t partial_max_bytes;
+    uint32_t requested_enabled_mask;
+    uint32_t requested_raw_mask;
+    uint32_t resolved_enabled_mask;
+    uint32_t resolved_raw_mask;
+    uint32_t valid_logical_mask;
+    uint32_t padding_logical_mask;
+    uint32_t active_channels;
+    uint32_t raw_pair_mask;
+    uint32_t map_version;
+    uint32_t map_error;
+    uint32_t start_order;
+    uint32_t program_shape;
+    uint32_t program_prefetch;
+    uint32_t program_eof_on;
+    uint32_t program_trailing_bits;
+    uint32_t eof_bytes;
+    uint32_t program_bytes;
+    uint32_t bs_rx_ctrl_after_load;
+    uint32_t bs_rx_state_after_load;
+    uint32_t bs_rx_ctrl_after_reset;
+    uint32_t bs_rx_state_after_reset;
+    uint32_t bs_rx_ctrl_after_start;
+    uint32_t bs_rx_state_after_start;
+    uint32_t bs_rx_ctrl_last_partial;
+    uint32_t bs_rx_state_last_partial;
+    uint32_t bs_rx_ctrl_at_stop;
+    uint32_t bs_rx_state_at_stop;
+    uint32_t bs_rx_tail_bits;
+    uint32_t bs_rx_eof_get_cnt_last;
+    uint32_t bs_rx_eof_overload_seen;
+    uint8_t logical_to_physical[16];
+    uint8_t physical_to_logical[16];
+} hbprobe_la_bs_standalone_debug_info_t;
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

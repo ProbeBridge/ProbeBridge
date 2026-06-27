@@ -31,7 +31,7 @@ REQ_BS_STANDALONE_DEBUG_READ = 0x77
 REQ_BS_STANDALONE_DEBUG_CLEAR = 0x78
 
 INFO_MAGIC = 0x4C425344
-INFO_FMT = "<IHH" + ("I" * 26) + "16B16B"
+INFO_FMT = "<IHH" + ("I" * 46) + "16B16B"
 MAX_READ = 4096
 WINDOWS_RX_CLK_GPIO = 47
 MACOS_RX_CLK_GPIO = 16
@@ -73,7 +73,15 @@ def ctrl_info(dev, timeout_ms: int) -> dict[str, object]:
         "requested_enabled_mask", "requested_raw_mask",
         "resolved_enabled_mask", "resolved_raw_mask", "valid_logical_mask",
         "padding_logical_mask", "active_channels", "raw_pair_mask",
-        "map_version", "map_error",
+        "map_version", "map_error", "start_order", "program_shape",
+        "program_prefetch", "program_eof_on", "program_trailing_bits",
+        "eof_bytes", "program_bytes",
+        "bs_rx_ctrl_after_load", "bs_rx_state_after_load",
+        "bs_rx_ctrl_after_reset", "bs_rx_state_after_reset",
+        "bs_rx_ctrl_after_start", "bs_rx_state_after_start",
+        "bs_rx_ctrl_last_partial", "bs_rx_state_last_partial",
+        "bs_rx_ctrl_at_stop", "bs_rx_state_at_stop", "bs_rx_tail_bits",
+        "bs_rx_eof_get_cnt_last", "bs_rx_eof_overload_seen",
     )
     info = dict(zip(keys, values[:len(keys)]))
     idx = len(keys)
@@ -93,6 +101,14 @@ def ctrl_read(dev, offset: int, length: int, timeout_ms: int) -> bytes:
 
 def ctrl_clear(dev, timeout_ms: int) -> None:
     dev.ctrl_transfer(CTRL_OUT, REQ_BS_STANDALONE_DEBUG_CLEAR, 0, 0, None, timeout_ms)
+
+
+def parse_bool(value: str) -> int:
+    if value in ("1", "true", "yes", "on"):
+        return 1
+    if value in ("0", "false", "no", "off"):
+        return 0
+    raise argparse.ArgumentTypeError(f"invalid boolean value: {value}")
 
 
 def find_device():
@@ -342,6 +358,37 @@ def analyze_pattern(samples: list[int], info: dict[str, object],
     return {}
 
 
+def decode_bs_state(state: int) -> dict[str, object]:
+    return {
+        "raw": f"0x{state:08x}",
+        "idle": bool(state & (1 << 0)),
+        "run": bool(state & (1 << 1)),
+        "wait": bool(state & (1 << 2)),
+        "pause": bool(state & (1 << 3)),
+        "fifo_full": bool(state & (1 << 4)),
+        "eof_get_cnt": (state >> 16) & 0x3FFF,
+        "eof_overload": bool((state >> 30) & 1),
+    }
+
+
+def bs_snapshot_summary(info: dict[str, object]) -> dict[str, object]:
+    return {
+        "ctrl_after_load": f"0x{int(info['bs_rx_ctrl_after_load']):08x}",
+        "state_after_load": decode_bs_state(int(info["bs_rx_state_after_load"])),
+        "ctrl_after_reset": f"0x{int(info['bs_rx_ctrl_after_reset']):08x}",
+        "state_after_reset": decode_bs_state(int(info["bs_rx_state_after_reset"])),
+        "ctrl_after_start": f"0x{int(info['bs_rx_ctrl_after_start']):08x}",
+        "state_after_start": decode_bs_state(int(info["bs_rx_state_after_start"])),
+        "ctrl_last_partial": f"0x{int(info['bs_rx_ctrl_last_partial']):08x}",
+        "state_last_partial": decode_bs_state(int(info["bs_rx_state_last_partial"])),
+        "ctrl_at_stop": f"0x{int(info['bs_rx_ctrl_at_stop']):08x}",
+        "state_at_stop": decode_bs_state(int(info["bs_rx_state_at_stop"])),
+        "tail_bits": int(info["bs_rx_tail_bits"]),
+        "eof_get_cnt_last": int(info["bs_rx_eof_get_cnt_last"]),
+        "eof_overload_seen": bool(info["bs_rx_eof_overload_seen"]),
+    }
+
+
 def print_summary(info: dict[str, object], map_result: dict[str, object],
                   pattern_result: dict[str, object], samples: list[int]) -> None:
     l2p = ",".join(str(v) if v < 16 else "pad" for v in info["logical_to_physical"])
@@ -351,6 +398,13 @@ def print_summary(info: dict[str, object], map_result: dict[str, object],
         f"samples={info['captured_samples']}/{info['requested_samples']}",
         f"bytes={info['captured_bytes']}",
         f"edge={'neg' if info['sample_edge'] == 0 else 'pos'}",
+        f"order={'legacy' if info['start_order'] else 'current'}",
+        f"shape={'explicit-read' if info['program_shape'] else 'pipeline'}",
+        f"prefetch={info['program_prefetch']}",
+        f"eof_on={'upstream' if info['program_eof_on'] else 'downstream'}",
+        f"trailing_bits={info['program_trailing_bits']}",
+        f"eof_bytes={info['eof_bytes']}",
+        f"program_bytes={info['program_bytes']}",
         f"done={info['done']}",
         f"overflow={info['overflow']}",
         f"err=0x{info['last_error']:08x}",
@@ -364,6 +418,7 @@ def print_summary(info: dict[str, object], map_result: dict[str, object],
     print("map_check:", json.dumps({"pass": map_result["pass"],
                                     "mismatches": map_result["mismatches"]},
                                    sort_keys=True))
+    print("bs_state:", json.dumps(bs_snapshot_summary(info), sort_keys=True))
     print("pattern_check:", json.dumps(pattern_result, sort_keys=True))
     preview = " ".join(f"0x{value:04x}" for value in samples[:16])
     print(f"logical_preview: {preview}")
@@ -378,6 +433,16 @@ def main() -> None:
     parser.add_argument("--rx-sample-edge", choices=("neg", "pos"), default="neg")
     parser.add_argument("--enabled-mask", type=lambda v: int(v, 0), default=0xFFFF)
     parser.add_argument("--raw-mask", type=lambda v: int(v, 0), default=0xFFFF)
+    parser.add_argument("--start-order", choices=("current", "legacy"),
+                        default="current")
+    parser.add_argument("--prefetch", type=parse_bool, default=1)
+    parser.add_argument("--eof-on", choices=("downstream", "upstream"),
+                        default="downstream")
+    parser.add_argument("--program-shape", choices=("pipeline", "explicit-read"),
+                        default="pipeline")
+    parser.add_argument("--eof-bytes", type=lambda v: int(v, 0))
+    parser.add_argument("--trailing-bytes", type=lambda v: int(v, 0),
+                        default=0)
     parser.add_argument("--pattern",
                         choices=("none", "counter16", "walking16", "gray16", "static16"),
                         default="counter16")
@@ -399,6 +464,14 @@ def main() -> None:
     ctrl_config(dev, 3, 0 if args.rx_sample_edge == "neg" else 1, args.timeout_ms)
     ctrl_config(dev, 4, args.enabled_mask, args.timeout_ms)
     ctrl_config(dev, 5, args.raw_mask, args.timeout_ms)
+    ctrl_config(dev, 6, 1 if args.start_order == "legacy" else 0, args.timeout_ms)
+    ctrl_config(dev, 7, args.prefetch, args.timeout_ms)
+    ctrl_config(dev, 8, 1 if args.eof_on == "upstream" else 0, args.timeout_ms)
+    ctrl_config(dev, 9, 1 if args.program_shape == "explicit-read" else 0,
+                args.timeout_ms)
+    if args.eof_bytes is not None:
+        ctrl_config(dev, 10, args.eof_bytes, args.timeout_ms)
+    ctrl_config(dev, 11, args.trailing_bytes, args.timeout_ms)
     ctrl_start(dev, args.sample_rate_hz, args.timeout_ms)
 
     deadline = time.monotonic() + args.timeout_ms / 1000.0
@@ -421,6 +494,7 @@ def main() -> None:
         "info": info,
         "map_check": map_result,
         "pattern_check": pattern_result,
+        "bs_state": bs_snapshot_summary(info),
         "logical_preview": samples[:64],
     }
     if args.json_output:

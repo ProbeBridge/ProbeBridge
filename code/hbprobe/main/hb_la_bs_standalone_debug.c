@@ -19,6 +19,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hal/bitscrambler_peri_select.h"
+#include "soc/bitscrambler_reg.h"
+#include "soc/soc.h"
 
 static const char *TAG = "hb_la_bss_standalone_debug";
 
@@ -28,7 +30,7 @@ static const char *TAG = "hb_la_bss_standalone_debug";
 #define HB_LA_BS_STANDALONE_DEBUG_GUARD_BYTES (64U * 1024U)
 #define HB_LA_BS_STANDALONE_DEBUG_EOF_BYTES HB_LA_RAW_BLOCK_BYTES
 
-#define HB_LA_BS_STANDALONE_DEBUG_PROGRAM_BYTES 120U
+#define HB_LA_BS_STANDALONE_DEBUG_PROGRAM_BYTES 192U
 #define HB_LA_BS_IN_LOW 94U
 #define HB_LA_BS_READ_NONE 0U
 #define HB_LA_BS_READ_32 3U
@@ -36,6 +38,12 @@ static const char *TAG = "hb_la_bss_standalone_debug";
 #define HB_LA_BS_WRITE_32 3U
 #define HB_LA_BS_OPCODE_NOP 0x00C00000UL
 #define HB_LA_BS_OPCODE_JMP_LOOP 0x0001005FUL
+#define HB_LA_BSS_START_ORDER_CURRENT 0U
+#define HB_LA_BSS_START_ORDER_LEGACY 1U
+#define HB_LA_BSS_PROGRAM_PIPELINE 0U
+#define HB_LA_BSS_PROGRAM_EXPLICIT_READ 1U
+#define HB_LA_BSS_EOF_DOWNSTREAM 0U
+#define HB_LA_BSS_EOF_UPSTREAM 1U
 
 
 static parlio_rx_unit_handle_t s_rx_unit;
@@ -52,6 +60,13 @@ static uint32_t s_rx_clk_gpio = HB_LA_DEFAULT_RX_CLK_IN_GPIO;
 static uint32_t s_sample_edge = HB_LA_RX_SAMPLE_EDGE_NEG;
 static uint32_t s_requested_enabled_mask = HB_LA_DEFAULT_CHANNEL_MASK;
 static uint32_t s_requested_raw_mask = HB_LA_DEFAULT_CHANNEL_MASK;
+static uint32_t s_start_order = HB_LA_BSS_START_ORDER_CURRENT;
+static uint32_t s_program_shape = HB_LA_BSS_PROGRAM_PIPELINE;
+static uint32_t s_program_prefetch = 1U;
+static uint32_t s_program_eof_on = HB_LA_BSS_EOF_DOWNSTREAM;
+static uint32_t s_program_trailing_bits;
+static uint32_t s_eof_bytes = HB_LA_BS_STANDALONE_DEBUG_EOF_BYTES;
+static uint32_t s_program_bytes;
 static uint32_t s_resolved_enabled_mask;
 static uint32_t s_resolved_raw_mask;
 static uint32_t s_valid_logical_mask;
@@ -73,6 +88,19 @@ static volatile uint64_t s_bytes_observed;
 static volatile uint32_t s_partial_callback_count;
 static volatile uint32_t s_partial_min_bytes;
 static volatile uint32_t s_partial_max_bytes;
+static volatile uint32_t s_bs_rx_ctrl_after_load;
+static volatile uint32_t s_bs_rx_state_after_load;
+static volatile uint32_t s_bs_rx_ctrl_after_reset;
+static volatile uint32_t s_bs_rx_state_after_reset;
+static volatile uint32_t s_bs_rx_ctrl_after_start;
+static volatile uint32_t s_bs_rx_state_after_start;
+static volatile uint32_t s_bs_rx_ctrl_last_partial;
+static volatile uint32_t s_bs_rx_state_last_partial;
+static volatile uint32_t s_bs_rx_ctrl_at_stop;
+static volatile uint32_t s_bs_rx_state_at_stop;
+static volatile uint32_t s_bs_rx_tail_bits;
+static volatile uint32_t s_bs_rx_eof_get_cnt_last;
+static volatile uint32_t s_bs_rx_eof_overload_seen;
 
 static uint32_t hb_la_bss_standalone_debug_target_bytes(void)
 {
@@ -83,6 +111,55 @@ static uint32_t hb_la_bss_standalone_debug_buffer_bytes(void)
 {
     return hb_la_cache_sync_len(hb_la_bss_standalone_debug_target_bytes() +
                                 HB_LA_BS_STANDALONE_DEBUG_GUARD_BYTES);
+}
+
+static uint32_t IRAM_ATTR hb_la_bss_standalone_debug_rx_ctrl(void)
+{
+    return REG_READ(BITSCRAMBLER_RX_CTRL_REG);
+}
+
+static uint32_t IRAM_ATTR hb_la_bss_standalone_debug_rx_state(void)
+{
+    return REG_READ(BITSCRAMBLER_RX_STATE_REG);
+}
+
+static uint32_t IRAM_ATTR hb_la_bss_standalone_debug_rx_eof_get_cnt(uint32_t state)
+{
+    return (state >> BITSCRAMBLER_RX_EOF_GET_CNT_S) &
+        BITSCRAMBLER_RX_EOF_GET_CNT_V;
+}
+
+static bool IRAM_ATTR hb_la_bss_standalone_debug_rx_eof_overload(uint32_t state)
+{
+    return ((state >> BITSCRAMBLER_RX_EOF_OVERLOAD_S) & 1U) != 0U;
+}
+
+static void hb_la_bss_standalone_debug_reset_bs_snapshots(void)
+{
+    s_bs_rx_ctrl_after_load = 0U;
+    s_bs_rx_state_after_load = 0U;
+    s_bs_rx_ctrl_after_reset = 0U;
+    s_bs_rx_state_after_reset = 0U;
+    s_bs_rx_ctrl_after_start = 0U;
+    s_bs_rx_state_after_start = 0U;
+    s_bs_rx_ctrl_last_partial = 0U;
+    s_bs_rx_state_last_partial = 0U;
+    s_bs_rx_ctrl_at_stop = 0U;
+    s_bs_rx_state_at_stop = 0U;
+    s_bs_rx_tail_bits = 0U;
+    s_bs_rx_eof_get_cnt_last = 0U;
+    s_bs_rx_eof_overload_seen = 0U;
+}
+
+static void IRAM_ATTR hb_la_bss_standalone_debug_note_bs_state(uint32_t ctrl,
+                                                              uint32_t state)
+{
+    s_bs_rx_eof_get_cnt_last =
+        hb_la_bss_standalone_debug_rx_eof_get_cnt(state);
+    if (hb_la_bss_standalone_debug_rx_eof_overload(state)) {
+        s_bs_rx_eof_overload_seen = 1U;
+    }
+    (void)ctrl;
 }
 
 static void hb_la_bss_standalone_debug_msync_c2m_invalidate(void *ptr, uint32_t len)
@@ -287,20 +364,38 @@ static esp_err_t hb_la_bss_standalone_debug_resolve_map(void)
 static esp_err_t hb_la_bss_standalone_debug_build_program(void)
 {
     memset(s_program, 0, sizeof(s_program));
+    const bool explicit_read =
+        s_program_shape == HB_LA_BSS_PROGRAM_EXPLICIT_READ;
+    const uint32_t inst_count = explicit_read ? 5U : 3U;
+    const uint32_t prefetch = explicit_read ? 0U : (s_program_prefetch ? 1U : 0U);
+
     s_program[0] = 1U;
     s_program[1] = 0U;
     s_program[2] = 3U;
-    s_program[3] = 3U;
+    s_program[3] = (uint8_t)inst_count;
     s_program[4] = 0U;
     s_program[5] = 0U;
     s_program[6] = 2U;
-    s_program[7] = 1U;
-    s_program[8] = 0U;
-    s_program[9] = 0U;
-    s_program[10] = 0U;
+    s_program[7] = (uint8_t)prefetch;
+    s_program[8] = (uint8_t)(s_program_trailing_bits & 0xFFU);
+    s_program[9] = (uint8_t)((s_program_trailing_bits >> 8) & 0xFFU);
+    s_program[10] = s_program_eof_on == HB_LA_BSS_EOF_UPSTREAM ? 1U : 0U;
     s_program[11] = 0U;
 
     uint32_t byte_pos = 12U;
+    if (explicit_read) {
+        uint8_t mux_low[32];
+        memset(mux_low, HB_LA_BS_IN_LOW, sizeof(mux_low));
+        for (uint32_t i = 0; i < 2U; i++) {
+            if (!hb_la_bss_emit_instruction(s_program, &byte_pos, mux_low,
+                                           HB_LA_BS_OPCODE_NOP,
+                                           HB_LA_BS_READ_32,
+                                           HB_LA_BS_WRITE_NONE)) {
+                return ESP_ERR_INVALID_SIZE;
+            }
+        }
+    }
+
     for (uint32_t inst = 0; inst < 2U; inst++) {
         uint8_t mux[32];
         for (uint32_t out = 0; out < 32U; out++) {
@@ -316,10 +411,11 @@ static esp_err_t hb_la_bss_standalone_debug_build_program(void)
             }
             mux[out] = (uint8_t)(phase * HB_LA_CHANNEL_COUNT + physical);
         }
+        const uint32_t read_width =
+            (!explicit_read && inst == 1U) ? HB_LA_BS_READ_32 :
+            HB_LA_BS_READ_NONE;
         if (!hb_la_bss_emit_instruction(s_program, &byte_pos, mux,
-                                       HB_LA_BS_OPCODE_NOP,
-                                       inst == 0U ? HB_LA_BS_READ_NONE :
-                                       HB_LA_BS_READ_32,
+                                       HB_LA_BS_OPCODE_NOP, read_width,
                                        HB_LA_BS_WRITE_32)) {
             return ESP_ERR_INVALID_SIZE;
         }
@@ -329,11 +425,13 @@ static esp_err_t hb_la_bss_standalone_debug_build_program(void)
     memset(mux_low, HB_LA_BS_IN_LOW, sizeof(mux_low));
     if (!hb_la_bss_emit_instruction(s_program, &byte_pos, mux_low,
                                    HB_LA_BS_OPCODE_JMP_LOOP,
+                                   explicit_read ? HB_LA_BS_READ_NONE :
                                    HB_LA_BS_READ_32,
                                    HB_LA_BS_WRITE_NONE)) {
         return ESP_ERR_INVALID_SIZE;
     }
-    return byte_pos == HB_LA_BS_STANDALONE_DEBUG_PROGRAM_BYTES ?
+    s_program_bytes = byte_pos;
+    return byte_pos <= HB_LA_BS_STANDALONE_DEBUG_PROGRAM_BYTES ?
         ESP_OK : ESP_ERR_INVALID_SIZE;
 }
 
@@ -343,6 +441,14 @@ static void hb_la_bss_standalone_debug_stop_hw(void)
         (void)parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter,
                                                   false);
         (void)parlio_rx_unit_wait_all_done(s_rx_unit, 10);
+    }
+    if (s_rx_bitscrambler != NULL) {
+        const uint32_t ctrl = hb_la_bss_standalone_debug_rx_ctrl();
+        const uint32_t state = hb_la_bss_standalone_debug_rx_state();
+        s_bs_rx_ctrl_at_stop = ctrl;
+        s_bs_rx_state_at_stop = state;
+        s_bs_rx_tail_bits = REG_READ(BITSCRAMBLER_RX_TAILING_BITS_REG);
+        hb_la_bss_standalone_debug_note_bs_state(ctrl, state);
     }
     if (s_rx_unit != NULL) {
         (void)parlio_rx_unit_disable(s_rx_unit);
@@ -399,6 +505,8 @@ static bool IRAM_ATTR hb_la_bss_standalone_debug_partial_cb(
     }
 
     const uint32_t recv_bytes = (uint32_t)edata->recv_bytes;
+    const uint32_t bs_ctrl = hb_la_bss_standalone_debug_rx_ctrl();
+    const uint32_t bs_state = hb_la_bss_standalone_debug_rx_state();
     const uint32_t target_bytes = hb_la_bss_standalone_debug_target_bytes();
     uint64_t observed = s_bytes_observed + recv_bytes;
     s_bytes_observed = observed;
@@ -409,6 +517,9 @@ static bool IRAM_ATTR hb_la_bss_standalone_debug_partial_cb(
     if (recv_bytes > s_partial_max_bytes) {
         s_partial_max_bytes = recv_bytes;
     }
+    s_bs_rx_ctrl_last_partial = bs_ctrl;
+    s_bs_rx_state_last_partial = bs_state;
+    hb_la_bss_standalone_debug_note_bs_state(bs_ctrl, bs_state);
     s_captured_bytes = observed >= target_bytes ?
         target_bytes : (uint32_t)observed;
 
@@ -471,6 +582,45 @@ esp_err_t hb_la_bss_standalone_debug_config(uint32_t selector, uint32_t value)
     case 5:
         s_requested_raw_mask = value & HB_LA_DEFAULT_CHANNEL_MASK;
         return hb_la_bss_standalone_debug_resolve_map();
+    case 6:
+        if (value != HB_LA_BSS_START_ORDER_CURRENT &&
+            value != HB_LA_BSS_START_ORDER_LEGACY) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_start_order = value;
+        return ESP_OK;
+    case 7:
+        if (value > 1U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_program_prefetch = value;
+        return ESP_OK;
+    case 8:
+        if (value != HB_LA_BSS_EOF_DOWNSTREAM &&
+            value != HB_LA_BSS_EOF_UPSTREAM) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_program_eof_on = value;
+        return ESP_OK;
+    case 9:
+        if (value != HB_LA_BSS_PROGRAM_PIPELINE &&
+            value != HB_LA_BSS_PROGRAM_EXPLICIT_READ) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_program_shape = value;
+        return ESP_OK;
+    case 10:
+        if (value < 8U || value > hb_la_bss_standalone_debug_buffer_bytes()) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_eof_bytes = value;
+        return ESP_OK;
+    case 11:
+        if (value > 8191U) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_program_trailing_bits = value * 8U;
+        return ESP_OK;
     default:
         return ESP_ERR_NOT_SUPPORTED;
     }
@@ -493,6 +643,7 @@ esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz)
     s_partial_callback_count = 0U;
     s_partial_min_bytes = 0U;
     s_partial_max_bytes = 0U;
+    hb_la_bss_standalone_debug_reset_bs_snapshots();
 
     esp_err_t ret = hb_la_bss_standalone_debug_resolve_map();
     ESP_GOTO_ON_ERROR(ret, err, TAG, "resolve verify map failed");
@@ -547,7 +698,7 @@ esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz)
         .sample_edge = s_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ?
             PARLIO_SAMPLE_EDGE_NEG : PARLIO_SAMPLE_EDGE_POS,
         .bit_pack_order = PARLIO_BIT_PACK_ORDER_LSB,
-        .eof_data_len = HB_LA_BS_STANDALONE_DEBUG_EOF_BYTES,
+        .eof_data_len = s_eof_bytes,
         .timeout_ticks = 0,
     };
     ret = parlio_new_rx_soft_delimiter(&delimiter_cfg, &s_rx_delimiter);
@@ -569,8 +720,26 @@ esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz)
                       err, TAG, "enable verify BitScrambler failed");
     ESP_GOTO_ON_ERROR(bitscrambler_load_program(s_rx_bitscrambler, s_program),
                       err, TAG, "load verify BitScrambler program failed");
+    s_bs_rx_ctrl_after_load = hb_la_bss_standalone_debug_rx_ctrl();
+    s_bs_rx_state_after_load = hb_la_bss_standalone_debug_rx_state();
+    hb_la_bss_standalone_debug_note_bs_state(s_bs_rx_ctrl_after_load,
+                                             s_bs_rx_state_after_load);
     ESP_GOTO_ON_ERROR(bitscrambler_reset(s_rx_bitscrambler),
                       err, TAG, "reset verify BitScrambler failed");
+    s_bs_rx_ctrl_after_reset = hb_la_bss_standalone_debug_rx_ctrl();
+    s_bs_rx_state_after_reset = hb_la_bss_standalone_debug_rx_state();
+    s_bs_rx_tail_bits = REG_READ(BITSCRAMBLER_RX_TAILING_BITS_REG);
+    hb_la_bss_standalone_debug_note_bs_state(s_bs_rx_ctrl_after_reset,
+                                             s_bs_rx_state_after_reset);
+
+    if (s_start_order == HB_LA_BSS_START_ORDER_LEGACY) {
+        ret = bitscrambler_start(s_rx_bitscrambler);
+        ESP_GOTO_ON_ERROR(ret, err, TAG, "start verify BitScrambler failed");
+        s_bs_rx_ctrl_after_start = hb_la_bss_standalone_debug_rx_ctrl();
+        s_bs_rx_state_after_start = hb_la_bss_standalone_debug_rx_state();
+        hb_la_bss_standalone_debug_note_bs_state(s_bs_rx_ctrl_after_start,
+                                                 s_bs_rx_state_after_start);
+    }
 
     ret = parlio_rx_unit_enable(s_rx_unit, true);
     ESP_GOTO_ON_ERROR(ret, err, TAG, "enable verify PARLIO RX failed");
@@ -589,29 +758,56 @@ esp_err_t hb_la_bss_standalone_debug_start(uint32_t sample_rate_hz)
         .flags.indirect_mount = false,
     };
     s_active = true;
-    ret = parlio_rx_unit_receive(s_rx_unit, s_payload, buffer_bytes, &recv_cfg);
-    if (ret != ESP_OK) {
-        s_active = false;
-        goto err;
-    }
-    ret = bitscrambler_start(s_rx_bitscrambler);
-    if (ret != ESP_OK) {
-        s_active = false;
-        goto err;
-    }
-    ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter, true);
-    if (ret != ESP_OK) {
-        s_active = false;
-        goto err;
+    if (s_start_order == HB_LA_BSS_START_ORDER_LEGACY) {
+        ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter,
+                                                  true);
+        if (ret != ESP_OK) {
+            s_active = false;
+            goto err;
+        }
+        ret = parlio_rx_unit_receive(s_rx_unit, s_payload, buffer_bytes,
+                                     &recv_cfg);
+        if (ret != ESP_OK) {
+            s_active = false;
+            goto err;
+        }
+    } else {
+        ret = parlio_rx_unit_receive(s_rx_unit, s_payload, buffer_bytes,
+                                     &recv_cfg);
+        if (ret != ESP_OK) {
+            s_active = false;
+            goto err;
+        }
+        ret = bitscrambler_start(s_rx_bitscrambler);
+        if (ret != ESP_OK) {
+            s_active = false;
+            goto err;
+        }
+        s_bs_rx_ctrl_after_start = hb_la_bss_standalone_debug_rx_ctrl();
+        s_bs_rx_state_after_start = hb_la_bss_standalone_debug_rx_state();
+        hb_la_bss_standalone_debug_note_bs_state(s_bs_rx_ctrl_after_start,
+                                                 s_bs_rx_state_after_start);
+        ret = parlio_rx_soft_delimiter_start_stop(s_rx_unit, s_rx_delimiter,
+                                                  true);
+        if (ret != ESP_OK) {
+            s_active = false;
+            goto err;
+        }
     }
 
     ESP_LOGI(TAG, "BS standalone debug started rate=%" PRIu32 " samples=%" PRIu32
              " target=%" PRIu32 " buffer=%" PRIu32
              " enabled=0x%04" PRIx32 " raw=0x%04" PRIx32
-             " edge=%s",
+             " edge=%s order=%" PRIu32 " shape=%" PRIu32
+             " prefetch=%" PRIu32 " eof_on=%" PRIu32
+             " trailing_bits=%" PRIu32 " eof_bytes=%" PRIu32,
              sample_rate_hz, s_sample_count, hb_la_bss_standalone_debug_target_bytes(),
              buffer_bytes, s_resolved_enabled_mask, s_resolved_raw_mask,
-             s_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ? "neg" : "pos");
+             s_sample_edge == HB_LA_RX_SAMPLE_EDGE_NEG ? "neg" : "pos",
+             s_start_order, s_program_shape,
+             s_program_shape == HB_LA_BSS_PROGRAM_EXPLICIT_READ ? 0U :
+             s_program_prefetch, s_program_eof_on, s_program_trailing_bits,
+             s_eof_bytes);
     return ESP_OK;
 
 err:
@@ -670,6 +866,28 @@ void hb_la_bss_standalone_debug_get_info(hbprobe_la_bs_standalone_debug_info_t *
     info->raw_pair_mask = s_raw_pair_mask;
     info->map_version = s_map_version;
     info->map_error = s_map_error;
+    info->start_order = s_start_order;
+    info->program_shape = s_program_shape;
+    info->program_prefetch =
+        s_program_shape == HB_LA_BSS_PROGRAM_EXPLICIT_READ ? 0U :
+        s_program_prefetch;
+    info->program_eof_on = s_program_eof_on;
+    info->program_trailing_bits = s_program_trailing_bits;
+    info->eof_bytes = s_eof_bytes;
+    info->program_bytes = s_program_bytes;
+    info->bs_rx_ctrl_after_load = s_bs_rx_ctrl_after_load;
+    info->bs_rx_state_after_load = s_bs_rx_state_after_load;
+    info->bs_rx_ctrl_after_reset = s_bs_rx_ctrl_after_reset;
+    info->bs_rx_state_after_reset = s_bs_rx_state_after_reset;
+    info->bs_rx_ctrl_after_start = s_bs_rx_ctrl_after_start;
+    info->bs_rx_state_after_start = s_bs_rx_state_after_start;
+    info->bs_rx_ctrl_last_partial = s_bs_rx_ctrl_last_partial;
+    info->bs_rx_state_last_partial = s_bs_rx_state_last_partial;
+    info->bs_rx_ctrl_at_stop = s_bs_rx_ctrl_at_stop;
+    info->bs_rx_state_at_stop = s_bs_rx_state_at_stop;
+    info->bs_rx_tail_bits = s_bs_rx_tail_bits;
+    info->bs_rx_eof_get_cnt_last = s_bs_rx_eof_get_cnt_last;
+    info->bs_rx_eof_overload_seen = s_bs_rx_eof_overload_seen;
     memcpy(info->logical_to_physical, s_logical_to_physical,
            sizeof(info->logical_to_physical));
     memcpy(info->physical_to_logical, s_physical_to_logical,
