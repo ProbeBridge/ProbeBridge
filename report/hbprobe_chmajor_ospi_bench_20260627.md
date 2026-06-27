@@ -305,3 +305,46 @@ python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-encoder --workers 2 --ite
 - output bytes: 8294400
 
 Conclusion: dual worker can keep the 4-block raw ring from overflowing at OSPI DTR SCK 80 MHz when release happens at CPU encode completion. However, the full per-block wall time remains much larger than `encode_us + dma2d_us` because the current DMA2D helper also does post-DMA cache synchronization before returning. This means the raw-ring producer is safe in this synthetic test, but PSRAM writer latency still needs separate attention if the product path uses a limited output-stage pool instead of a large PSRAM destination span.
+
+## Update: single-worker OSPI DTR frequency limit
+
+Goal: find the highest requested OSPI DTR SCK that lets the single-worker combined benchmark complete without raw-ring overflow.
+
+Command shape:
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-encoder --workers 1 --iterations 256 --spi-clock-hz <hz> --spi-chunk-bytes 32256
+```
+
+Results:
+
+| Requested SCK | Result | Raw ring | OSPI RX avg | Notes |
+| --- | --- | --- | --- | --- |
+| 80 MHz | overflow | 4/4 | 242 us | stopped after 4 encoded / 7 OSPI blocks |
+| 60 MHz | overflow | 4/4 | 297 us | stopped after 4 encoded / 7 OSPI blocks |
+| 55 MHz | overflow | 4/4 | 298 us | stopped after 5 encoded / 8 OSPI blocks |
+| 53.40 MHz | overflow | 4/4 | 298 us | stopped after 4 encoded / 7 OSPI blocks |
+| 53.33 MHz | pass | 2/4 | 432 us | 256 / 256 blocks |
+| 53.30 MHz | pass | 2/4 | 432 us | 256 / 256 blocks |
+| 53.00 MHz | pass | 2/4 | 432 us | 256 / 256 blocks |
+| 50 MHz | pass | 2/4 | 432 us | 256 / 256 blocks |
+| 48 MHz | pass | 2/4 | 364 us | 256 / 256 blocks |
+| 40 MHz | pass | 2/4 | 432 us | 256 / 256 blocks |
+
+Longer confirmation at the highest passing request:
+
+```text
+python3 code/hbprobe/tools/hb_la_chmajor_bench.py ospi-encoder --workers 1 --iterations 512 --spi-clock-hz 53330000 --spi-chunk-bytes 32256
+```
+
+- result: pass
+- completed encoder blocks: 512 / 512
+- completed OSPI blocks: 512 / 512
+- raw ring high watermark: 2 / 4
+- raw ring overflow: 0
+- encode min/avg/max: 187 / 188 / 195 us
+- OSPI RX min/avg/max: 431 / 432 / 456 us
+- DMA2D write avg/max: 83 / 90 us
+- total encode+DMA2D wall avg/max: 955 / 973 us
+
+Conclusion: for this single-worker synthetic combined path, the highest safe requested SCK is about `53.33 MHz`; `53.34 MHz` already jumps to the next faster GPSPI divider result and overflows the 4-block raw ring. The practical safe setting should be treated as the divider plateau that reports about `432 us` per 32256-byte OSPI block, not as a continuous analog frequency. A conservative product test point is therefore `50 MHz` requested SCK or lower for single worker; dual worker remains required for the 80 MHz DTR target.
