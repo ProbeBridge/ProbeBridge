@@ -12,13 +12,18 @@
 #define HBPROBE_DEDIC_SWDIO_CH 1U
 #define HBPROBE_DEDIC_NRESET_CH 2U
 #define HBPROBE_DEDIC_DIR_CH 3U
+#define HBPROBE_DEDIC_JTAG_TDI_CH 2U
+#define HBPROBE_DEDIC_JTAG_TDO_CH 3U
 
 #define HBPROBE_DEDIC_SWCLK_MASK (1U << HBPROBE_DEDIC_SWCLK_CH)
 #define HBPROBE_DEDIC_SWDIO_MASK (1U << HBPROBE_DEDIC_SWDIO_CH)
 #define HBPROBE_DEDIC_NRESET_MASK (1U << HBPROBE_DEDIC_NRESET_CH)
 #define HBPROBE_DEDIC_DIR_MASK (1U << HBPROBE_DEDIC_DIR_CH)
+#define HBPROBE_DEDIC_JTAG_TDI_MASK (1U << HBPROBE_DEDIC_JTAG_TDI_CH)
+#define HBPROBE_DEDIC_JTAG_TDO_MASK (1U << HBPROBE_DEDIC_JTAG_TDO_CH)
 
 esp_err_t hbprobe_dedicated_io_init(void);
+esp_err_t hbprobe_dedicated_io_init_jtag(void);
 void hbprobe_dedicated_io_release(void);
 bool hbprobe_dedicated_io_ready(void);
 void hbprobe_dedicated_io_set_enabled(bool enabled);
@@ -92,4 +97,24 @@ static inline void IRAM_ATTR hbprobe_dedicated_swdio_clr(void)
 static inline uint32_t IRAM_ATTR hbprobe_dedicated_swdio_in(void)
 {
     return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_SWDIO_MASK) ? 1U : 0U;
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_jtag_tdi_set(void)
+{
+    RV_SET_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_JTAG_TDI_MASK);
+}
+
+static inline void IRAM_ATTR hbprobe_dedicated_jtag_tdi_clr(void)
+{
+    RV_CLEAR_CSR(CSR_GPIO_OUT_USER, HBPROBE_DEDIC_JTAG_TDI_MASK);
+}
+
+static inline uint32_t IRAM_ATTR hbprobe_dedicated_jtag_tdi_in(void)
+{
+    return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_JTAG_TDI_MASK) ? 1U : 0U;
+}
+
+static inline uint32_t IRAM_ATTR hbprobe_dedicated_jtag_tdo_in(void)
+{
+    return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_JTAG_TDO_MASK) ? 1U : 0U;
 }

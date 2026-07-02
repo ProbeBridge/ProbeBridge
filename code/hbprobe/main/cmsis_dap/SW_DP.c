@@ -427,11 +427,7 @@ void hbprobe_swd_delay_override_get(hbprobe_swd_delay_status_t *status) {
 #define PIN_SWCLK_SET PIN_SWCLK_TCK_SET
 #define PIN_SWCLK_CLR PIN_SWCLK_TCK_CLR
 
-#define PIN_DELAY_KIND(kind) do {                                             \
-  if (DAP_Data.fast_clock == 0U) {                                             \
-    PIN_DELAY_SWCLK(HBPROBE_SWD_DELAY((kind), DAP_Data.clock_delay));          \
-  }                                                                            \
-} while (0)
+#define PIN_DELAY_KIND(kind) do { (void)(kind); } while (0)
 
 #define PIN_DELAY_LINE()  PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_LINE)
 #define PIN_DELAY_WRITE() PIN_DELAY_KIND(HBPROBE_SWD_DELAY_KIND_WRITE)
@@ -755,56 +751,21 @@ __WEAK void HBPROBE_SWD_HOT_ATTR SWJ_Sequence (uint32_t count, const uint8_t *da
   uint32_t val;
   uint32_t n;
   uint32_t swdio_level;
-  const bool dedicated_fast = hbprobe_dedicated_io_fast_enabled();
-
-  if (!dedicated_fast && hbprobe_swd_spi_sequence_out(count, data)) {
-    return;
-  }
 
   taskENTER_CRITICAL(&s_swd_mux);
   val = 0U;
   n = 0U;
-  if (dedicated_fast) {
-    swdio_level = 1U;
-    DEDIC_SWDIO_FAST_SET();
-    while (count--) {
-      if (n == 0U) {
-        val = *data++;
-        n = 8U;
-      }
-      DEDIC_SWDIO_FAST_OUT_TRACK(val, swdio_level);
-      DEDIC_LINE_CLOCK_CYCLE_FAST();
-      val >>= 1;
-      n--;
+  swdio_level = 1U;
+  DEDIC_SWDIO_FAST_SET();
+  while (count--) {
+    if (n == 0U) {
+      val = *data++;
+      n = 8U;
     }
-  } else if (DAP_Data.fast_clock != 0U) {
-    swdio_level = 1U;
-    PIN_SWDIO_FAST_SET();
-    while (count--) {
-      if (n == 0U) {
-        val = *data++;
-        n = 8U;
-      }
-      PIN_SWDIO_FAST_OUT_TRACK(val, swdio_level);
-      SW_CLOCK_CYCLE_FAST();
-      val >>= 1;
-      n--;
-    }
-  } else {
-    while (count--) {
-      if (n == 0U) {
-        val = *data++;
-        n = 8U;
-      }
-      if (val & 1U) {
-        PIN_SWDIO_TMS_SET();
-      } else {
-        PIN_SWDIO_TMS_CLR();
-      }
-      SW_LINE_CLOCK_CYCLE();
-      val >>= 1;
-      n--;
-    }
+    DEDIC_SWDIO_FAST_OUT_TRACK(val, swdio_level);
+    DEDIC_LINE_CLOCK_CYCLE_FAST();
+    val >>= 1;
+    n--;
   }
   taskEXIT_CRITICAL(&s_swd_mux);
 }
@@ -822,7 +783,6 @@ __WEAK void HBPROBE_SWD_HOT_ATTR SWD_Sequence (uint32_t info, const uint8_t *swd
   uint32_t bit;
   uint32_t n, k;
   uint32_t swdio_level;
-  const bool dedicated_fast = hbprobe_dedicated_io_fast_enabled();
 
   n = info & SWD_SEQUENCE_CLK;
   if (n == 0U) {
@@ -831,73 +791,24 @@ __WEAK void HBPROBE_SWD_HOT_ATTR SWD_Sequence (uint32_t info, const uint8_t *swd
 
   taskENTER_CRITICAL(&s_swd_mux);
   if (info & SWD_SEQUENCE_DIN) {
-    if (dedicated_fast) {
-      while (n) {
-        val = 0U;
-        for (k = 8U; k && n; k--, n--) {
-          DEDIC_READ_BIT_FAST(bit);
-          val >>= 1;
-          val  |= bit << 7;
-        }
-        val >>= k;
-        *swdi++ = (uint8_t)val;
+    while (n) {
+      val = 0U;
+      for (k = 8U; k && n; k--, n--) {
+        DEDIC_READ_BIT_FAST(bit);
+        val >>= 1;
+        val  |= bit << 7;
       }
-    } else if (DAP_Data.fast_clock != 0U) {
-      while (n) {
-        val = 0U;
-        for (k = 8U; k && n; k--, n--) {
-          SW_READ_BIT_FAST(bit);
-          val >>= 1;
-          val  |= bit << 7;
-        }
-        val >>= k;
-        *swdi++ = (uint8_t)val;
-      }
-    } else {
-      while (n) {
-        val = 0U;
-        for (k = 8U; k && n; k--, n--) {
-          SW_READ_BIT(bit);
-          val >>= 1;
-          val  |= bit << 7;
-        }
-        val >>= k;
-        *swdi++ = (uint8_t)val;
-      }
+      val >>= k;
+      *swdi++ = (uint8_t)val;
     }
   } else {
-    taskEXIT_CRITICAL(&s_swd_mux);
-    if (!dedicated_fast && hbprobe_swd_spi_sequence_out(n, swdo)) {
-      return;
-    }
-    taskENTER_CRITICAL(&s_swd_mux);
-    if (dedicated_fast) {
-      swdio_level = 1U;
-      DEDIC_SWDIO_FAST_SET();
-      while (n) {
-        val = *swdo++;
-        for (k = 8U; k && n; k--, n--) {
-          DEDIC_WRITE_BIT_FAST_TRACK(val, swdio_level);
-          val >>= 1;
-        }
-      }
-    } else if (DAP_Data.fast_clock != 0U) {
-      swdio_level = 1U;
-      PIN_SWDIO_FAST_SET();
-      while (n) {
-        val = *swdo++;
-        for (k = 8U; k && n; k--, n--) {
-          SW_WRITE_BIT_FAST_TRACK(val, swdio_level);
-          val >>= 1;
-        }
-      }
-    } else {
-      while (n) {
-        val = *swdo++;
-        for (k = 8U; k && n; k--, n--) {
-          SW_WRITE_BIT(val);
-          val >>= 1;
-        }
+    swdio_level = 1U;
+    DEDIC_SWDIO_FAST_SET();
+    while (n) {
+      val = *swdo++;
+      for (k = 8U; k && n; k--, n--) {
+        DEDIC_WRITE_BIT_FAST_TRACK(val, swdio_level);
+        val >>= 1;
       }
     }
   }
@@ -1959,11 +1870,7 @@ void hbprobe_swd_bench_generic_transfer(uint32_t request, uint32_t write_data,
 //   data:    DATA[31:0]
 //   return:  ACK[2:0]
 __WEAK uint8_t HBPROBE_SWD_HOT_ATTR SWD_Transfer(uint32_t request, uint32_t *data) {
-  if (hbprobe_dedicated_io_fast_enabled()) {
-    return SWD_TransferFast(request, data);
-  }
-
-  return SWD_TransferSlow(request, data);
+  return SWD_TransferFast(request, data);
 }
 
 

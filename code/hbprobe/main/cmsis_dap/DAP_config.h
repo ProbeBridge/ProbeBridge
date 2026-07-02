@@ -19,7 +19,8 @@
 #define DAP_DEFAULT_PORT 1U
 #define DAP_DEFAULT_SWJ_CLOCK 10000000U
 #define DAP_SWD 1U
-#define DAP_JTAG 0U
+#define DAP_JTAG 1U
+#define DAP_JTAG_DEV_CNT 8U
 
 #define SWO_UART 1U
 #define SWO_UART_DRIVER 0U
@@ -39,114 +40,83 @@
 #define DELAY_FAST_CYCLES 1U
 #define DELAY_SLOW_CYCLES 7U
 
-#define PIN_SWCLK_GPIO GPIO_NUM_7
-#define PIN_SWDIO_GPIO GPIO_NUM_8
+#define PIN_SWCLK_GPIO GPIO_NUM_2
+#define PIN_SWDIO_GPIO GPIO_NUM_3
 #define PIN_nRESET_GPIO GPIO_NUM_6
 #define PIN_SWD_MARKER_GPIO GPIO_NUM_32
 #define PIN_SWD_STAGE_GPIO GPIO_NUM_33
+#define PIN_JTAG_TCK_GPIO PIN_SWCLK_GPIO
+#define PIN_JTAG_TDI_GPIO GPIO_NUM_4
+#define PIN_JTAG_TDO_GPIO GPIO_NUM_5
+#define PIN_JTAG_TMS_GPIO PIN_SWDIO_GPIO
 #define PIN_SWCLK_MASK (1UL << PIN_SWCLK_GPIO)
 #define PIN_SWDIO_MASK (1UL << PIN_SWDIO_GPIO)
 #define PIN_nRESET_MASK (1UL << PIN_nRESET_GPIO)
+#define PIN_JTAG_TCK_MASK (1UL << PIN_JTAG_TCK_GPIO)
+#define PIN_JTAG_TDI_MASK (1UL << PIN_JTAG_TDI_GPIO)
+#define PIN_JTAG_TDO_MASK (1UL << PIN_JTAG_TDO_GPIO)
+#define PIN_JTAG_TMS_MASK (1UL << PIN_JTAG_TMS_GPIO)
 #define PIN_SWD_MARKER_MASK (1UL << (PIN_SWD_MARKER_GPIO - 32))
 #define PIN_SWD_STAGE_MASK (1UL << (PIN_SWD_STAGE_GPIO - 32))
 
 void hbprobe_dap_port_setup(void);
 void hbprobe_dap_swd_connect_setup(void);
+void hbprobe_dap_jtag_connect_setup(void);
+void hbprobe_dap_port_off(void);
 uint8_t hbprobe_dap_reset_target(void);
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWCLK_TCK_IN(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_SWCLK_MASK) ? 1U : 0U;
-    }
-    return (GPIO.in.val & PIN_SWCLK_MASK) ? 1U : 0U;
+    return (hbprobe_dedicated_read_in() & HBPROBE_DEDIC_SWCLK_MASK) ? 1U : 0U;
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_SET(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_swclk_set();
-        return;
-    }
-    GPIO.out_w1ts.val = PIN_SWCLK_MASK;
+    hbprobe_dedicated_swclk_set();
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWCLK_TCK_CLR(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_swclk_clr();
-        return;
-    }
-    GPIO.out_w1tc.val = PIN_SWCLK_MASK;
+    hbprobe_dedicated_swclk_clr();
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_TMS_IN(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        return hbprobe_dedicated_swdio_in();
-    }
-    return (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
+    return hbprobe_dedicated_swdio_in();
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_SET(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_swdio_set();
-        return;
-    }
-    GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+    hbprobe_dedicated_swdio_set();
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_TMS_CLR(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_swdio_clr();
-        return;
-    }
-    GPIO.out_w1tc.val = PIN_SWDIO_MASK;
+    hbprobe_dedicated_swdio_clr();
 }
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWDIO_IN(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        return hbprobe_dedicated_swdio_in();
-    }
-    return (GPIO.in.val & PIN_SWDIO_MASK) ? 1U : 0U;
+    return hbprobe_dedicated_swdio_in();
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT(uint32_t bit)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        if (bit & 1U) {
-            hbprobe_dedicated_swdio_set();
-        } else {
-            hbprobe_dedicated_swdio_clr();
-        }
-        return;
-    }
     if (bit & 1U) {
-        GPIO.out_w1ts.val = PIN_SWDIO_MASK;
+        hbprobe_dedicated_swdio_set();
     } else {
-        GPIO.out_w1tc.val = PIN_SWDIO_MASK;
+        hbprobe_dedicated_swdio_clr();
     }
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_ENABLE(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWDIO_MASK);
-        return;
-    }
-    GPIO.enable_w1ts.val = PIN_SWDIO_MASK;
+    hbprobe_dedicated_output_enable(HBPROBE_DEDIC_SWDIO_MASK);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR PIN_SWDIO_OUT_DISABLE(void)
 {
-    if (hbprobe_dedicated_io_fast_enabled()) {
-        hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK);
-        return;
-    }
-    GPIO.enable_w1tc.val = PIN_SWDIO_MASK;
+    hbprobe_dedicated_output_disable(HBPROBE_DEDIC_SWDIO_MASK);
 }
 
 __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_MARKER_SET(void)
@@ -169,9 +139,25 @@ __STATIC_FORCEINLINE void IRAM_ATTR HBPROBE_SWD_STAGE_CLR(void)
     GPIO.out1_w1tc.val = PIN_SWD_STAGE_MASK;
 }
 
-#define PIN_TDI_IN() 1U
-#define PIN_TDI_OUT(bit) (void)(bit)
-#define PIN_TDO_IN() 1U
+__STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_TDI_IN(void)
+{
+    return hbprobe_dedicated_jtag_tdi_in();
+}
+
+__STATIC_FORCEINLINE void IRAM_ATTR PIN_TDI_OUT(uint32_t bit)
+{
+    if (bit & 1U) {
+        hbprobe_dedicated_jtag_tdi_set();
+    } else {
+        hbprobe_dedicated_jtag_tdi_clr();
+    }
+}
+
+__STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_TDO_IN(void)
+{
+    return hbprobe_dedicated_jtag_tdo_in();
+}
+
 #define PIN_nTRST_IN() 1U
 #define PIN_nTRST_OUT(bit) (void)(bit)
 
@@ -196,12 +182,8 @@ __STATIC_FORCEINLINE void IRAM_ATTR PIN_nRESET_OUT(uint32_t bit)
 }
 
 #define PORT_SWD_SETUP() hbprobe_dap_swd_connect_setup()
-#define PORT_JTAG_SETUP() hbprobe_dap_port_setup()
-#define PORT_OFF() do { \
-    gpio_set_direction(PIN_SWCLK_GPIO, GPIO_MODE_INPUT); \
-    gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_INPUT); \
-    gpio_set_level(PIN_nRESET_GPIO, 1); \
-} while (0)
+#define PORT_JTAG_SETUP() hbprobe_dap_jtag_connect_setup()
+#define PORT_OFF() hbprobe_dap_port_off()
 
 #define LED_CONNECTED_OUT(value) (void)(value)
 #define LED_RUNNING_OUT(value) (void)(value)

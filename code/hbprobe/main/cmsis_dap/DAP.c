@@ -470,7 +470,9 @@ static uint32_t DAP_SWJ_Clock(const uint8_t *request, uint8_t *response) {
   DAP_Data.nominal_clock = clock;
 
   Set_DAP_Clock_Delay(clock);
-  hbprobe_swd_io_clock_update(clock);
+  if (DAP_Data.debug_port != DAP_PORT_JTAG) {
+    hbprobe_swd_io_clock_update(clock);
+  }
 
   *response = DAP_OK;
 #else

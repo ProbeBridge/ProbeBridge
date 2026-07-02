@@ -203,6 +203,59 @@ void hbprobe_dap_swd_connect_setup(void)
     hbprobe_dap_port_setup();
 }
 
+void hbprobe_dap_jtag_connect_setup(void)
+{
+    hbprobe_dap_port_setup();
+
+    gpio_reset_pin(PIN_JTAG_TDI_GPIO);
+    gpio_reset_pin(PIN_JTAG_TDO_GPIO);
+
+    const gpio_config_t tdi_config = {
+        .pin_bit_mask = BIT64(PIN_JTAG_TDI_GPIO),
+        .mode = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&tdi_config);
+    gpio_set_drive_capability(PIN_JTAG_TDI_GPIO, GPIO_DRIVE_CAP_3);
+
+    const gpio_config_t tdo_config = {
+        .pin_bit_mask = BIT64(PIN_JTAG_TDO_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&tdo_config);
+
+    gpio_set_level(PIN_JTAG_TDI_GPIO, 1);
+
+    hbprobe_dedicated_io_set_enabled(false);
+    hbprobe_dedicated_io_release();
+    if (hbprobe_dedicated_io_init_jtag() == ESP_OK) {
+        const uint32_t driven_mask = HBPROBE_DEDIC_SWCLK_MASK |
+                                     HBPROBE_DEDIC_SWDIO_MASK |
+                                     HBPROBE_DEDIC_JTAG_TDI_MASK;
+        hbprobe_dedicated_write_mask(driven_mask, driven_mask);
+        hbprobe_dedicated_output_enable(driven_mask);
+        hbprobe_dedicated_output_disable(HBPROBE_DEDIC_JTAG_TDO_MASK);
+        s_swd_route = HBPROBE_SWD_ROUTE_DEDICATED;
+    }
+}
+
+void hbprobe_dap_port_off(void)
+{
+    hbprobe_dedicated_io_set_enabled(false);
+    hbprobe_dedicated_io_release();
+
+    gpio_set_direction(PIN_SWCLK_GPIO, GPIO_MODE_INPUT);
+    gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_INPUT);
+    gpio_set_direction(PIN_JTAG_TDI_GPIO, GPIO_MODE_INPUT);
+    gpio_set_direction(PIN_JTAG_TDO_GPIO, GPIO_MODE_INPUT);
+    gpio_set_level(PIN_nRESET_GPIO, 1);
+}
+
 static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_output_signal(gpio_num_t gpio, uint32_t signal_idx)
 {
     GPIO.func_out_sel_cfg[gpio].val = (signal_idx & 0x1FFU) | (1U << 10);
