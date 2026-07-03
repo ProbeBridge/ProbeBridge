@@ -110,6 +110,13 @@ static bool hbprobe_swd_spi2_prepare_ack4(void);
 static inline bool hbprobe_swd_spi_fast_apply_shape(hbprobe_swd_spi_fast_shape_t shape);
 void hbprobe_vendor_link_anchor(void);
 
+static void hbprobe_dap_lock_init_once(void)
+{
+    if (s_dap_lock == NULL) {
+        s_dap_lock = xSemaphoreCreateMutexStatic(&s_dap_lock_storage);
+    }
+}
+
 const char *info_get_unique_id(void)
 {
     return s_unique_id;
@@ -1968,9 +1975,7 @@ uint8_t hbprobe_dap_reset_target(void)
 void hbprobe_dap_init(void)
 {
     hbprobe_vendor_link_anchor();
-    if (s_dap_lock == NULL) {
-        s_dap_lock = xSemaphoreCreateMutexStatic(&s_dap_lock_storage);
-    }
+    hbprobe_dap_lock_init_once();
     hbprobe_dap_port_setup();
     DAP_Setup();
     /*
@@ -1982,6 +1987,21 @@ void hbprobe_dap_init(void)
     s_swd_io_mode = HBPROBE_DEFAULT_SWD_IO_MODE;
 }
 
+void hbprobe_dap_lock(void)
+{
+    hbprobe_dap_lock_init_once();
+    if (s_dap_lock != NULL) {
+        xSemaphoreTake(s_dap_lock, portMAX_DELAY);
+    }
+}
+
+void hbprobe_dap_unlock(void)
+{
+    if (s_dap_lock != NULL) {
+        xSemaphoreGive(s_dap_lock);
+    }
+}
+
 size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,
                                   uint8_t *response, size_t response_capacity)
 {
@@ -1989,13 +2009,9 @@ size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,
         return 0;
     }
 
-    if (s_dap_lock != NULL) {
-        xSemaphoreTake(s_dap_lock, portMAX_DELAY);
-    }
+    hbprobe_dap_lock();
     uint32_t counts = DAP_ProcessCommand(request, response);
-    if (s_dap_lock != NULL) {
-        xSemaphoreGive(s_dap_lock);
-    }
+    hbprobe_dap_unlock();
     size_t response_len = counts & 0xFFFFU;
     if (response_len > response_capacity) {
         response[0] = 0xFFU;

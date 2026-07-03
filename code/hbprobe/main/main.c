@@ -30,6 +30,7 @@
 #include "DAP.h"
 #include "hb_la_chmajor_bench.h"
 #include "hbprobe_dap.h"
+#include "hbprobe_gowin_prog.h"
 #include "hbprobe_la.h"
 #include "hbprobe_profile.h"
 #include "hbprobe_usb.h"
@@ -3509,6 +3510,17 @@ static bool hbprobe_raw_mem_send_response(uint32_t send_len)
     return true;
 }
 
+static bool hbprobe_gowin_prog_send_response(const uint8_t *request, uint32_t request_len)
+{
+    uint32_t response_len = 0;
+    if (!hbprobe_gowin_prog_bulk_execute(request, request_len,
+                                         s_raw_dap_resp_buf, sizeof(s_raw_dap_resp_buf),
+                                         &response_len)) {
+        return false;
+    }
+    return hbprobe_raw_mem_send_response(response_len);
+}
+
 static bool hbprobe_raw_mem_block_execute(const uint8_t *request, uint32_t request_len)
 {
     hbprobe_swd_mem_bench_result_t result;
@@ -4457,6 +4469,14 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                 return true;
             }
 
+            if (xferred_bytes > 0U && s_rx_dap_buf[0] == HBPROBE_GOWIN_PROG_USB_CMD) {
+                if (!hbprobe_gowin_prog_send_response(s_rx_dap_buf, xferred_bytes)) {
+                    trace_pulse(TRACE_GPIO_ERROR);
+                    sink_submit_out_ep(ep_addr);
+                }
+                return true;
+            }
+
             size_t dap_req_len = xferred_bytes;
             if (dap_req_len > DAP_PACKET_SIZE) {
                 dap_req_len = DAP_PACKET_SIZE;
@@ -4716,6 +4736,7 @@ void app_main(void)
     target_uart_init();
     hbprobe_swo_uart_init();
     hbprobe_dap_init();
+    hbprobe_gowin_prog_init();
     ESP_ERROR_CHECK(hbprobe_la_init());
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);

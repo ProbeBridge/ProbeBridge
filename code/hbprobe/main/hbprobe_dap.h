@@ -5,6 +5,8 @@
 #include <stdint.h>
 
 void hbprobe_dap_init(void);
+void hbprobe_dap_lock(void);
+void hbprobe_dap_unlock(void);
 size_t hbprobe_dap_process_packet(const uint8_t *request, size_t request_len,
                                   uint8_t *response, size_t response_capacity);
 bool hbprobe_boot_rom_request(void);
