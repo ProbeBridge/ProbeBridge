@@ -40,22 +40,22 @@
 #define DELAY_FAST_CYCLES 1U
 #define DELAY_SLOW_CYCLES 7U
 
-#define PIN_SWCLK_GPIO GPIO_NUM_2
-#define PIN_SWDIO_GPIO GPIO_NUM_3
+#define PIN_SWCLK_GPIO GPIO_NUM_42
+#define PIN_SWDIO_GPIO GPIO_NUM_43
 #define PIN_nRESET_GPIO GPIO_NUM_6
 #define PIN_SWD_MARKER_GPIO GPIO_NUM_32
 #define PIN_SWD_STAGE_GPIO GPIO_NUM_33
 #define PIN_JTAG_TCK_GPIO PIN_SWCLK_GPIO
-#define PIN_JTAG_TDI_GPIO GPIO_NUM_4
-#define PIN_JTAG_TDO_GPIO GPIO_NUM_5
+#define PIN_JTAG_TDI_GPIO GPIO_NUM_41
+#define PIN_JTAG_TDO_GPIO GPIO_NUM_40
 #define PIN_JTAG_TMS_GPIO PIN_SWDIO_GPIO
-#define PIN_SWCLK_MASK (1UL << PIN_SWCLK_GPIO)
-#define PIN_SWDIO_MASK (1UL << PIN_SWDIO_GPIO)
-#define PIN_nRESET_MASK (1UL << PIN_nRESET_GPIO)
-#define PIN_JTAG_TCK_MASK (1UL << PIN_JTAG_TCK_GPIO)
-#define PIN_JTAG_TDI_MASK (1UL << PIN_JTAG_TDI_GPIO)
-#define PIN_JTAG_TDO_MASK (1UL << PIN_JTAG_TDO_GPIO)
-#define PIN_JTAG_TMS_MASK (1UL << PIN_JTAG_TMS_GPIO)
+#define PIN_SWCLK_MASK hbprobe_gpio_low_mask(PIN_SWCLK_GPIO)
+#define PIN_SWDIO_MASK hbprobe_gpio_low_mask(PIN_SWDIO_GPIO)
+#define PIN_nRESET_MASK hbprobe_gpio_low_mask(PIN_nRESET_GPIO)
+#define PIN_JTAG_TCK_MASK hbprobe_gpio_low_mask(PIN_JTAG_TCK_GPIO)
+#define PIN_JTAG_TDI_MASK hbprobe_gpio_low_mask(PIN_JTAG_TDI_GPIO)
+#define PIN_JTAG_TDO_MASK hbprobe_gpio_low_mask(PIN_JTAG_TDO_GPIO)
+#define PIN_JTAG_TMS_MASK hbprobe_gpio_low_mask(PIN_JTAG_TMS_GPIO)
 #define PIN_SWD_MARKER_MASK (1UL << (PIN_SWD_MARKER_GPIO - 32))
 #define PIN_SWD_STAGE_MASK (1UL << (PIN_SWD_STAGE_GPIO - 32))
 
@@ -64,6 +64,12 @@ void hbprobe_dap_swd_connect_setup(void);
 void hbprobe_dap_jtag_connect_setup(void);
 void hbprobe_dap_port_off(void);
 uint8_t hbprobe_dap_reset_target(void);
+
+__STATIC_FORCEINLINE uint32_t hbprobe_gpio_low_mask(gpio_num_t gpio)
+{
+    const uint32_t index = (uint32_t)gpio;
+    return index < 32U ? (1UL << index) : 0U;
+}
 
 __STATIC_FORCEINLINE uint32_t IRAM_ATTR PIN_SWCLK_TCK_IN(void)
 {

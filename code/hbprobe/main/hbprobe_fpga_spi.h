@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "driver/gpio.h"
 #include "esp_err.h"
 #include "hbprobe_usb.h"
 #include "tusb.h"
@@ -11,6 +12,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define HBPROBE_FPGA_SPI_CS_GPIO GPIO_NUM_48
+#define HBPROBE_FPGA_SPI_SCK_GPIO GPIO_NUM_47
+#define HBPROBE_FPGA_SPI_MOSI_GPIO GPIO_NUM_46
+#define HBPROBE_FPGA_SPI_MISO_GPIO GPIO_NUM_45
+#define HBPROBE_FPGA_SPI_IRQ_GPIO GPIO_NUM_44
 
 esp_err_t hbprobe_fpga_spi_config(uint32_t clock_hz, uint32_t mode);
 esp_err_t hbprobe_fpga_spi_gpio_test(uint32_t cycles, uint32_t delay_us);

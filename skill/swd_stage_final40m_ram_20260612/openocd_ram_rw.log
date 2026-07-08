@@ -1,9 +1,0 @@
-
-Open On-Chip Debugger 0.12.0+dev-02490-g4e9b167e1-dirty (2026-05-08-05:30)
-Licensed under GNU GPL v2
-For bug reports, read
-	http://openocd.org/doc/doxygen/bugs.html
-adapter speed: 40000 kHz
-Error: could not open device 0x0d28:0x0205: Access denied (insufficient permissions)
-Error: unable to find a matching CMSIS-DAP device
-

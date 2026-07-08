@@ -229,7 +229,7 @@ def print_status(status):
         f"MISO=IO{status['miso_gpio']} "
         f"IRQ=IO{status['irq_gpio']}"
     )
-    print("LA5016: ch0=FPGA_IO4 ch1=FPGA_IO7 ch2=FPGA_IO9 ch3=FPGA_IO11 ch4=FPGA_IO15")
+    print("DSLogic: CH4=IO44/IRQ CH5=IO45/MISO CH6=IO46/MOSI CH7=IO47/SCK CH8=IO48/CS")
     if "pin_levels" in status:
         def bits(value):
             return (

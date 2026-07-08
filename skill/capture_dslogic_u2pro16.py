@@ -16,7 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "skill" / "hb-dslogic-capture" / "build" / "hb-dslogic-capture"
+if os.name == "nt" and not HELPER.exists():
+    HELPER = HELPER.with_suffix(".exe")
 CONVERTER = ROOT / "skill" / "sr_to_dsview_fast.py"
+RES_DIR = ROOT.parent / "HBView" / "DSView" / "res"
 
 
 def parse_rate(text: str) -> int:
@@ -153,9 +156,17 @@ def main() -> int:
     channels = parse_channels(args.channels)
     sr_path = default_output_path(args.out)
     raw_path = sr_path.with_suffix(".raw")
+    env = os.environ.copy()
+    if os.name == "nt":
+        env["PATH"] = os.pathsep.join([
+            r"C:\msys64\ucrt64\bin",
+            r"C:\msys64\usr\bin",
+            env.get("PATH", ""),
+        ])
 
     cmd = [
         str(HELPER),
+        "--res-dir", str(RES_DIR),
         "--samplerate", args.samplerate,
         "--samples", str(args.samples),
         "--channels", args.channels,
@@ -167,7 +178,7 @@ def main() -> int:
         cmd.extend(["--device-index", str(args.device_index)])
     if args.verbose:
         cmd.append("--verbose")
-    subprocess.run(cmd, cwd=ROOT, check=True)
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
     sample_count = write_sigrok_sr_from_dslogic_raw(raw_path, sr_path, sample_rate_hz, channels)
     dsl_path = sr_path.with_suffix(".dsl")
