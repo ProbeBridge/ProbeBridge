@@ -37,6 +37,36 @@ static uint32_t s_fpga_spi_last_rx_len;
 static hbprobe_fpga_spi_xfer_request_t s_xfer_req;
 static hbprobe_fpga_spi_xfer_result_t s_last_result;
 
+static void hbprobe_fpga_spi_release_pin(gpio_num_t gpio)
+{
+    (void)gpio_hold_dis(gpio);
+    (void)gpio_reset_pin(gpio);
+    (void)gpio_set_intr_type(gpio, GPIO_INTR_DISABLE);
+    (void)gpio_set_pull_mode(gpio, GPIO_FLOATING);
+}
+
+static void hbprobe_fpga_spi_take_pins(void)
+{
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_CS_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_SCK_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_MOSI_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_MISO_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_IRQ_GPIO);
+
+    (void)gpio_set_level(HBPROBE_FPGA_SPI_CS_GPIO, 1);
+    (void)gpio_set_level(HBPROBE_FPGA_SPI_SCK_GPIO, 0);
+    (void)gpio_set_level(HBPROBE_FPGA_SPI_MOSI_GPIO, 0);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_CS_GPIO, GPIO_MODE_OUTPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_SCK_GPIO, GPIO_MODE_OUTPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_MOSI_GPIO, GPIO_MODE_OUTPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_MISO_GPIO, GPIO_MODE_INPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_IRQ_GPIO, GPIO_MODE_INPUT);
+    (void)gpio_set_drive_capability(HBPROBE_FPGA_SPI_CS_GPIO, GPIO_DRIVE_CAP_3);
+    (void)gpio_set_drive_capability(HBPROBE_FPGA_SPI_SCK_GPIO, GPIO_DRIVE_CAP_3);
+    (void)gpio_set_drive_capability(HBPROBE_FPGA_SPI_MOSI_GPIO, GPIO_DRIVE_CAP_3);
+    s_fpga_spi_irq_ready = false;
+}
+
 static void hbprobe_fpga_spi_irq_pin_init(void)
 {
     if (s_fpga_spi_irq_ready) {
@@ -116,6 +146,7 @@ static esp_err_t hbprobe_fpga_spi_init_locked(uint32_t clock_hz, uint32_t mode)
     }
 
     hbprobe_fpga_spi_deinit_locked();
+    hbprobe_fpga_spi_take_pins();
     hbprobe_fpga_spi_irq_pin_init();
 
     spi_bus_config_t buscfg;
