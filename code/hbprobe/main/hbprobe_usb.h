@@ -134,6 +134,8 @@
 #define HBPROBE_REQ_FPGA_SPI_STATUS                  0x91
 #define HBPROBE_REQ_FPGA_SPI_XFER                    0x92
 #define HBPROBE_REQ_FPGA_SPI_RESULT                  0x93
+#define HBPROBE_REQ_FPGA_SPI_GPIO_TEST               0x94
+#define HBPROBE_REQ_FPGA_SPI_GPIO_SET                0x95
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -214,6 +216,14 @@ typedef struct __attribute__((packed)) {
     uint32_t mosi_gpio;
     uint32_t miso_gpio;
     uint32_t irq_gpio;
+    uint32_t bus_ready;
+    uint32_t pin_levels;
+    uint32_t last_pre_levels;
+    uint32_t last_post_levels;
+    uint32_t gpio_test_count;
+    uint32_t gpio_test_cycles;
+    uint32_t gpio_test_last_levels;
+    uint32_t reserved2;
 } hbprobe_fpga_spi_status_t;
 
 #define HBPROBE_FPGA_SPI_STATUS_MAGIC 0x46535049u

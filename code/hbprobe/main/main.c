@@ -3898,6 +3898,8 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_FPGA_SPI_STATUS:
     case HBPROBE_REQ_FPGA_SPI_XFER:
     case HBPROBE_REQ_FPGA_SPI_RESULT:
+    case HBPROBE_REQ_FPGA_SPI_GPIO_TEST:
+    case HBPROBE_REQ_FPGA_SPI_GPIO_SET:
         return hbprobe_fpga_spi_control_xfer_cb(rhport, stage, request);
     default:
         break;

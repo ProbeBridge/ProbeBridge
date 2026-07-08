@@ -21,17 +21,25 @@ REQ_FPGA_SPI_CONFIG = 0x90
 REQ_FPGA_SPI_STATUS = 0x91
 REQ_FPGA_SPI_XFER = 0x92
 REQ_FPGA_SPI_RESULT = 0x93
+REQ_FPGA_SPI_GPIO_TEST = 0x94
+REQ_FPGA_SPI_GPIO_SET = 0x95
 
 MAX_XFER_BYTES = 64
 
-STATUS_FMT = "<IHHIi" + ("I" * 15)
+STATUS_BASE_FMT = "<IHHIi" + ("I" * 15)
+STATUS_EXT_FMT = "<IHHIi" + ("I" * 23)
 STATUS_MAGIC = 0x46535049
-STATUS_KEYS = (
+STATUS_BASE_KEYS = (
     "magic", "version", "reserved", "initialized", "last_error",
     "clock_hz", "mode", "transfer_count", "tx_bytes", "rx_bytes",
     "irq_level", "max_transfer_bytes", "last_tx_len", "last_rx_len",
     "host_id", "cs_gpio", "sck_gpio", "mosi_gpio", "miso_gpio",
     "irq_gpio",
+)
+STATUS_EXT_KEYS = STATUS_BASE_KEYS + (
+    "bus_ready", "pin_levels", "last_pre_levels", "last_post_levels",
+    "gpio_test_count", "gpio_test_cycles", "gpio_test_last_levels",
+    "reserved2",
 )
 
 XFER_REQUEST_FMT = f"<HHI{MAX_XFER_BYTES}s"
@@ -93,8 +101,13 @@ def find_device():
 
 
 def unpack_status(raw):
-    values = struct.unpack(STATUS_FMT, bytes(raw))
-    status = dict(zip(STATUS_KEYS, values))
+    raw = bytes(raw)
+    if len(raw) >= struct.calcsize(STATUS_EXT_FMT):
+        values = struct.unpack(STATUS_EXT_FMT, raw[:struct.calcsize(STATUS_EXT_FMT)])
+        status = dict(zip(STATUS_EXT_KEYS, values))
+    else:
+        values = struct.unpack(STATUS_BASE_FMT, raw[:struct.calcsize(STATUS_BASE_FMT)])
+        status = dict(zip(STATUS_BASE_KEYS, values))
     if status["magic"] != STATUS_MAGIC:
         raise RuntimeError(f"bad status magic 0x{status['magic']:08x}")
     return status
@@ -111,7 +124,7 @@ def unpack_result(raw):
 
 def ctrl_status(dev):
     raw = dev.ctrl_transfer(
-        CTRL_IN, REQ_FPGA_SPI_STATUS, 0, 0, struct.calcsize(STATUS_FMT)
+        CTRL_IN, REQ_FPGA_SPI_STATUS, 0, 0, struct.calcsize(STATUS_EXT_FMT)
     )
     return unpack_status(raw)
 
@@ -121,6 +134,30 @@ def ctrl_config(dev, clock_hz, mode):
     if clock_khz <= 0 or clock_khz > 0xFFFF:
         raise ValueError("clock must be 1 kHz..65.535 MHz")
     dev.ctrl_transfer(CTRL_OUT, REQ_FPGA_SPI_CONFIG, clock_khz, mode & 0x3, None)
+
+
+def ctrl_gpio_test(dev, cycles, delay_us):
+    if cycles < 0 or cycles > 0xFFFF:
+        raise ValueError("cycles must fit in 0..65535")
+    if delay_us < 0 or delay_us > 0xFFFF:
+        raise ValueError("delay-us must fit in 0..65535")
+    dev.ctrl_transfer(
+        CTRL_OUT,
+        REQ_FPGA_SPI_GPIO_TEST,
+        cycles & 0xFFFF,
+        delay_us & 0xFFFF,
+        None,
+    )
+
+
+def ctrl_gpio_set(dev, levels):
+    dev.ctrl_transfer(
+        CTRL_OUT,
+        REQ_FPGA_SPI_GPIO_SET,
+        levels & 0x7,
+        0,
+        None,
+    )
 
 
 def ctrl_xfer(dev, tx, rx_len=None, flags=0):
@@ -193,6 +230,26 @@ def print_status(status):
         f"IRQ=IO{status['irq_gpio']}"
     )
     print("LA5016: ch0=FPGA_IO4 ch1=FPGA_IO7 ch2=FPGA_IO9 ch3=FPGA_IO11 ch4=FPGA_IO15")
+    if "pin_levels" in status:
+        def bits(value):
+            return (
+                f"cs={value & 1} sck={(value >> 1) & 1} "
+                f"mosi={(value >> 2) & 1} miso={(value >> 3) & 1} "
+                f"irq={(value >> 4) & 1}"
+            )
+        print(
+            "debug: "
+            f"bus_ready={status['bus_ready']} "
+            f"pin_levels=0x{status['pin_levels']:02x}({bits(status['pin_levels'])}) "
+            f"last_pre=0x{status['last_pre_levels']:02x}({bits(status['last_pre_levels'])}) "
+            f"last_post=0x{status['last_post_levels']:02x}({bits(status['last_post_levels'])})"
+        )
+        print(
+            "gpio-test: "
+            f"count={status['gpio_test_count']} "
+            f"cycles={status['gpio_test_cycles']} "
+            f"last=0x{status['gpio_test_last_levels']:02x}({bits(status['gpio_test_last_levels'])})"
+        )
 
 
 def print_result(result):
@@ -222,11 +279,22 @@ def main(argv=None):
 
     p_read = sub.add_parser("read")
     p_read.add_argument("addr", type=parse_int)
+    p_read.add_argument("--repeat", type=parse_int, default=1)
+    p_read.add_argument("--gap-ms", type=parse_int, default=0)
 
     p_write = sub.add_parser("write")
     p_write.add_argument("addr", type=parse_int)
     p_write.add_argument("value", type=parse_int)
     p_write.add_argument("--no-readback", action="store_true")
+
+    p_gpio = sub.add_parser("gpio-pulse")
+    p_gpio.add_argument("--cycles", type=parse_int, default=64)
+    p_gpio.add_argument("--delay-us", type=parse_int, default=10)
+
+    p_gpio_set = sub.add_parser("gpio-set")
+    p_gpio_set.add_argument("--cs", type=parse_int, choices=(0, 1), required=True)
+    p_gpio_set.add_argument("--sck", type=parse_int, choices=(0, 1), default=0)
+    p_gpio_set.add_argument("--mosi", type=parse_int, choices=(0, 1), default=0)
 
     args = parser.parse_args(argv)
     dev = find_device()
@@ -243,11 +311,22 @@ def main(argv=None):
         if result["error"] != 0:
             return 1
     elif args.cmd == "read":
-        result, value = spi_reg_read8(dev, args.addr)
-        print_result(result)
-        print(f"read8 addr=0x{args.addr & 0xFFFFFFFF:08x} value=0x{value:02x}")
-        if result["error"] != 0:
-            return 1
+        import time
+        exit_code = 0
+        for index in range(args.repeat):
+            result, value = spi_reg_read8(dev, args.addr)
+            prefix = f"[{index + 1}/{args.repeat}] " if args.repeat != 1 else ""
+            print(prefix, end="")
+            print_result(result)
+            print(
+                f"{prefix}read8 addr=0x{args.addr & 0xFFFFFFFF:08x} "
+                f"value=0x{value:02x}"
+            )
+            if result["error"] != 0:
+                exit_code = 1
+            if index + 1 != args.repeat and args.gap_ms > 0:
+                time.sleep(args.gap_ms / 1000.0)
+        return exit_code
     elif args.cmd == "write":
         result = spi_reg_write8(dev, args.addr, args.value)
         print_result(result)
@@ -265,6 +344,13 @@ def main(argv=None):
             )
             if read_result["error"] != 0:
                 return 1
+    elif args.cmd == "gpio-pulse":
+        ctrl_gpio_test(dev, args.cycles, args.delay_us)
+        print_status(ctrl_status(dev))
+    elif args.cmd == "gpio-set":
+        levels = (args.cs & 1) | ((args.sck & 1) << 1) | ((args.mosi & 1) << 2)
+        ctrl_gpio_set(dev, levels)
+        print_status(ctrl_status(dev))
     return 0
 
 
