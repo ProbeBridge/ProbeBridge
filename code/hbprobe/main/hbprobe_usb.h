@@ -130,6 +130,10 @@
 #define HBPROBE_REQ_LA_CHMAJOR_BENCH_START           0x81
 #define HBPROBE_REQ_LA_CHMAJOR_BENCH_STATUS          0x82
 #define HBPROBE_REQ_LA_CHMAJOR_BENCH_CLEAR           0x83
+#define HBPROBE_REQ_FPGA_SPI_CONFIG                  0x90
+#define HBPROBE_REQ_FPGA_SPI_STATUS                  0x91
+#define HBPROBE_REQ_FPGA_SPI_XFER                    0x92
+#define HBPROBE_REQ_FPGA_SPI_RESULT                  0x93
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -188,6 +192,53 @@ typedef struct __attribute__((packed)) {
 } hbprobe_usb_debug_status_t;
 
 #define HBPROBE_USB_DEBUG_STATUS_MAGIC 0x48425547u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t initialized;
+    int32_t last_error;
+    uint32_t clock_hz;
+    uint32_t mode;
+    uint32_t transfer_count;
+    uint32_t tx_bytes;
+    uint32_t rx_bytes;
+    uint32_t irq_level;
+    uint32_t max_transfer_bytes;
+    uint32_t last_tx_len;
+    uint32_t last_rx_len;
+    uint32_t host_id;
+    uint32_t cs_gpio;
+    uint32_t sck_gpio;
+    uint32_t mosi_gpio;
+    uint32_t miso_gpio;
+    uint32_t irq_gpio;
+} hbprobe_fpga_spi_status_t;
+
+#define HBPROBE_FPGA_SPI_STATUS_MAGIC 0x46535049u
+#define HBPROBE_FPGA_SPI_MAX_XFER_BYTES 64U
+
+typedef struct __attribute__((packed)) {
+    uint16_t tx_len;
+    uint16_t rx_len;
+    uint32_t flags;
+    uint8_t data[HBPROBE_FPGA_SPI_MAX_XFER_BYTES];
+} hbprobe_fpga_spi_xfer_request_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t tx_len;
+    uint32_t rx_len;
+    int32_t error;
+    uint32_t irq_level;
+    uint32_t transfer_count;
+    uint8_t data[HBPROBE_FPGA_SPI_MAX_XFER_BYTES];
+} hbprobe_fpga_spi_xfer_result_t;
+
+#define HBPROBE_FPGA_SPI_RESULT_MAGIC 0x46535052u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

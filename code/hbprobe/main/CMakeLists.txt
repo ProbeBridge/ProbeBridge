@@ -6,6 +6,7 @@ idf_component_register(
         "hbprobe_dedicated_io.c"
         "hbprobe_gowin_prog.c"
         "hbprobe_jtag_io.c"
+        "hbprobe_fpga_spi.c"
         "hb_la_encoder.c"
         "hb_la_input.c"
         "hb_la_bs_verify.c"

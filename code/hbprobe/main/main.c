@@ -30,6 +30,7 @@
 #include "DAP.h"
 #include "hb_la_chmajor_bench.h"
 #include "hbprobe_dap.h"
+#include "hbprobe_fpga_spi.h"
 #include "hbprobe_gowin_prog.h"
 #include "hbprobe_la.h"
 #include "hbprobe_profile.h"
@@ -3888,8 +3889,21 @@ static void hbprobe_usb_dwc2_get_status(uint8_t rhport,
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
                                 tusb_control_request_t const *request)
 {
-    if (stage != CONTROL_STAGE_SETUP ||
-        request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) {
+    if (request->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) {
+        return true;
+    }
+
+    switch (request->bRequest) {
+    case HBPROBE_REQ_FPGA_SPI_CONFIG:
+    case HBPROBE_REQ_FPGA_SPI_STATUS:
+    case HBPROBE_REQ_FPGA_SPI_XFER:
+    case HBPROBE_REQ_FPGA_SPI_RESULT:
+        return hbprobe_fpga_spi_control_xfer_cb(rhport, stage, request);
+    default:
+        break;
+    }
+
+    if (stage != CONTROL_STAGE_SETUP) {
         return true;
     }
 
