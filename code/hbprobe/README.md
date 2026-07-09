@@ -80,6 +80,15 @@ python tools\hbprobe_fpga_spi.py ila-capture --clock 1000000 --mode 0 --post-dep
 python tools\hbprobe_fpga_spi.py ila-capture --clock 1000000 --mode 0 --post-depth 8 --trigger-mask 0x00020000 --trigger-value 0x00020000 --no-force-trigger --out-prefix capture\fpga_spi_ila_bus_rd
 ```
 
+For the Stage-A SPI ILA debug image, use `--profile stage-a` so exported
+VCD/SR/DSL channels use Stage-A signal names. `--after-arm-write ADDR=VALUE`
+can start Stage-A immediately after arming ILA, for example to capture the first
+`desc_wr_en` event:
+
+```powershell
+python tools\hbprobe_fpga_spi.py ila-capture --clock 1000000 --mode 0 --profile stage-a --post-depth 16 --trigger-mask 0x00000002 --trigger-value 0x00000002 --no-force-trigger --after-arm-write 0x40=0x01 --out-prefix capture\spi_stage_a_desc_wr
+```
+
 Each capture writes `.vcd`, `.sr`, and `.dsl` files. The `.dsl` file is produced
 with `skill\sr_to_dsview_fast.py` so DSView can open it directly.
 
@@ -88,6 +97,7 @@ and capture/export examples are documented in the frontend repository:
 
 ```text
 G:\agent_test_project\gw1nlv4qn88_frontend\integration\global_oversample_capture_verify_20260708\docs\spi_ila_openocd_spi_usage_20260709.md
+G:\agent_test_project\gw1nlv4qn88_frontend\integration\global_oversample_capture_verify_20260708\docs\spi_stage_a_ila_probe_20260709.md
 ```
 
 The EP0 vendor bridge keeps the legacy single-bit SPI transfer mode and adds a

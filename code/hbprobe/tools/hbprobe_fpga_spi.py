@@ -77,6 +77,51 @@ ILA_VCD_BUSES = (
     ("last_wdata", 15, 8),
     ("sys_sample_counter", 30, 23),
 )
+ILA_STAGE_A_SIGNAL_BITS = (
+    ("raw_wr_en", 0),
+    ("desc_wr_en", 1),
+    ("desc_latched_valid", 2),
+    ("desc_rd_valid", 3),
+    ("capture_active_pclk", 4),
+    ("desc_empty", 5),
+    ("desc_full", 6),
+    ("rel_full", 7),
+    ("byte_valid_to_ring[0]", 8),
+    ("byte_valid_to_ring[1]", 9),
+    ("byte_valid_to_ring[2]", 10),
+    ("byte_valid_to_ring[3]", 11),
+    ("wrq_level[0]", 12),
+    ("wrq_level[1]", 13),
+    ("wrq_level[2]", 14),
+    ("wrq_level[3]", 15),
+    ("raw_wr_addr[0]", 16),
+    ("raw_wr_addr[1]", 17),
+    ("raw_wr_addr[2]", 18),
+    ("raw_wr_addr[3]", 19),
+    ("raw_wr_addr[4]", 20),
+    ("raw_wr_addr[5]", 21),
+    ("raw_wr_addr[6]", 22),
+    ("raw_wr_addr[7]", 23),
+    ("raw_wr_addr[8]", 24),
+    ("osr_mode[0]", 25),
+    ("osr_mode[1]", 26),
+    ("desc_emit_count[0]", 27),
+    ("desc_emit_count[1]", 28),
+    ("desc_emit_count[2]", 29),
+    ("stage_error", 30),
+    ("synth_counter_lsb", 31),
+)
+ILA_STAGE_A_VCD_BUSES = (
+    ("byte_valid_to_ring", 11, 8),
+    ("wrq_level", 15, 12),
+    ("raw_wr_addr", 24, 16),
+    ("osr_mode", 26, 25),
+    ("desc_emit_count", 29, 27),
+)
+ILA_PROFILES = {
+    "spi-sys": (ILA_SIGNAL_BITS, ILA_VCD_BUSES),
+    "stage-a": (ILA_STAGE_A_SIGNAL_BITS, ILA_STAGE_A_VCD_BUSES),
+}
 
 STATUS_BASE_FMT = "<IHHIi" + ("I" * 15)
 STATUS_EXT_FMT = "<IHHIi" + ("I" * 23)
@@ -126,6 +171,16 @@ def parse_depth9(value):
     if parsed < 0 or parsed >= ILA_DEPTH:
         raise argparse.ArgumentTypeError(f"value must be 0..{ILA_DEPTH - 1}")
     return parsed
+
+
+def parse_reg_write_pair(value):
+    normalized = value.replace(":", "=")
+    if "=" not in normalized:
+        raise argparse.ArgumentTypeError("expected addr=value")
+    addr_text, data_text = normalized.split("=", 1)
+    addr = parse_int(addr_text)
+    data = parse_byte(data_text)
+    return addr & 0xFFFFFFFF, data
 
 
 def parse_hex_bytes(items):
@@ -357,7 +412,16 @@ def ila_valid_addresses(meta, full_depth=False):
     return [(start + index) & (ILA_DEPTH - 1) for index in range(count)]
 
 
-def ila_capture(dev, post_depth, trig_mask, trig_value, force_trigger, timeout_ms, full_depth):
+def ila_capture(
+    dev,
+    post_depth,
+    trig_mask,
+    trig_value,
+    force_trigger,
+    timeout_ms,
+    full_depth,
+    after_arm_writes=(),
+):
     spi_reg_write8_checked(dev, 0x20, 0x06, "ila disarm/clear")
     spi_reg_write_u32_le(dev, 0x24, trig_mask)
     spi_reg_write_u32_le(dev, 0x28, trig_value)
@@ -368,6 +432,14 @@ def ila_capture(dev, post_depth, trig_mask, trig_value, force_trigger, timeout_m
     armed_status = spi_reg_read8_checked(dev, 0x21, "ila armed status")
     if (armed_status & 0x08) == 0:
         raise RuntimeError(f"ILA did not arm, status=0x{armed_status:02x}")
+
+    for addr, value in after_arm_writes:
+        spi_reg_write8_checked(
+            dev,
+            addr,
+            value,
+            f"after-arm write 0x{addr & 0xFFFFFFFF:08x}",
+        )
 
     if force_trigger:
         spi_reg_write8_checked(dev, 0x20, 0x08, "ila force trigger")
@@ -428,21 +500,21 @@ def vcd_id(index):
     return "".join(chars)
 
 
-def write_ila_vcd(path, words, sample_rate_hz):
-    scalar_ids = {name: vcd_id(index) for index, (name, _) in enumerate(ILA_SIGNAL_BITS)}
+def write_ila_vcd(path, words, sample_rate_hz, signal_bits=ILA_SIGNAL_BITS, vcd_buses=ILA_VCD_BUSES):
+    scalar_ids = {name: vcd_id(index) for index, (name, _) in enumerate(signal_bits)}
     bus_offset = len(scalar_ids)
     bus_ids = {
         name: vcd_id(bus_offset + index)
-        for index, (name, _, _) in enumerate(ILA_VCD_BUSES)
+        for index, (name, _, _) in enumerate(vcd_buses)
     }
     period_ps = max(1, int(round(1_000_000_000_000 / sample_rate_hz)))
 
     with path.open("w", encoding="ascii", newline="\n") as f:
         f.write("$timescale 1 ps $end\n")
         f.write("$scope module fpga_ila $end\n")
-        for name, _ in ILA_SIGNAL_BITS:
+        for name, _ in signal_bits:
             f.write(f"$var wire 1 {scalar_ids[name]} {name} $end\n")
-        for name, high, low in ILA_VCD_BUSES:
+        for name, high, low in vcd_buses:
             f.write(f"$var wire {high - low + 1} {bus_ids[name]} {name} $end\n")
         f.write("$upscope $end\n")
         f.write("$enddefinitions $end\n")
@@ -451,31 +523,31 @@ def write_ila_vcd(path, words, sample_rate_hz):
         previous_buses = {}
         for sample_index, word in enumerate(words):
             f.write(f"#{sample_index * period_ps}\n")
-            for name, bit in ILA_SIGNAL_BITS:
+            for name, bit in signal_bits:
                 value = (word >> bit) & 1
                 if sample_index == 0 or previous_scalars.get(name) != value:
                     f.write(f"{value}{scalar_ids[name]}\n")
                     previous_scalars[name] = value
-            for name, high, low in ILA_VCD_BUSES:
+            for name, high, low in vcd_buses:
                 value = (word >> low) & ((1 << (high - low + 1)) - 1)
                 if sample_index == 0 or previous_buses.get(name) != value:
                     f.write(f"b{value:b} {bus_ids[name]}\n")
                     previous_buses[name] = value
 
 
-def write_ila_sr(path, words, sample_rate_hz):
+def write_ila_sr(path, words, sample_rate_hz, signal_bits=ILA_SIGNAL_BITS):
     metadata = [
         "[global]",
         "sigrok version=0.5.2",
         "[device 1]",
         "capturefile=logic-1",
-        f"total probes={len(ILA_SIGNAL_BITS)}",
+        f"total probes={len(signal_bits)}",
         f"samplerate={sample_rate_text(sample_rate_hz)}",
         "unitsize=4",
     ]
     metadata += [
         f"probe{index + 1}={name}"
-        for index, (name, _) in enumerate(ILA_SIGNAL_BITS)
+        for index, (name, _) in enumerate(signal_bits)
     ]
     metadata.append("")
     payload = b"".join((word & 0xFFFFFFFF).to_bytes(4, "little") for word in words)
@@ -509,15 +581,25 @@ def write_ila_dsl(sr_path, dsl_path, converter_path):
     )
 
 
-def write_ila_artifacts(prefix, words, sample_rate_hz, write_vcd, write_sr, write_dsl, dsl_converter):
+def write_ila_artifacts(
+    prefix,
+    words,
+    sample_rate_hz,
+    write_vcd,
+    write_sr,
+    write_dsl,
+    dsl_converter,
+    signal_bits=ILA_SIGNAL_BITS,
+    vcd_buses=ILA_VCD_BUSES,
+):
     outputs = {}
     if write_vcd:
         vcd_path = prefix.with_suffix(".vcd")
-        write_ila_vcd(vcd_path, words, sample_rate_hz)
+        write_ila_vcd(vcd_path, words, sample_rate_hz, signal_bits=signal_bits, vcd_buses=vcd_buses)
         outputs["vcd"] = vcd_path
     sr_path = prefix.with_suffix(".sr")
     if write_sr or write_dsl:
-        write_ila_sr(sr_path, words, sample_rate_hz)
+        write_ila_sr(sr_path, words, sample_rate_hz, signal_bits=signal_bits)
         if write_sr:
             outputs["sr"] = sr_path
     if write_dsl:
@@ -743,6 +825,20 @@ def main(argv=None):
     p_ila.add_argument("--no-sr", action="store_true")
     p_ila.add_argument("--no-dsl", action="store_true")
     p_ila.add_argument("--dsl-converter", default=str(default_dsl_converter()))
+    p_ila.add_argument(
+        "--profile",
+        choices=sorted(ILA_PROFILES),
+        default="spi-sys",
+        help="signal-name profile for exported VCD/SR/DSL files",
+    )
+    p_ila.add_argument(
+        "--after-arm-write",
+        action="append",
+        type=parse_reg_write_pair,
+        default=[],
+        metavar="ADDR=VALUE",
+        help="write one 8-bit FPGA register immediately after arming ILA",
+    )
 
     p_gpio = sub.add_parser("gpio-pulse")
     p_gpio.add_argument("--cycles", type=parse_int, default=64)
@@ -827,6 +923,7 @@ def main(argv=None):
     elif args.cmd == "ila-capture":
         ctrl_config(dev, args.clock, args.mode)
         prefix = normalize_output_prefix(args.out_prefix)
+        signal_bits, vcd_buses = ILA_PROFILES[args.profile]
         meta, words = ila_capture(
             dev,
             post_depth=args.post_depth,
@@ -835,6 +932,7 @@ def main(argv=None):
             force_trigger=args.force_trigger,
             timeout_ms=args.timeout_ms,
             full_depth=args.full_depth,
+            after_arm_writes=args.after_arm_write,
         )
         outputs = write_ila_artifacts(
             prefix,
@@ -844,9 +942,12 @@ def main(argv=None):
             write_sr=not args.no_sr,
             write_dsl=not args.no_dsl,
             dsl_converter=args.dsl_converter,
+            signal_bits=signal_bits,
+            vcd_buses=vcd_buses,
         )
         print(
             "ILA capture: "
+            f"profile={args.profile} "
             f"samples={len(words)} "
             f"status=0x{meta['status']:02x} "
             f"trigger_addr=0x{meta['trigger_addr']:03x} "
