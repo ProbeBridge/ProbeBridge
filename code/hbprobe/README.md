@@ -83,6 +83,13 @@ python tools\hbprobe_fpga_spi.py ila-capture --clock 1000000 --mode 0 --post-dep
 Each capture writes `.vcd`, `.sr`, and `.dsl` files. The `.dsl` file is produced
 with `skill\sr_to_dsview_fast.py` so DSView can open it directly.
 
+Detailed FPGA build, OpenOCD SRAM programming, SPI smoke test, ILA register map,
+and capture/export examples are documented in the frontend repository:
+
+```text
+G:\agent_test_project\gw1nlv4qn88_frontend\integration\global_oversample_capture_verify_20260708\docs\spi_ila_openocd_spi_usage_20260709.md
+```
+
 The EP0 vendor bridge keeps the legacy single-bit SPI transfer mode and adds a
 minimal QSPI mode where opcode/address stay on DQ0 and only the data phase uses
 DQ0..DQ3. For the current FPGA QSPI ILA_SYS build:
