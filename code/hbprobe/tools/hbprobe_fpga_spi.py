@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 import argparse
+import subprocess
 import struct
+import sys
+import time
+import zipfile
+from pathlib import Path
 
 import usb.core
 import usb.util
@@ -30,6 +35,48 @@ XFER_F_QSPI_QUAD_WRITE = 0x00000001
 XFER_F_QSPI_QUAD_READ = 0x00000002
 XFER_F_SPI_WRITE = 0x00000003
 XFER_F_SPI_READ = 0x00000004
+
+ILA_DEPTH = 512
+ILA_DEFAULT_SAMPLE_RATE_HZ = 21_000_000
+ILA_SIGNAL_BITS = (
+    ("last_addr[0]", 0),
+    ("last_addr[1]", 1),
+    ("last_addr[2]", 2),
+    ("last_addr[3]", 3),
+    ("last_addr[4]", 4),
+    ("last_addr[5]", 5),
+    ("last_addr[6]", 6),
+    ("last_addr[7]", 7),
+    ("last_wdata[0]", 8),
+    ("last_wdata[1]", 9),
+    ("last_wdata[2]", 10),
+    ("last_wdata[3]", 11),
+    ("last_wdata[4]", 12),
+    ("last_wdata[5]", 13),
+    ("last_wdata[6]", 14),
+    ("last_wdata[7]", 15),
+    ("bus_wr_en", 16),
+    ("bus_rd_en", 17),
+    ("ila_arm_pulse", 18),
+    ("ila_force_trigger_pulse", 19),
+    ("ila_armed", 20),
+    ("ila_triggered", 21),
+    ("ila_done", 22),
+    ("sys_sample_counter[0]", 23),
+    ("sys_sample_counter[1]", 24),
+    ("sys_sample_counter[2]", 25),
+    ("sys_sample_counter[3]", 26),
+    ("sys_sample_counter[4]", 27),
+    ("sys_sample_counter[5]", 28),
+    ("sys_sample_counter[6]", 29),
+    ("sys_sample_counter[7]", 30),
+    ("tag0", 31),
+)
+ILA_VCD_BUSES = (
+    ("last_addr", 7, 0),
+    ("last_wdata", 15, 8),
+    ("sys_sample_counter", 30, 23),
+)
 
 STATUS_BASE_FMT = "<IHHIi" + ("I" * 15)
 STATUS_EXT_FMT = "<IHHIi" + ("I" * 23)
@@ -64,6 +111,20 @@ def parse_byte(value):
     parsed = int(value, 0)
     if parsed < 0 or parsed > 0xFF:
         raise argparse.ArgumentTypeError("byte must be 0..255")
+    return parsed
+
+
+def parse_u32(value):
+    parsed = int(value, 0)
+    if parsed < 0 or parsed > 0xFFFFFFFF:
+        raise argparse.ArgumentTypeError("value must fit in u32")
+    return parsed
+
+
+def parse_depth9(value):
+    parsed = int(value, 0)
+    if parsed < 0 or parsed >= ILA_DEPTH:
+        raise argparse.ArgumentTypeError(f"value must be 0..{ILA_DEPTH - 1}")
     return parsed
 
 
@@ -209,6 +270,261 @@ def spi_reg_write8(dev, addr, value):
         rx_len=0,
         flags=XFER_F_SPI_WRITE,
     )
+
+
+def spi_reg_read8_checked(dev, addr, label=None):
+    result, value = spi_reg_read8(dev, addr)
+    require_result_ok(result, label or f"read 0x{addr:02x}")
+    return value
+
+
+def spi_reg_write8_checked(dev, addr, value, label=None):
+    result = spi_reg_write8(dev, addr, value)
+    require_result_ok(result, label or f"write 0x{addr:02x}")
+    return result
+
+
+def spi_reg_write_u32_le(dev, base_addr, value):
+    for byte_index in range(4):
+        spi_reg_write8_checked(
+            dev,
+            base_addr + byte_index,
+            (value >> (byte_index * 8)) & 0xFF,
+            f"write u32 0x{base_addr + byte_index:02x}",
+        )
+
+
+def ila_read_addr(dev):
+    return (
+        spi_reg_read8_checked(dev, 0x36, "trigger addr lo")
+        | ((spi_reg_read8_checked(dev, 0x37, "trigger addr hi") & 1) << 8)
+    )
+
+
+def ila_read_status_meta(dev):
+    return {
+        "status": spi_reg_read8_checked(dev, 0x21, "ila status"),
+        "trigger_addr": (
+            spi_reg_read8_checked(dev, 0x36, "trigger addr lo")
+            | ((spi_reg_read8_checked(dev, 0x37, "trigger addr hi") & 1) << 8)
+        ),
+        "final_wr_addr": (
+            spi_reg_read8_checked(dev, 0x38, "final addr lo")
+            | ((spi_reg_read8_checked(dev, 0x39, "final addr hi") & 1) << 8)
+        ),
+        "wr_addr": (
+            spi_reg_read8_checked(dev, 0x3A, "wr addr lo")
+            | ((spi_reg_read8_checked(dev, 0x3B, "wr addr hi") & 1) << 8)
+        ),
+        "sample_count": (
+            spi_reg_read8_checked(dev, 0x3C, "sample count lo")
+            | ((spi_reg_read8_checked(dev, 0x3D, "sample count hi") & 1) << 8)
+        ),
+    }
+
+
+def ila_set_read_addr(dev, addr):
+    addr &= ILA_DEPTH - 1
+    spi_reg_write8_checked(dev, 0x30, addr & 0xFF, "ila read addr lo")
+    spi_reg_write8_checked(dev, 0x31, (addr >> 8) & 1, "ila read addr hi")
+
+
+def ila_read_word(dev, addr):
+    ila_set_read_addr(dev, addr)
+    value = 0
+    for byte_index in range(4):
+        value |= spi_reg_read8_checked(
+            dev, 0x32 + byte_index, f"ila data byte {byte_index}"
+        ) << (byte_index * 8)
+    return value & 0xFFFFFFFF
+
+
+def ila_valid_addresses(meta, full_depth=False):
+    if full_depth:
+        count = ILA_DEPTH
+    else:
+        raw_count = meta["sample_count"]
+        if raw_count >= ILA_DEPTH - 1:
+            count = ILA_DEPTH
+        else:
+            count = max(0, min(ILA_DEPTH, raw_count))
+    if count == 0:
+        return []
+    if count < ILA_DEPTH:
+        start = 0
+    else:
+        start = (meta["final_wr_addr"] + 1) & (ILA_DEPTH - 1)
+    return [(start + index) & (ILA_DEPTH - 1) for index in range(count)]
+
+
+def ila_capture(dev, post_depth, trig_mask, trig_value, force_trigger, timeout_ms, full_depth):
+    spi_reg_write8_checked(dev, 0x20, 0x06, "ila disarm/clear")
+    spi_reg_write_u32_le(dev, 0x24, trig_mask)
+    spi_reg_write_u32_le(dev, 0x28, trig_value)
+    spi_reg_write8_checked(dev, 0x2C, post_depth & 0xFF, "post depth lo")
+    spi_reg_write8_checked(dev, 0x2D, (post_depth >> 8) & 1, "post depth hi")
+    spi_reg_write8_checked(dev, 0x20, 0x01, "ila arm")
+
+    armed_status = spi_reg_read8_checked(dev, 0x21, "ila armed status")
+    if (armed_status & 0x08) == 0:
+        raise RuntimeError(f"ILA did not arm, status=0x{armed_status:02x}")
+
+    if force_trigger:
+        spi_reg_write8_checked(dev, 0x20, 0x08, "ila force trigger")
+
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    status = 0
+    while time.monotonic() <= deadline:
+        status = spi_reg_read8_checked(dev, 0x21, "ila done status")
+        if status & 0x20:
+            break
+        time.sleep(0.001)
+    if (status & 0x20) == 0:
+        raise TimeoutError(f"ILA capture timeout, status=0x{status:02x}")
+
+    meta = ila_read_status_meta(dev)
+    addresses = ila_valid_addresses(meta, full_depth=full_depth)
+    words = [ila_read_word(dev, addr) for addr in addresses]
+    meta["ordered_addresses"] = addresses
+    meta["trigger_index"] = (
+        addresses.index(meta["trigger_addr"]) if meta["trigger_addr"] in addresses else -1
+    )
+    return meta, words
+
+
+def sample_rate_text(sample_rate_hz):
+    if sample_rate_hz % 1_000_000 == 0:
+        return f"{sample_rate_hz // 1_000_000} MHz"
+    if sample_rate_hz % 1_000 == 0:
+        return f"{sample_rate_hz // 1_000} kHz"
+    return f"{sample_rate_hz} Hz"
+
+
+def default_ila_prefix():
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    return Path("capture") / f"fpga_ila_{stamp}"
+
+
+def normalize_output_prefix(prefix_text):
+    prefix = Path(prefix_text) if prefix_text else default_ila_prefix()
+    if prefix.suffix:
+        prefix = prefix.with_suffix("")
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    return prefix
+
+
+def vcd_id(index):
+    alphabet = [chr(ch) for ch in range(33, 127)]
+    base = len(alphabet)
+    if index < base:
+        return alphabet[index]
+    chars = []
+    value = index
+    while True:
+        chars.append(alphabet[value % base])
+        value = value // base
+        if value == 0:
+            break
+    return "".join(chars)
+
+
+def write_ila_vcd(path, words, sample_rate_hz):
+    scalar_ids = {name: vcd_id(index) for index, (name, _) in enumerate(ILA_SIGNAL_BITS)}
+    bus_offset = len(scalar_ids)
+    bus_ids = {
+        name: vcd_id(bus_offset + index)
+        for index, (name, _, _) in enumerate(ILA_VCD_BUSES)
+    }
+    period_ps = max(1, int(round(1_000_000_000_000 / sample_rate_hz)))
+
+    with path.open("w", encoding="ascii", newline="\n") as f:
+        f.write("$timescale 1 ps $end\n")
+        f.write("$scope module fpga_ila $end\n")
+        for name, _ in ILA_SIGNAL_BITS:
+            f.write(f"$var wire 1 {scalar_ids[name]} {name} $end\n")
+        for name, high, low in ILA_VCD_BUSES:
+            f.write(f"$var wire {high - low + 1} {bus_ids[name]} {name} $end\n")
+        f.write("$upscope $end\n")
+        f.write("$enddefinitions $end\n")
+
+        previous_scalars = {}
+        previous_buses = {}
+        for sample_index, word in enumerate(words):
+            f.write(f"#{sample_index * period_ps}\n")
+            for name, bit in ILA_SIGNAL_BITS:
+                value = (word >> bit) & 1
+                if sample_index == 0 or previous_scalars.get(name) != value:
+                    f.write(f"{value}{scalar_ids[name]}\n")
+                    previous_scalars[name] = value
+            for name, high, low in ILA_VCD_BUSES:
+                value = (word >> low) & ((1 << (high - low + 1)) - 1)
+                if sample_index == 0 or previous_buses.get(name) != value:
+                    f.write(f"b{value:b} {bus_ids[name]}\n")
+                    previous_buses[name] = value
+
+
+def write_ila_sr(path, words, sample_rate_hz):
+    metadata = [
+        "[global]",
+        "sigrok version=0.5.2",
+        "[device 1]",
+        "capturefile=logic-1",
+        f"total probes={len(ILA_SIGNAL_BITS)}",
+        f"samplerate={sample_rate_text(sample_rate_hz)}",
+        "unitsize=4",
+    ]
+    metadata += [
+        f"probe{index + 1}={name}"
+        for index, (name, _) in enumerate(ILA_SIGNAL_BITS)
+    ]
+    metadata.append("")
+    payload = b"".join((word & 0xFFFFFFFF).to_bytes(4, "little") for word in words)
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        zf.writestr("version", "2")
+        zf.writestr("metadata", "\n".join(metadata))
+        zf.writestr("logic-1-1", payload)
+
+
+def default_dsl_converter():
+    tool_path = Path(__file__).resolve()
+    repo_root = tool_path.parents[3]
+    return repo_root / "skill" / "sr_to_dsview_fast.py"
+
+
+def write_ila_dsl(sr_path, dsl_path, converter_path):
+    converter = Path(converter_path)
+    if not converter.is_file():
+        raise FileNotFoundError(f"DSView converter not found: {converter}")
+    subprocess.run(
+        [
+            sys.executable,
+            str(converter),
+            str(sr_path),
+            "-o",
+            str(dsl_path),
+            "--force",
+            "--no-default-decoders",
+        ],
+        check=True,
+    )
+
+
+def write_ila_artifacts(prefix, words, sample_rate_hz, write_vcd, write_sr, write_dsl, dsl_converter):
+    outputs = {}
+    if write_vcd:
+        vcd_path = prefix.with_suffix(".vcd")
+        write_ila_vcd(vcd_path, words, sample_rate_hz)
+        outputs["vcd"] = vcd_path
+    sr_path = prefix.with_suffix(".sr")
+    if write_sr or write_dsl:
+        write_ila_sr(sr_path, words, sample_rate_hz)
+        if write_sr:
+            outputs["sr"] = sr_path
+    if write_dsl:
+        dsl_path = prefix.with_suffix(".dsl")
+        write_ila_dsl(sr_path, dsl_path, dsl_converter)
+        outputs["dsl"] = dsl_path
+    return outputs
 
 
 def qspi_header(opcode, addr):
@@ -410,6 +726,24 @@ def main(argv=None):
     p_smoke.add_argument("--clock", type=parse_int, default=1_000_000)
     p_smoke.add_argument("--mode", type=parse_int, default=0)
 
+    p_ila = sub.add_parser("ila-capture")
+    p_ila.add_argument("--clock", type=parse_int, default=1_000_000)
+    p_ila.add_argument("--mode", type=parse_int, default=0)
+    p_ila.add_argument("--post-depth", type=parse_depth9, default=8)
+    p_ila.add_argument("--trigger-mask", type=parse_u32, default=0)
+    p_ila.add_argument("--trigger-value", type=parse_u32, default=0)
+    p_ila.add_argument("--force-trigger", dest="force_trigger", action="store_true")
+    p_ila.add_argument("--no-force-trigger", dest="force_trigger", action="store_false")
+    p_ila.set_defaults(force_trigger=True)
+    p_ila.add_argument("--timeout-ms", type=parse_int, default=1000)
+    p_ila.add_argument("--samplerate", type=parse_int, default=ILA_DEFAULT_SAMPLE_RATE_HZ)
+    p_ila.add_argument("--out-prefix", default=None)
+    p_ila.add_argument("--full-depth", action="store_true")
+    p_ila.add_argument("--no-vcd", action="store_true")
+    p_ila.add_argument("--no-sr", action="store_true")
+    p_ila.add_argument("--no-dsl", action="store_true")
+    p_ila.add_argument("--dsl-converter", default=str(default_dsl_converter()))
+
     p_gpio = sub.add_parser("gpio-pulse")
     p_gpio.add_argument("--cycles", type=parse_int, default=64)
     p_gpio.add_argument("--delay-us", type=parse_int, default=10)
@@ -490,6 +824,39 @@ def main(argv=None):
             return 1
     elif args.cmd == "qspi-smoke":
         run_qspi_smoke(dev, args.clock, args.mode)
+    elif args.cmd == "ila-capture":
+        ctrl_config(dev, args.clock, args.mode)
+        prefix = normalize_output_prefix(args.out_prefix)
+        meta, words = ila_capture(
+            dev,
+            post_depth=args.post_depth,
+            trig_mask=args.trigger_mask,
+            trig_value=args.trigger_value,
+            force_trigger=args.force_trigger,
+            timeout_ms=args.timeout_ms,
+            full_depth=args.full_depth,
+        )
+        outputs = write_ila_artifacts(
+            prefix,
+            words,
+            sample_rate_hz=args.samplerate,
+            write_vcd=not args.no_vcd,
+            write_sr=not args.no_sr,
+            write_dsl=not args.no_dsl,
+            dsl_converter=args.dsl_converter,
+        )
+        print(
+            "ILA capture: "
+            f"samples={len(words)} "
+            f"status=0x{meta['status']:02x} "
+            f"trigger_addr=0x{meta['trigger_addr']:03x} "
+            f"trigger_index={meta['trigger_index']} "
+            f"final_wr_addr=0x{meta['final_wr_addr']:03x} "
+            f"wr_addr=0x{meta['wr_addr']:03x} "
+            f"sample_count={meta['sample_count']}"
+        )
+        for kind, path in outputs.items():
+            print(f"{kind}: {path}")
     elif args.cmd == "gpio-pulse":
         ctrl_gpio_test(dev, args.cycles, args.delay_us)
         print_status(ctrl_status(dev))

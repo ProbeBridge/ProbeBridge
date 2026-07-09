@@ -65,9 +65,23 @@ python tools\hbprobe_bulk.py stats
 
 The FPGA bridge uses GP-SPI3 pins:
 
-- CS `IO48`, SCK `IO47`, DQ0 `IO46`, DQ1 `IO45`
+- CS `IO48`, SCK `IO47`, DQ0/MOSI `IO46`, DQ1/MISO `IO36`, IRQ `IO33`
 - DQ2 `IO49` to FPGA pin 9 and external LA CH15
 - DQ3 `IO50` to FPGA pin 11 and external LA CH14
+
+The FPGA programming JTAG route is:
+
+- TCK `IO32`, TMS `IO27`, TDI `IO26`, TDO `IO23`
+
+The SPI ILA_SYS debug image can be captured through the same USB-to-SPI bridge:
+
+```powershell
+python tools\hbprobe_fpga_spi.py ila-capture --clock 1000000 --mode 0 --post-depth 8 --force-trigger --out-prefix capture\fpga_spi_ila
+python tools\hbprobe_fpga_spi.py ila-capture --clock 1000000 --mode 0 --post-depth 8 --trigger-mask 0x00020000 --trigger-value 0x00020000 --no-force-trigger --out-prefix capture\fpga_spi_ila_bus_rd
+```
+
+Each capture writes `.vcd`, `.sr`, and `.dsl` files. The `.dsl` file is produced
+with `skill\sr_to_dsview_fast.py` so DSView can open it directly.
 
 The EP0 vendor bridge keeps the legacy single-bit SPI transfer mode and adds a
 minimal QSPI mode where opcode/address stay on DQ0 and only the data phase uses

@@ -39,6 +39,18 @@ static const char *s_version = "0.2.0";
  * SWD_Transfer dedicated-IO timing kernel.
  */
 #define HBPROBE_DAP_FLASH_ATTR
+
+static inline bool hbprobe_dap_gpio_valid(gpio_num_t gpio)
+{
+    return (int)gpio >= 0 && gpio < GPIO_NUM_MAX;
+}
+
+static inline uint64_t hbprobe_dap_gpio_mask64(gpio_num_t gpio)
+{
+    const int index = (int)gpio;
+    return (index >= 0 && index < GPIO_NUM_MAX) ? (1ULL << (uint32_t)index) : 0ULL;
+}
+
 typedef enum {
     HBPROBE_SWD_SPI_FAST_SHAPE_NONE = 0,
     HBPROBE_SWD_SPI_FAST_SHAPE_TX8,
@@ -171,20 +183,33 @@ void hbprobe_dap_port_setup(void)
     gpio_config(&nreset_config);
     gpio_set_drive_capability(PIN_nRESET_GPIO, GPIO_DRIVE_CAP_1);
 
-    gpio_reset_pin(PIN_SWD_MARKER_GPIO);
-    gpio_reset_pin(PIN_SWD_STAGE_GPIO);
-    gpio_set_level(PIN_SWD_MARKER_GPIO, 0);
-    gpio_set_level(PIN_SWD_STAGE_GPIO, 0);
-    const gpio_config_t marker_config = {
-        .pin_bit_mask = BIT64(PIN_SWD_MARKER_GPIO) | BIT64(PIN_SWD_STAGE_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    gpio_config(&marker_config);
-    gpio_set_drive_capability(PIN_SWD_MARKER_GPIO, GPIO_DRIVE_CAP_3);
-    gpio_set_drive_capability(PIN_SWD_STAGE_GPIO, GPIO_DRIVE_CAP_3);
+    uint64_t marker_mask = 0;
+    if (hbprobe_dap_gpio_valid(PIN_SWD_MARKER_GPIO)) {
+        gpio_reset_pin(PIN_SWD_MARKER_GPIO);
+        gpio_set_level(PIN_SWD_MARKER_GPIO, 0);
+        marker_mask |= hbprobe_dap_gpio_mask64(PIN_SWD_MARKER_GPIO);
+    }
+    if (hbprobe_dap_gpio_valid(PIN_SWD_STAGE_GPIO)) {
+        gpio_reset_pin(PIN_SWD_STAGE_GPIO);
+        gpio_set_level(PIN_SWD_STAGE_GPIO, 0);
+        marker_mask |= hbprobe_dap_gpio_mask64(PIN_SWD_STAGE_GPIO);
+    }
+    if (marker_mask != 0) {
+        const gpio_config_t marker_config = {
+            .pin_bit_mask = marker_mask,
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        gpio_config(&marker_config);
+        if (hbprobe_dap_gpio_valid(PIN_SWD_MARKER_GPIO)) {
+            gpio_set_drive_capability(PIN_SWD_MARKER_GPIO, GPIO_DRIVE_CAP_3);
+        }
+        if (hbprobe_dap_gpio_valid(PIN_SWD_STAGE_GPIO)) {
+            gpio_set_drive_capability(PIN_SWD_STAGE_GPIO, GPIO_DRIVE_CAP_3);
+        }
+    }
     HBPROBE_SWD_MARKER_CLR();
     HBPROBE_SWD_STAGE_CLR();
 
@@ -214,8 +239,30 @@ void hbprobe_dap_jtag_connect_setup(void)
 {
     hbprobe_dap_port_setup();
 
+    gpio_reset_pin(PIN_JTAG_TCK_GPIO);
+    gpio_reset_pin(PIN_JTAG_TMS_GPIO);
     gpio_reset_pin(PIN_JTAG_TDI_GPIO);
     gpio_reset_pin(PIN_JTAG_TDO_GPIO);
+
+    const gpio_config_t tck_config = {
+        .pin_bit_mask = BIT64(PIN_JTAG_TCK_GPIO),
+        .mode = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&tck_config);
+    gpio_set_drive_capability(PIN_JTAG_TCK_GPIO, GPIO_DRIVE_CAP_3);
+
+    const gpio_config_t tms_config = {
+        .pin_bit_mask = BIT64(PIN_JTAG_TMS_GPIO),
+        .mode = GPIO_MODE_INPUT_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&tms_config);
+    gpio_set_drive_capability(PIN_JTAG_TMS_GPIO, GPIO_DRIVE_CAP_3);
 
     const gpio_config_t tdi_config = {
         .pin_bit_mask = BIT64(PIN_JTAG_TDI_GPIO),
@@ -236,6 +283,8 @@ void hbprobe_dap_jtag_connect_setup(void)
     };
     gpio_config(&tdo_config);
 
+    gpio_set_level(PIN_JTAG_TCK_GPIO, 1);
+    gpio_set_level(PIN_JTAG_TMS_GPIO, 1);
     gpio_set_level(PIN_JTAG_TDI_GPIO, 1);
 
     hbprobe_dedicated_io_set_enabled(false);
@@ -258,6 +307,8 @@ void hbprobe_dap_port_off(void)
 
     gpio_set_direction(PIN_SWCLK_GPIO, GPIO_MODE_INPUT);
     gpio_set_direction(PIN_SWDIO_GPIO, GPIO_MODE_INPUT);
+    gpio_set_direction(PIN_JTAG_TCK_GPIO, GPIO_MODE_INPUT);
+    gpio_set_direction(PIN_JTAG_TMS_GPIO, GPIO_MODE_INPUT);
     gpio_set_direction(PIN_JTAG_TDI_GPIO, GPIO_MODE_INPUT);
     gpio_set_direction(PIN_JTAG_TDO_GPIO, GPIO_MODE_INPUT);
     gpio_set_level(PIN_nRESET_GPIO, 1);

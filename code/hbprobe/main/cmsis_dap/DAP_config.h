@@ -43,12 +43,12 @@
 #define PIN_SWCLK_GPIO GPIO_NUM_42
 #define PIN_SWDIO_GPIO GPIO_NUM_43
 #define PIN_nRESET_GPIO GPIO_NUM_6
-#define PIN_SWD_MARKER_GPIO GPIO_NUM_32
-#define PIN_SWD_STAGE_GPIO GPIO_NUM_33
-#define PIN_JTAG_TCK_GPIO PIN_SWCLK_GPIO
-#define PIN_JTAG_TDI_GPIO GPIO_NUM_41
-#define PIN_JTAG_TDO_GPIO GPIO_NUM_40
-#define PIN_JTAG_TMS_GPIO PIN_SWDIO_GPIO
+#define PIN_SWD_MARKER_GPIO GPIO_NUM_NC
+#define PIN_SWD_STAGE_GPIO GPIO_NUM_NC
+#define PIN_JTAG_TCK_GPIO GPIO_NUM_32
+#define PIN_JTAG_TDI_GPIO GPIO_NUM_26
+#define PIN_JTAG_TDO_GPIO GPIO_NUM_23
+#define PIN_JTAG_TMS_GPIO GPIO_NUM_27
 #define PIN_SWCLK_MASK hbprobe_gpio_low_mask(PIN_SWCLK_GPIO)
 #define PIN_SWDIO_MASK hbprobe_gpio_low_mask(PIN_SWDIO_GPIO)
 #define PIN_nRESET_MASK hbprobe_gpio_low_mask(PIN_nRESET_GPIO)
@@ -56,8 +56,8 @@
 #define PIN_JTAG_TDI_MASK hbprobe_gpio_low_mask(PIN_JTAG_TDI_GPIO)
 #define PIN_JTAG_TDO_MASK hbprobe_gpio_low_mask(PIN_JTAG_TDO_GPIO)
 #define PIN_JTAG_TMS_MASK hbprobe_gpio_low_mask(PIN_JTAG_TMS_GPIO)
-#define PIN_SWD_MARKER_MASK (1UL << (PIN_SWD_MARKER_GPIO - 32))
-#define PIN_SWD_STAGE_MASK (1UL << (PIN_SWD_STAGE_GPIO - 32))
+#define PIN_SWD_MARKER_MASK 0UL
+#define PIN_SWD_STAGE_MASK 0UL
 
 void hbprobe_dap_port_setup(void);
 void hbprobe_dap_swd_connect_setup(void);
