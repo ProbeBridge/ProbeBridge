@@ -117,6 +117,12 @@ Two board captures were generated locally:
 - `code/hbprobe/capture/fpga_spi_ila_bus_rd_trigger_20260709_1131.sr`
 - `code/hbprobe/capture/fpga_spi_ila_bus_rd_trigger_20260709_1131.dsl`
 
+The same evidence files are mirrored into the tracked report artifact directory:
+
+```text
+report/artifacts/20260709_spi_ila/
+```
+
 The second capture used an internal trigger, not force-trigger:
 
 ```text
