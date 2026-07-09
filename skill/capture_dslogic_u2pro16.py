@@ -148,6 +148,45 @@ def main() -> int:
     parser.add_argument("--threshold", default="1.8", help="logic threshold voltage")
     parser.add_argument("--channel-mode", default="24", help="DSLogic channel mode id")
     parser.add_argument("--device-index", type=int, help="DSLogic device index")
+    parser.add_argument("--trigger", help="DSLogic trigger, e.g. CH8=f or 8=falling")
+    parser.add_argument("--trigger-pos", default="10", help="trigger position percent")
+    parser.add_argument(
+        "--decoder",
+        action="append",
+        default=[],
+        help="Embed a DSView/sigrok decoder preset in the .dsl file; repeatable.",
+    )
+    parser.add_argument(
+        "--map",
+        action="append",
+        default=[],
+        metavar="ROLE=CHANNEL",
+        help="Bind decoder role to capture channel index/name, e.g. clk=CH7.",
+    )
+    parser.add_argument(
+        "--decoder-option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override decoder option in the embedded .dsl decoder settings.",
+    )
+    parser.add_argument(
+        "--decoder-json",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Append raw DSView decoder JSON object or array to the .dsl file.",
+    )
+    parser.add_argument(
+        "--no-default-decoders",
+        action="store_true",
+        help="Do not auto-embed default decoder presets for known channel sets.",
+    )
+    parser.add_argument(
+        "--session-json",
+        metavar="FILE",
+        help="Embed raw DSView session JSON object in the .dsl file.",
+    )
     parser.add_argument("--keep-raw", action="store_true", help="keep intermediate raw file")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
@@ -176,17 +215,29 @@ def main() -> int:
     ]
     if args.device_index is not None:
         cmd.extend(["--device-index", str(args.device_index)])
+    if args.trigger:
+        cmd.extend(["--trigger", args.trigger])
+        cmd.extend(["--trigger-pos", str(args.trigger_pos)])
     if args.verbose:
         cmd.append("--verbose")
     subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
     sample_count = write_sigrok_sr_from_dslogic_raw(raw_path, sr_path, sample_rate_hz, channels)
     dsl_path = sr_path.with_suffix(".dsl")
-    subprocess.run(
-        [sys.executable, str(CONVERTER), str(sr_path), "-o", str(dsl_path), "--force"],
-        cwd=ROOT,
-        check=True,
-    )
+    convert_cmd = [sys.executable, str(CONVERTER), str(sr_path), "-o", str(dsl_path), "--force"]
+    for decoder in args.decoder:
+        convert_cmd.extend(["--decoder", decoder])
+    for mapping in args.map:
+        convert_cmd.extend(["--map", mapping])
+    for option in args.decoder_option:
+        convert_cmd.extend(["--decoder-option", option])
+    for decoder_json in args.decoder_json:
+        convert_cmd.extend(["--decoder-json", decoder_json])
+    if args.no_default_decoders:
+        convert_cmd.append("--no-default-decoders")
+    if args.session_json:
+        convert_cmd.extend(["--session-json", args.session_json])
+    subprocess.run(convert_cmd, cwd=ROOT, check=True)
     if not args.keep_raw:
         raw_path.unlink(missing_ok=True)
     print(f"dslogic-capture: samples={sample_count} sr={sr_path} dsl={dsl_path}")

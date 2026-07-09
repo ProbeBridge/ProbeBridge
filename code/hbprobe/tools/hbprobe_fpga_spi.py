@@ -25,6 +25,11 @@ REQ_FPGA_SPI_GPIO_TEST = 0x94
 REQ_FPGA_SPI_GPIO_SET = 0x95
 
 MAX_XFER_BYTES = 64
+XFER_F_RAW = 0x00000000
+XFER_F_QSPI_QUAD_WRITE = 0x00000001
+XFER_F_QSPI_QUAD_READ = 0x00000002
+XFER_F_SPI_WRITE = 0x00000003
+XFER_F_SPI_READ = 0x00000004
 
 STATUS_BASE_FMT = "<IHHIi" + ("I" * 15)
 STATUS_EXT_FMT = "<IHHIi" + ("I" * 23)
@@ -64,7 +69,13 @@ def parse_byte(value):
 
 def parse_hex_bytes(items):
     if len(items) == 1:
-        compact = items[0].replace("_", "").replace("-", "").replace(":", "")
+        compact = (
+            items[0]
+            .replace("_", "")
+            .replace("-", "")
+            .replace(":", "")
+            .replace(" ", "")
+        )
         if compact.startswith("0x"):
             compact = compact[2:]
         if len(compact) > 2:
@@ -154,7 +165,7 @@ def ctrl_gpio_set(dev, levels):
     dev.ctrl_transfer(
         CTRL_OUT,
         REQ_FPGA_SPI_GPIO_SET,
-        levels & 0x7,
+        levels & 0x67,
         0,
         None,
     )
@@ -181,29 +192,124 @@ def ctrl_xfer(dev, tx, rx_len=None, flags=0):
 
 
 def spi_reg_read8(dev, addr):
-    tx = bytes((
-        0x03,
-        (addr >> 24) & 0xFF,
-        (addr >> 16) & 0xFF,
-        (addr >> 8) & 0xFF,
-        addr & 0xFF,
-        0x00,
-    ))
-    result = ctrl_xfer(dev, tx, rx_len=len(tx))
-    value = result["data"][5] if len(result["data"]) >= 6 else 0
+    result = ctrl_xfer(
+        dev,
+        qspi_header(0x03, addr),
+        rx_len=1,
+        flags=XFER_F_SPI_READ,
+    )
+    value = result["data"][0] if len(result["data"]) >= 1 else 0
     return result, value
 
 
 def spi_reg_write8(dev, addr, value):
-    tx = bytes((
-        0x02,
+    return ctrl_xfer(
+        dev,
+        qspi_header(0x02, addr) + bytes((value & 0xFF,)),
+        rx_len=0,
+        flags=XFER_F_SPI_WRITE,
+    )
+
+
+def qspi_header(opcode, addr):
+    return bytes((
+        opcode & 0xFF,
         (addr >> 24) & 0xFF,
         (addr >> 16) & 0xFF,
         (addr >> 8) & 0xFF,
         addr & 0xFF,
-        value & 0xFF,
     ))
-    return ctrl_xfer(dev, tx, rx_len=0)
+
+
+def qspi_quad_write(dev, addr, data, opcode=0x32):
+    data = bytes(data)
+    if len(data) > MAX_XFER_BYTES - 5:
+        raise ValueError(f"quad write payload must be <= {MAX_XFER_BYTES - 5} bytes")
+    return ctrl_xfer(
+        dev,
+        qspi_header(opcode, addr) + data,
+        rx_len=0,
+        flags=XFER_F_QSPI_QUAD_WRITE,
+    )
+
+
+def qspi_quad_read(dev, addr, length, opcode=0x6B):
+    if length <= 0 or length > MAX_XFER_BYTES:
+        raise ValueError(f"quad read length must be 1..{MAX_XFER_BYTES} bytes")
+    return ctrl_xfer(
+        dev,
+        qspi_header(opcode, addr),
+        rx_len=length,
+        flags=XFER_F_QSPI_QUAD_READ,
+    )
+
+
+def require_result_ok(result, label):
+    if result["error"] != 0:
+        print_result(result)
+        raise RuntimeError(f"{label} failed with device error {result['error']}")
+
+
+def require_equal(actual, expected, label):
+    if actual != expected:
+        raise RuntimeError(f"{label}: expected 0x{expected:x}, got 0x{actual:x}")
+    print(f"PASS {label}: 0x{actual:x}")
+
+
+def run_qspi_smoke(dev, clock_hz, mode):
+    ctrl_config(dev, clock_hz, mode)
+    print_status(ctrl_status(dev))
+
+    result, value = spi_reg_read8(dev, 0x00)
+    require_result_ok(result, "legacy id read")
+    require_equal(value, 0xA7, "legacy id")
+
+    result, value = spi_reg_read8(dev, 0x01)
+    require_result_ok(result, "legacy version read")
+    require_equal(value, 0x20, "legacy version")
+
+    result = spi_reg_write8(dev, 0x02, 0xC3)
+    require_result_ok(result, "legacy scratch write")
+    result, value = spi_reg_read8(dev, 0x02)
+    require_result_ok(result, "legacy scratch readback")
+    require_equal(value, 0xC3, "legacy scratch")
+
+    pattern = bytes.fromhex("de ad be ef 01 23 45 67")
+    result = qspi_quad_write(dev, 0x80, pattern)
+    require_result_ok(result, "quad scratch write")
+    result = qspi_quad_read(dev, 0x80, len(pattern))
+    require_result_ok(result, "quad scratch read")
+    if result["data"] != pattern:
+        raise RuntimeError(
+            f"quad scratch mismatch: expected {pattern.hex(' ')}, "
+            f"got {result['data'].hex(' ')}"
+        )
+    print(f"PASS quad scratch: {result['data'].hex(' ')}")
+
+    for addr, value in ((0x2C, 0x04), (0x2D, 0x00), (0x20, 0x01)):
+        require_result_ok(spi_reg_write8(dev, addr, value), f"legacy write 0x{addr:02x}")
+    result, value = spi_reg_read8(dev, 0x21)
+    require_result_ok(result, "ila armed status read")
+    require_equal(value, 0x08, "ila armed status")
+
+    require_result_ok(spi_reg_write8(dev, 0x20, 0x08), "ila force trigger")
+    result, value = spi_reg_read8(dev, 0x21)
+    require_result_ok(result, "ila done status read")
+    require_equal(value, 0x30, "ila done status")
+
+    result, trig_lo = spi_reg_read8(dev, 0x36)
+    require_result_ok(result, "trigger addr lo")
+    result, trig_hi = spi_reg_read8(dev, 0x37)
+    require_result_ok(result, "trigger addr hi")
+    trigger_addr = ((trig_hi << 8) | trig_lo) & 0x1FF
+    require_result_ok(spi_reg_write8(dev, 0x30, trigger_addr & 0xFF), "read addr lo")
+    require_result_ok(spi_reg_write8(dev, 0x31, (trigger_addr >> 8) & 0x01), "read addr hi")
+    result = qspi_quad_read(dev, 0x32, 4)
+    require_result_ok(result, "quad ila word read")
+    word = int.from_bytes(result["data"], "little")
+    if (word & 0xFFFF) != 0x0820 or ((word >> 19) & 1) != 1:
+        raise RuntimeError(f"ILA word mismatch: 0x{word:08x}")
+    print(f"PASS quad ila word: 0x{word:08x} trigger_addr=0x{trigger_addr:03x}")
 
 
 def print_status(status):
@@ -225,17 +331,20 @@ def print_status(status):
         "p4 pins: "
         f"CS=IO{status['cs_gpio']} "
         f"SCK=IO{status['sck_gpio']} "
-        f"MOSI=IO{status['mosi_gpio']} "
-        f"MISO=IO{status['miso_gpio']} "
+        f"DQ0=IO{status['mosi_gpio']} "
+        f"DQ1=IO{status['miso_gpio']} "
+        "DQ2=IO49 "
+        "DQ3=IO50 "
         f"IRQ=IO{status['irq_gpio']}"
     )
-    print("DSLogic: CH4=IO44/IRQ CH5=IO45/MISO CH6=IO46/MOSI CH7=IO47/SCK CH8=IO48/CS")
+    print("QSPI LA: DQ2=IO49/external CH15 DQ3=IO50/external CH14")
     if "pin_levels" in status:
         def bits(value):
             return (
                 f"cs={value & 1} sck={(value >> 1) & 1} "
-                f"mosi={(value >> 2) & 1} miso={(value >> 3) & 1} "
-                f"irq={(value >> 4) & 1}"
+                f"dq0={(value >> 2) & 1} dq1={(value >> 3) & 1} "
+                f"irq={(value >> 4) & 1} "
+                f"dq2={(value >> 5) & 1} dq3={(value >> 6) & 1}"
             )
         print(
             "debug: "
@@ -263,7 +372,7 @@ def print_result(result):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="HBProbe FPGA transparent USB-to-SPI bridge"
+        description="HBProbe FPGA transparent USB-to-SPI/QSPI bridge"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -287,6 +396,20 @@ def main(argv=None):
     p_write.add_argument("value", type=parse_int)
     p_write.add_argument("--no-readback", action="store_true")
 
+    p_qread = sub.add_parser("qread")
+    p_qread.add_argument("addr", type=parse_int)
+    p_qread.add_argument("length", type=parse_int)
+    p_qread.add_argument("--opcode", type=parse_int, default=0x6B)
+
+    p_qwrite = sub.add_parser("qwrite")
+    p_qwrite.add_argument("addr", type=parse_int)
+    p_qwrite.add_argument("data", nargs="+", help="bytes, e.g. 'de ad be ef'")
+    p_qwrite.add_argument("--opcode", type=parse_int, default=0x32)
+
+    p_smoke = sub.add_parser("qspi-smoke")
+    p_smoke.add_argument("--clock", type=parse_int, default=1_000_000)
+    p_smoke.add_argument("--mode", type=parse_int, default=0)
+
     p_gpio = sub.add_parser("gpio-pulse")
     p_gpio.add_argument("--cycles", type=parse_int, default=64)
     p_gpio.add_argument("--delay-us", type=parse_int, default=10)
@@ -295,6 +418,8 @@ def main(argv=None):
     p_gpio_set.add_argument("--cs", type=parse_int, choices=(0, 1), required=True)
     p_gpio_set.add_argument("--sck", type=parse_int, choices=(0, 1), default=0)
     p_gpio_set.add_argument("--mosi", type=parse_int, choices=(0, 1), default=0)
+    p_gpio_set.add_argument("--dq2", type=parse_int, choices=(0, 1), default=0)
+    p_gpio_set.add_argument("--dq3", type=parse_int, choices=(0, 1), default=0)
 
     args = parser.parse_args(argv)
     dev = find_device()
@@ -344,11 +469,38 @@ def main(argv=None):
             )
             if read_result["error"] != 0:
                 return 1
+    elif args.cmd == "qread":
+        result = qspi_quad_read(dev, args.addr, args.length, args.opcode)
+        print_result(result)
+        print(
+            f"qread addr=0x{args.addr & 0xFFFFFFFF:08x} "
+            f"len={args.length} data={result['data'].hex(' ')}"
+        )
+        if result["error"] != 0:
+            return 1
+    elif args.cmd == "qwrite":
+        data = parse_hex_bytes(args.data)
+        result = qspi_quad_write(dev, args.addr, data, args.opcode)
+        print_result(result)
+        print(
+            f"qwrite addr=0x{args.addr & 0xFFFFFFFF:08x} "
+            f"len={len(data)} data={data.hex(' ')}"
+        )
+        if result["error"] != 0:
+            return 1
+    elif args.cmd == "qspi-smoke":
+        run_qspi_smoke(dev, args.clock, args.mode)
     elif args.cmd == "gpio-pulse":
         ctrl_gpio_test(dev, args.cycles, args.delay_us)
         print_status(ctrl_status(dev))
     elif args.cmd == "gpio-set":
-        levels = (args.cs & 1) | ((args.sck & 1) << 1) | ((args.mosi & 1) << 2)
+        levels = (
+            (args.cs & 1)
+            | ((args.sck & 1) << 1)
+            | ((args.mosi & 1) << 2)
+            | ((args.dq2 & 1) << 5)
+            | ((args.dq3 & 1) << 6)
+        )
         ctrl_gpio_set(dev, levels)
         print_status(ctrl_status(dev))
     return 0

@@ -56,6 +56,8 @@ static void usage(const char *argv0)
     printf("  --device-index N       Override device index; otherwise first DSLogic device is used\n");
     printf("  --threshold V          Optional threshold voltage, e.g. 1.8\n");
     printf("  --wait-upload 0|1      Optional wait-upload config\n");
+    printf("  --trigger SPEC         Optional trigger, e.g. CH8=f or 8=falling\n");
+    printf("  --trigger-pos PCT      Optional trigger position percent, default 10\n");
     printf("  --verbose              Print event/datafeed progress\n");
 }
 
@@ -128,6 +130,62 @@ static bool parse_channels(const char *text, bool enabled[64], int *max_index)
 
     g_free(copy);
     return ok && *max_index >= 0;
+}
+
+static bool parse_trigger_spec(const char *text, int *channel, char *trigger0, char *trigger1)
+{
+    char *copy = g_strdup(text);
+    char *sep = strchr(copy, '=');
+    if (sep == NULL) {
+        sep = strchr(copy, ':');
+    }
+    if (sep == NULL) {
+        g_free(copy);
+        return false;
+    }
+
+    *sep = '\0';
+    char *ch_text = g_strstrip(copy);
+    char *edge_text = g_strstrip(sep + 1);
+    if (g_ascii_strncasecmp(ch_text, "CH", 2) == 0) {
+        ch_text += 2;
+    }
+
+    char *end = NULL;
+    long ch = strtol(ch_text, &end, 0);
+    if (end == ch_text || *end != '\0' || ch < 0 || ch >= 64) {
+        g_free(copy);
+        return false;
+    }
+
+    char edge = 'X';
+    if (g_ascii_strcasecmp(edge_text, "f") == 0 ||
+        g_ascii_strcasecmp(edge_text, "fall") == 0 ||
+        g_ascii_strcasecmp(edge_text, "falling") == 0) {
+        edge = 'F';
+    } else if (g_ascii_strcasecmp(edge_text, "r") == 0 ||
+               g_ascii_strcasecmp(edge_text, "rise") == 0 ||
+               g_ascii_strcasecmp(edge_text, "rising") == 0) {
+        edge = 'R';
+    } else if (strcmp(edge_text, "1") == 0 ||
+               g_ascii_strcasecmp(edge_text, "high") == 0) {
+        edge = '1';
+    } else if (strcmp(edge_text, "0") == 0 ||
+               g_ascii_strcasecmp(edge_text, "low") == 0) {
+        edge = '0';
+    } else if (g_ascii_strcasecmp(edge_text, "c") == 0 ||
+               g_ascii_strcasecmp(edge_text, "change") == 0) {
+        edge = 'C';
+    } else {
+        g_free(copy);
+        return false;
+    }
+
+    *channel = (int)ch;
+    *trigger0 = edge;
+    *trigger1 = 'X';
+    g_free(copy);
+    return true;
 }
 
 static void on_signal(int signo)
@@ -271,6 +329,10 @@ int main(int argc, char **argv)
     int wait_upload = -1;
     int channel_mode = 23; /* DSLogic U2Pro16: DSL_BUFFER500x16 */
     int device_index = -1;
+    int trigger_channel = -1;
+    int trigger_pos = 10;
+    char trigger0 = 'X';
+    char trigger1 = 'X';
     bool scan_only = false;
     bool verbose = false;
 
@@ -300,6 +362,13 @@ int main(int argc, char **argv)
             threshold = strtod(argv[++i], NULL);
         } else if (strcmp(argv[i], "--wait-upload") == 0 && i + 1 < argc) {
             wait_upload = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--trigger") == 0 && i + 1 < argc) {
+            if (!parse_trigger_spec(argv[++i], &trigger_channel, &trigger0, &trigger1)) {
+                fprintf(stderr, "invalid --trigger value; expected CH8=f, 8=falling, CH8=r, CH8=0, CH8=1, or CH8=c\n");
+                return 2;
+            }
+        } else if (strcmp(argv[i], "--trigger-pos") == 0 && i + 1 < argc) {
+            trigger_pos = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--channel-mode") == 0 && i + 1 < argc) {
             channel_mode = atoi(argv[++i]);
         } else {
@@ -327,6 +396,17 @@ int main(int argc, char **argv)
     if (!parse_channels(channels_text, channels_enabled, &max_channel)) {
         fprintf(stderr, "invalid --channels value: %s\n", channels_text);
         return 2;
+    }
+    if (trigger_channel >= 0) {
+        if (trigger_channel > max_channel || !channels_enabled[trigger_channel]) {
+            fprintf(stderr, "trigger channel CH%d is not enabled by --channels %s\n",
+                    trigger_channel, channels_text);
+            return 2;
+        }
+        if (trigger_pos < 0 || trigger_pos > 100) {
+            fprintf(stderr, "--trigger-pos must be 0..100\n");
+            return 2;
+        }
     }
 
     ds_set_firmware_resource_dir(res_dir);
@@ -431,6 +511,39 @@ int main(int argc, char **argv)
             fprintf(stderr, "set wait-upload failed: %s\n", sr_error_name(ret));
             exit_code = 1;
             goto out;
+        }
+    }
+
+    ret = ds_trigger_reset();
+    if (ret != SR_OK) {
+        fprintf(stderr, "reset trigger failed: %s\n", sr_error_name(ret));
+        exit_code = 1;
+        goto out;
+    }
+    if (trigger_channel >= 0) {
+        ret = ds_trigger_set_pos((uint16_t)trigger_pos);
+        if (ret != SR_OK) {
+            fprintf(stderr, "set trigger position failed: %s\n", sr_error_name(ret));
+            exit_code = 1;
+            goto out;
+        }
+        ret = ds_trigger_probe_set((uint16_t)trigger_channel,
+                                   (unsigned char)trigger0,
+                                   (unsigned char)trigger1);
+        if (ret != SR_OK) {
+            fprintf(stderr, "set trigger CH%d=%c failed: %s\n",
+                    trigger_channel, trigger0, sr_error_name(ret));
+            exit_code = 1;
+            goto out;
+        }
+        ret = ds_trigger_set_en(1);
+        if (ret != SR_OK) {
+            fprintf(stderr, "enable trigger failed: %s\n", sr_error_name(ret));
+            exit_code = 1;
+            goto out;
+        }
+        if (verbose) {
+            printf("trigger: CH%d=%c pos=%d%%\n", trigger_channel, trigger0, trigger_pos);
         }
     }
 

@@ -15,9 +15,10 @@ Decoder presets can be embedded, for example:
   python3 skill/sr_to_dsview_fast.py capture.sr --decoder swd \
     --map swclk=CH9 --map swdio=CH8 --force
 
-By default, captures that contain CH8 and CH9 get the SWD decoder preset
-embedded as swdio=CH8 and swclk=CH9, so opening the .dsl in DSView can decode
-SWD immediately.
+By default, captures that contain CH5/CH6/CH7/CH8 get the QSPI command-phase
+SPI decoder preset embedded as dq1=CH5, dq0=CH6, sck=CH7 and cs=CH8. Captures
+that contain CH8 and CH9 get the SWD decoder preset embedded as swdio=CH8 and
+swclk=CH9.
 """
 
 from __future__ import annotations
@@ -35,6 +36,18 @@ from pathlib import Path
 DECODER_CONFIG_VERSION = 2
 
 
+SPI_SHOW = {
+    "1:spi": True,
+    "1:spi: MISO bits": False,
+    "1:spi: MISO data": True,
+    "1:spi: MISO transfer": True,
+    "1:spi: MOSI bits": False,
+    "1:spi: MOSI data": True,
+    "1:spi: MOSI transfer": True,
+    "1:spi: Other": True,
+}
+
+
 DECODER_PRESETS = {
     "swd": {
         "id": "swd",
@@ -45,7 +58,7 @@ DECODER_PRESETS = {
         "options": {"strict_start": "no"},
     },
     "spi": {
-        "id": "0:spi",
+        "id": "1:spi",
         "label": "SPI",
         "required": ("clk",),
         "optional": ("miso", "mosi", "cs"),
@@ -56,7 +69,30 @@ DECODER_PRESETS = {
             "cpha": 0,
             "bitorder": "msb-first",
             "wordsize": 8,
+            "frame": "yes",
         },
+        "show": SPI_SHOW,
+    },
+    "qspi": {
+        "id": "1:spi",
+        "label": "QSPI CMD",
+        "required": ("clk", "mosi", "cs"),
+        "optional": ("miso",),
+        "defaults": {
+            "clk": ("CH7", 3),
+            "mosi": ("CH6", 2),
+            "miso": ("CH5", 1),
+            "cs": ("CH8", 4),
+        },
+        "options": {
+            "cs_polarity": "active-low",
+            "cpol": 0,
+            "cpha": 0,
+            "bitorder": "msb-first",
+            "wordsize": 8,
+            "frame": "yes",
+        },
+        "show": SPI_SHOW,
     },
     "i2c": {
         "id": "0:i2c",
@@ -243,6 +279,7 @@ def make_decoder_config(
         options[key] = parse_option_value(value)
 
     decoder_id = preset["id"]
+    show = dict(preset.get("show", {decoder_id: True}))
     return {
         "id": decoder_id,
         "channel": channels,
@@ -251,7 +288,7 @@ def make_decoder_config(
         "label": preset["label"],
         "stacked decoders": [],
         "view_index": view_index,
-        "show": {decoder_id: True},
+        "show": show,
     }
 
 
@@ -440,7 +477,9 @@ def convert(
         active_decoder_presets = list(decoder_presets)
         if default_decoders and not active_decoder_presets and not decoder_json_paths:
             channel_name_set = set(channel_names)
-            if {"CH8", "CH9"}.issubset(channel_name_set):
+            if {"CH5", "CH6", "CH7", "CH8"}.issubset(channel_name_set):
+                active_decoder_presets.append("qspi")
+            elif {"CH8", "CH9"}.issubset(channel_name_set):
                 active_decoder_presets.append("swd")
         decoders = make_decoders_json(
             active_decoder_presets,
@@ -503,7 +542,7 @@ def main() -> int:
     parser.add_argument(
         "--no-default-decoders",
         action="store_true",
-        help="Do not auto-embed the default SWD decoder when CH8/CH9 are present.",
+        help="Do not auto-embed default decoder presets for known channel sets.",
     )
     parser.add_argument(
         "--session-json",

@@ -61,6 +61,26 @@ python tools\hbprobe_bulk.py echo -t 10 -s 65536
 python tools\hbprobe_bulk.py stats
 ```
 
+## FPGA SPI/QSPI Bridge
+
+The FPGA bridge uses GP-SPI3 pins:
+
+- CS `IO48`, SCK `IO47`, DQ0 `IO46`, DQ1 `IO45`
+- DQ2 `IO49` to FPGA pin 9 and external LA CH15
+- DQ3 `IO50` to FPGA pin 11 and external LA CH14
+
+The EP0 vendor bridge keeps the legacy single-bit SPI transfer mode and adds a
+minimal QSPI mode where opcode/address stay on DQ0 and only the data phase uses
+DQ0..DQ3. For the current FPGA QSPI ILA_SYS build:
+
+```powershell
+python tools\hbprobe_fpga_spi.py config --clock 1000000
+python tools\hbprobe_fpga_spi.py read 0x00
+python tools\hbprobe_fpga_spi.py qwrite 0x80 "de ad be ef 01 23 45 67"
+python tools\hbprobe_fpga_spi.py qread 0x80 8
+python tools\hbprobe_fpga_spi.py qspi-smoke --clock 1000000
+```
+
 `out` measures PC-to-P4 bulk OUT sink throughput. `in` measures P4-to-PC bulk IN
 source throughput on the DAP endpoint `0x81`. `bridgeout` writes both Bridge
 OUT endpoints `0x02` and `0x07` concurrently; `bridgeout1` keeps the old

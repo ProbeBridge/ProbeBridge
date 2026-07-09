@@ -228,6 +228,12 @@ typedef struct __attribute__((packed)) {
 
 #define HBPROBE_FPGA_SPI_STATUS_MAGIC 0x46535049u
 #define HBPROBE_FPGA_SPI_MAX_XFER_BYTES 64U
+#define HBPROBE_FPGA_SPI_XFER_F_KIND_MASK        0x0000000fu
+#define HBPROBE_FPGA_SPI_XFER_F_RAW              0x00000000u
+#define HBPROBE_FPGA_SPI_XFER_F_QSPI_QUAD_WRITE  0x00000001u
+#define HBPROBE_FPGA_SPI_XFER_F_QSPI_QUAD_READ   0x00000002u
+#define HBPROBE_FPGA_SPI_XFER_F_SPI_WRITE        0x00000003u
+#define HBPROBE_FPGA_SPI_XFER_F_SPI_READ         0x00000004u
 
 typedef struct __attribute__((packed)) {
     uint16_t tx_len;
