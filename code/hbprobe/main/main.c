@@ -29,6 +29,9 @@
 #include "DAP_queue.h"
 #include "DAP.h"
 #include "hb_la_chmajor_bench.h"
+#if HBPROBE_ENABLE_CSI_RX_SMOKE
+#include "hbprobe_csi_rx_smoke.h"
+#endif
 #include "hbprobe_dap.h"
 #include "hbprobe_fpga_spi.h"
 #include "hbprobe_gowin_prog.h"
@@ -3901,6 +3904,14 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_FPGA_SPI_GPIO_TEST:
     case HBPROBE_REQ_FPGA_SPI_GPIO_SET:
         return hbprobe_fpga_spi_control_xfer_cb(rhport, stage, request);
+#if HBPROBE_ENABLE_CSI_RX_SMOKE
+    case HBPROBE_REQ_CSI_RX_SMOKE_CONFIG:
+    case HBPROBE_REQ_CSI_RX_SMOKE_START:
+    case HBPROBE_REQ_CSI_RX_SMOKE_STOP:
+    case HBPROBE_REQ_CSI_RX_SMOKE_STATUS:
+    case HBPROBE_REQ_CSI_RX_SMOKE_PHY_DEBUG:
+        return hbprobe_csi_rx_smoke_control_xfer_cb(rhport, stage, request);
+#endif
     default:
         break;
     }

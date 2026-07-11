@@ -1,3 +1,10 @@
+option(HBPROBE_ENABLE_CSI_RX_SMOKE "Enable isolated ESP32-P4 MIPI CSI RX smoke path" OFF)
+
+set(HBPROBE_OPTIONAL_SRCS "")
+if(HBPROBE_ENABLE_CSI_RX_SMOKE)
+    list(APPEND HBPROBE_OPTIONAL_SRCS "hbprobe_csi_rx_smoke.c")
+endif()
+
 idf_component_register(
     SRCS
         "main.c"
@@ -21,9 +28,14 @@ idf_component_register(
         "cmsis_dap/SW_DP.c"
         "cmsis_dap/JTAG_DP.c"
         "cmsis_dap/DAP_vendor_stub.c"
+        ${HBPROBE_OPTIONAL_SRCS}
     INCLUDE_DIRS "." "cmsis_dap"
     REQUIRES esp_driver_bitscrambler esp_driver_dma esp_driver_gpio esp_driver_ledc esp_driver_parlio esp_driver_rmt esp_driver_spi esp_driver_uart esp_hw_support esp_mm esp_timer
 )
+
+if(HBPROBE_ENABLE_CSI_RX_SMOKE)
+    idf_component_optional_requires(PRIVATE esp_driver_cam)
+endif()
 
 set(HB_LA_PINMAP "" CACHE STRING "LA RX pin map: auto, windows, or macos")
 option(HBPROBE_ENABLE_PARLIO_RX "Enable LA PARLIO RX product/debug capture paths" OFF)
@@ -31,6 +43,12 @@ if(HBPROBE_ENABLE_PARLIO_RX)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE HBPROBE_ENABLE_PARLIO_RX=1)
 else()
     target_compile_definitions(${COMPONENT_LIB} PRIVATE HBPROBE_ENABLE_PARLIO_RX=0)
+endif()
+
+if(HBPROBE_ENABLE_CSI_RX_SMOKE)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HBPROBE_ENABLE_CSI_RX_SMOKE=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HBPROBE_ENABLE_CSI_RX_SMOKE=0)
 endif()
 
 if(HB_LA_PINMAP STREQUAL "windows")

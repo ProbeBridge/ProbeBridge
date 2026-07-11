@@ -136,6 +136,11 @@
 #define HBPROBE_REQ_FPGA_SPI_RESULT                  0x93
 #define HBPROBE_REQ_FPGA_SPI_GPIO_TEST               0x94
 #define HBPROBE_REQ_FPGA_SPI_GPIO_SET                0x95
+#define HBPROBE_REQ_CSI_RX_SMOKE_CONFIG              0xA0
+#define HBPROBE_REQ_CSI_RX_SMOKE_START               0xA1
+#define HBPROBE_REQ_CSI_RX_SMOKE_STOP                0xA2
+#define HBPROBE_REQ_CSI_RX_SMOKE_STATUS              0xA3
+#define HBPROBE_REQ_CSI_RX_SMOKE_PHY_DEBUG           0xA4
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -255,6 +260,77 @@ typedef struct __attribute__((packed)) {
 } hbprobe_fpga_spi_xfer_result_t;
 
 #define HBPROBE_FPGA_SPI_RESULT_MAGIC 0x46535052u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t enabled;
+    uint32_t active;
+    int32_t last_error;
+    uint32_t ctlr_id;
+    uint32_t lane_bit_rate_mbps;
+    uint32_t data_lane_num;
+    uint32_t h_res;
+    uint32_t v_res;
+    uint32_t frame_bytes;
+    uint32_t timeout_ms;
+    uint32_t queue_items;
+    uint32_t start_count;
+    uint32_t stop_count;
+    uint32_t completed_count;
+    uint32_t timeout_count;
+    uint32_t error_count;
+    uint32_t new_trans_count;
+    uint32_t trans_done_count;
+    uint32_t last_received_size;
+    uint32_t checksum;
+    uint32_t first_word;
+    uint32_t elapsed_us;
+    uint32_t ldo_acquired;
+    uint32_t ldo_channel;
+    uint32_t ldo_voltage_mv;
+    uint32_t alloc_bytes;
+    uint32_t psram_free_bytes;
+    uint32_t psram_largest_free_block;
+    uint32_t internal_free_bytes;
+    uint32_t internal_largest_free_block;
+    uint32_t csi_host_version;
+    uint32_t csi_host_n_lanes;
+    uint32_t csi_host_phy_rx;
+    uint32_t csi_host_phy_stopstate;
+    uint32_t csi_host_int_st_main;
+    uint32_t csi_host_int_st_phy_fatal;
+    uint32_t csi_host_int_st_pkt_fatal;
+    uint32_t csi_host_int_st_phy;
+    uint32_t csi_host_int_st_bndry_frame_fatal;
+    uint32_t csi_host_int_st_seq_frame_fatal;
+    uint32_t csi_host_int_st_crc_frame_fatal;
+    uint32_t csi_host_int_st_pld_crc_fatal;
+    uint32_t csi_host_int_st_data_id;
+    uint32_t csi_host_int_st_ecc_corrected;
+    uint32_t csi_brg_csi_en;
+    uint32_t csi_brg_frame_cfg;
+    uint32_t csi_brg_int_raw;
+    uint32_t csi_brg_int_st;
+    uint32_t csi_brg_buf_flow_ctl;
+    uint32_t csi_brg_dma_req_cfg;
+    uint32_t csi_brg_dmablk_size;
+    uint32_t csi_host_csi2_resetn;
+    uint32_t csi_host_phy_shutdownz;
+    uint32_t csi_host_dphy_rstz;
+    uint32_t csi_host_phy_test_ctrl0;
+    uint32_t csi_host_phy_test_ctrl1;
+    uint32_t csi_host_phy_test44_dout;
+    uint32_t csi_host_phy_test44_hsfreq;
+    uint32_t csi_phy_hsfreq_trm;
+    uint32_t csi_phy_hsfreq_override_valid;
+    uint32_t csi_phy_hsfreq_override;
+    uint32_t csi_phy_hsfreq_applied;
+    uint32_t csi_brg_host_ctrl;
+} hbprobe_csi_rx_smoke_status_t;
+
+#define HBPROBE_CSI_RX_SMOKE_STATUS_MAGIC 0x43534952u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

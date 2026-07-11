@@ -11,10 +11,15 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #define HBPROBE_FPGA_SPI_HOST SPI3_HOST
 #define HBPROBE_FPGA_SPI_DEFAULT_CLOCK_HZ 1000000U
 #define HBPROBE_FPGA_SPI_MAX_CLOCK_HZ 40000000U
+#define HBPROBE_FPGA_SPI_USB_XFER_TIMEOUT_MS 500U
+#define HBPROBE_FPGA_SPI_WORKER_STACK_WORDS 4096
+#define HBPROBE_FPGA_SPI_WORKER_PRIORITY 14
+#define HBPROBE_FPGA_SPI_WORKER_CORE 1
 
 static const char *TAG = "hbprobe_fpga_spi";
 
@@ -38,6 +43,16 @@ static uint32_t s_fpga_spi_gpio_test_cycles;
 static uint32_t s_fpga_spi_gpio_test_last_levels;
 static hbprobe_fpga_spi_xfer_request_t s_xfer_req;
 static hbprobe_fpga_spi_xfer_result_t s_last_result;
+static SemaphoreHandle_t s_fpga_spi_worker_req_sem;
+static SemaphoreHandle_t s_fpga_spi_worker_done_sem;
+static TaskHandle_t s_fpga_spi_worker_task;
+static volatile bool s_fpga_spi_worker_busy;
+static hbprobe_fpga_spi_xfer_request_t s_fpga_spi_worker_req;
+static uint8_t s_fpga_spi_worker_rx[HBPROBE_FPGA_SPI_MAX_XFER_BYTES];
+static esp_err_t s_fpga_spi_worker_ret = ESP_OK;
+static uint32_t s_fpga_spi_worker_timeout_count;
+static uint32_t s_fpga_spi_worker_busy_reject_count;
+static volatile uint32_t s_fpga_spi_worker_stage;
 
 static uint32_t hbprobe_fpga_spi_pin_levels(void)
 {
@@ -374,7 +389,7 @@ esp_err_t hbprobe_fpga_spi_transfer(const uint8_t *tx, size_t tx_len,
             memcpy(tx_buf, tx, tx_len);
         }
         s_fpga_spi_last_pre_levels = hbprobe_fpga_spi_pin_levels();
-        ESP_LOGI(TAG, "xfer start tx_len=%u rx_len=%u first=%02x %02x %02x %02x levels=0x%02" PRIx32,
+        ESP_LOGD(TAG, "xfer start tx_len=%u rx_len=%u first=%02x %02x %02x %02x levels=0x%02" PRIx32,
                  (unsigned)tx_len, (unsigned)rx_len, tx_buf[0], tx_buf[1],
                  tx_buf[2], tx_buf[3], s_fpga_spi_last_pre_levels);
 
@@ -400,7 +415,7 @@ esp_err_t hbprobe_fpga_spi_transfer(const uint8_t *tx, size_t tx_len,
             s_fpga_spi_last_tx_len = (uint32_t)tx_len;
             s_fpga_spi_last_rx_len = (uint32_t)rx_len;
         }
-        ESP_LOGI(TAG, "xfer done ret=%s rx0=%02x %02x %02x %02x levels=0x%02" PRIx32 " count=%" PRIu32,
+        ESP_LOGD(TAG, "xfer done ret=%s rx0=%02x %02x %02x %02x levels=0x%02" PRIx32 " count=%" PRIu32,
                  esp_err_to_name(ret), rx_buf[0], rx_buf[1], rx_buf[2],
                  rx_buf[3], s_fpga_spi_last_post_levels,
                  s_fpga_spi_transfer_count);
@@ -470,7 +485,7 @@ static esp_err_t hbprobe_fpga_qspi_transfer(const uint8_t *tx, size_t tx_len,
         }
 
         s_fpga_spi_last_pre_levels = hbprobe_fpga_spi_pin_levels();
-        ESP_LOGI(TAG, "%s %s start op=0x%02x addr=0x%08" PRIx32
+        ESP_LOGD(TAG, "%s %s start op=0x%02x addr=0x%08" PRIx32
                  " data_len=%u levels=0x%02" PRIx32,
                  (is_quad_write || is_quad_read) ? "qspi" : "spi",
                  is_write ? "write" : "read", opcode, addr,
@@ -515,7 +530,7 @@ static esp_err_t hbprobe_fpga_qspi_transfer(const uint8_t *tx, size_t tx_len,
             s_fpga_spi_last_tx_len = (uint32_t)tx_len;
             s_fpga_spi_last_rx_len = (uint32_t)rx_len;
         }
-        ESP_LOGI(TAG, "%s %s done ret=%s data0=%02x %02x %02x %02x"
+        ESP_LOGD(TAG, "%s %s done ret=%s data0=%02x %02x %02x %02x"
                  " levels=0x%02" PRIx32 " count=%" PRIu32,
                  (is_quad_write || is_quad_read) ? "qspi" : "spi",
                  is_write ? "write" : "read", esp_err_to_name(ret),
@@ -538,6 +553,125 @@ esp_err_t hbprobe_fpga_spi_transfer_flags(const uint8_t *tx, size_t tx_len,
     return hbprobe_fpga_qspi_transfer(tx, tx_len, rx, rx_len, flags);
 }
 
+static void hbprobe_fpga_spi_worker_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        if (xSemaphoreTake(s_fpga_spi_worker_req_sem, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        s_fpga_spi_worker_stage = 2U;
+        uint8_t rx_buf[HBPROBE_FPGA_SPI_MAX_XFER_BYTES] = {0};
+        esp_err_t ret = hbprobe_fpga_spi_transfer_flags(
+            s_fpga_spi_worker_req.data,
+            s_fpga_spi_worker_req.tx_len,
+            rx_buf,
+            s_fpga_spi_worker_req.rx_len,
+            s_fpga_spi_worker_req.flags);
+
+        memset(s_fpga_spi_worker_rx, 0, sizeof(s_fpga_spi_worker_rx));
+        if (s_fpga_spi_worker_req.rx_len <= HBPROBE_FPGA_SPI_MAX_XFER_BYTES) {
+            memcpy(s_fpga_spi_worker_rx, rx_buf, s_fpga_spi_worker_req.rx_len);
+        }
+        s_fpga_spi_worker_ret = ret;
+        s_fpga_spi_worker_busy = false;
+        s_fpga_spi_worker_stage = 3U;
+        (void)xSemaphoreGive(s_fpga_spi_worker_done_sem);
+    }
+}
+
+static esp_err_t hbprobe_fpga_spi_worker_ensure(void)
+{
+    if (s_fpga_spi_worker_req_sem == NULL) {
+        s_fpga_spi_worker_req_sem = xSemaphoreCreateBinary();
+        if (s_fpga_spi_worker_req_sem == NULL) {
+            hbprobe_fpga_spi_record_error(ESP_ERR_NO_MEM);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (s_fpga_spi_worker_done_sem == NULL) {
+        s_fpga_spi_worker_done_sem = xSemaphoreCreateBinary();
+        if (s_fpga_spi_worker_done_sem == NULL) {
+            hbprobe_fpga_spi_record_error(ESP_ERR_NO_MEM);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    if (s_fpga_spi_worker_task == NULL) {
+        BaseType_t ok = xTaskCreatePinnedToCore(
+            hbprobe_fpga_spi_worker_main,
+            "fpga_spi",
+            HBPROBE_FPGA_SPI_WORKER_STACK_WORDS,
+            NULL,
+            HBPROBE_FPGA_SPI_WORKER_PRIORITY,
+            &s_fpga_spi_worker_task,
+            HBPROBE_FPGA_SPI_WORKER_CORE);
+        if (ok != pdPASS) {
+            s_fpga_spi_worker_task = NULL;
+            hbprobe_fpga_spi_record_error(ESP_ERR_NO_MEM);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t hbprobe_fpga_spi_transfer_via_worker(
+    const hbprobe_fpga_spi_xfer_request_t *req,
+    uint8_t *rx,
+    size_t rx_len)
+{
+    if (req == NULL || rx_len > HBPROBE_FPGA_SPI_MAX_XFER_BYTES ||
+        (rx == NULL && rx_len != 0U)) {
+        hbprobe_fpga_spi_record_error(ESP_ERR_INVALID_ARG);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t ret = hbprobe_fpga_spi_worker_ensure();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (s_fpga_spi_worker_busy) {
+        s_fpga_spi_worker_busy_reject_count++;
+        s_fpga_spi_worker_stage = 5U;
+        hbprobe_fpga_spi_record_error(ESP_ERR_INVALID_STATE);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    while (xSemaphoreTake(s_fpga_spi_worker_done_sem, 0) == pdTRUE) {
+    }
+
+    memset(&s_fpga_spi_worker_req, 0, sizeof(s_fpga_spi_worker_req));
+    memcpy(&s_fpga_spi_worker_req, req, sizeof(s_fpga_spi_worker_req));
+    memset(s_fpga_spi_worker_rx, 0, sizeof(s_fpga_spi_worker_rx));
+    s_fpga_spi_worker_ret = ESP_ERR_INVALID_STATE;
+    s_fpga_spi_worker_busy = true;
+    s_fpga_spi_worker_stage = 1U;
+
+    if (xSemaphoreGive(s_fpga_spi_worker_req_sem) != pdTRUE) {
+        s_fpga_spi_worker_busy = false;
+        s_fpga_spi_worker_stage = 6U;
+        hbprobe_fpga_spi_record_error(ESP_FAIL);
+        return ESP_FAIL;
+    }
+
+    TickType_t wait_ticks = pdMS_TO_TICKS(HBPROBE_FPGA_SPI_USB_XFER_TIMEOUT_MS);
+    if (wait_ticks == 0) {
+        wait_ticks = 1;
+    }
+    if (xSemaphoreTake(s_fpga_spi_worker_done_sem, wait_ticks) != pdTRUE) {
+        s_fpga_spi_worker_timeout_count++;
+        s_fpga_spi_worker_stage = 4U;
+        hbprobe_fpga_spi_record_error(ESP_ERR_TIMEOUT);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ret = s_fpga_spi_worker_ret;
+    if (ret == ESP_OK && rx_len != 0U) {
+        memcpy(rx, s_fpga_spi_worker_rx, rx_len);
+    }
+    return ret;
+}
+
 void hbprobe_fpga_spi_get_status(hbprobe_fpga_spi_status_t *status)
 {
     if (status == NULL) {
@@ -546,6 +680,9 @@ void hbprobe_fpga_spi_get_status(hbprobe_fpga_spi_status_t *status)
     memset(status, 0, sizeof(*status));
     status->magic = HBPROBE_FPGA_SPI_STATUS_MAGIC;
     status->version = 1;
+    status->reserved = (uint16_t)((s_fpga_spi_worker_busy ? 1U : 0U) |
+                                  (s_fpga_spi_worker_task != NULL ? 2U : 0U) |
+                                  ((s_fpga_spi_worker_stage & 0x3FFFU) << 2));
     status->initialized = (s_fpga_spi != NULL && s_fpga_qspi != NULL) ? 1U : 0U;
     status->last_error = s_fpga_spi_last_error;
     status->clock_hz = s_fpga_spi_clock_hz;
@@ -573,7 +710,9 @@ void hbprobe_fpga_spi_get_status(hbprobe_fpga_spi_status_t *status)
     status->reserved2 = HBPROBE_FPGA_SPI_XFER_F_QSPI_QUAD_WRITE |
                         HBPROBE_FPGA_SPI_XFER_F_QSPI_QUAD_READ |
                         HBPROBE_FPGA_SPI_XFER_F_SPI_WRITE |
-                        HBPROBE_FPGA_SPI_XFER_F_SPI_READ;
+                        HBPROBE_FPGA_SPI_XFER_F_SPI_READ |
+                        ((s_fpga_spi_worker_timeout_count & 0xFFU) << 16) |
+                        ((s_fpga_spi_worker_busy_reject_count & 0xFFU) << 24);
 }
 
 static void hbprobe_fpga_spi_fill_result(uint32_t tx_len, uint32_t rx_len,
@@ -635,8 +774,8 @@ bool hbprobe_fpga_spi_control_xfer_cb(uint8_t rhport, uint8_t stage,
             uint32_t tx_len = s_xfer_req.tx_len;
             uint32_t rx_len = s_xfer_req.rx_len;
             uint8_t rx_buf[HBPROBE_FPGA_SPI_MAX_XFER_BYTES] = {0};
-            esp_err_t ret = hbprobe_fpga_spi_transfer_flags(
-                s_xfer_req.data, tx_len, rx_buf, rx_len, s_xfer_req.flags);
+            esp_err_t ret = hbprobe_fpga_spi_transfer_via_worker(
+                &s_xfer_req, rx_buf, rx_len);
             hbprobe_fpga_spi_fill_result(tx_len, rx_len, rx_buf, ret);
             return true;
         }

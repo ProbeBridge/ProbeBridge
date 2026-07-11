@@ -71,7 +71,7 @@ The FPGA bridge uses GP-SPI3 pins:
 
 The FPGA programming JTAG route is:
 
-- TCK `IO32`, TMS `IO27`, TDI `IO26`, TDO `IO23`
+- TCK `IO32`, TMS `IO26`, TDI `IO27`, TDO `IO23`
 
 The SPI ILA_SYS debug image can be captured through the same USB-to-SPI bridge:
 

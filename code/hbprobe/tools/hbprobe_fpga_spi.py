@@ -711,6 +711,14 @@ def run_qspi_smoke(dev, clock_hz, mode):
 
 
 def print_status(status):
+    worker_flags = status.get("reserved", 0)
+    worker_busy = worker_flags & 0x1
+    worker_task = (worker_flags >> 1) & 0x1
+    worker_stage = (worker_flags >> 2) & 0x3FFF
+    reserved2 = status.get("reserved2", 0)
+    supported_flags = reserved2 & 0xFFFF
+    worker_timeouts = (reserved2 >> 16) & 0xFF
+    worker_busy_rejects = (reserved2 >> 24) & 0xFF
     print(
         "fpga_spi: "
         f"initialized={status['initialized']} "
@@ -724,6 +732,12 @@ def print_status(status):
         f"last_tx={status['last_tx_len']} "
         f"last_rx={status['last_rx_len']} "
         f"max_xfer={status['max_transfer_bytes']}"
+    )
+    print(
+        "worker: "
+        f"task={worker_task} busy={worker_busy} stage={worker_stage} "
+        f"timeouts={worker_timeouts} busy_rejects={worker_busy_rejects} "
+        f"flags=0x{supported_flags:04x}"
     )
     print(
         "p4 pins: "
