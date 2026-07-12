@@ -711,12 +711,32 @@ def run_qspi_smoke(dev, clock_hz, mode):
 
 
 def print_status(status):
+    worker_stage_names = {
+        0: "idle",
+        1: "queued",
+        2: "transfer",
+        3: "done",
+        4: "timeout",
+        5: "busy-reject",
+        6: "signal-failed",
+        7: "recovering",
+        8: "recovered",
+        9: "recovery-failed",
+    }
     worker_flags = status.get("reserved", 0)
     worker_busy = worker_flags & 0x1
     worker_task = (worker_flags >> 1) & 0x1
     worker_stage = (worker_flags >> 2) & 0x3FFF
     reserved2 = status.get("reserved2", 0)
-    supported_flags = reserved2 & 0xFFFF
+    status_version = status.get("version", 1)
+    if status_version >= 2:
+        supported_flags = reserved2 & 0xFF
+        worker_recoveries = str((reserved2 >> 8) & 0xFF)
+        supported_flags_text = f"0x{supported_flags:02x}"
+    else:
+        supported_flags = reserved2 & 0xFFFF
+        worker_recoveries = "n/a"
+        supported_flags_text = f"0x{supported_flags:04x}"
     worker_timeouts = (reserved2 >> 16) & 0xFF
     worker_busy_rejects = (reserved2 >> 24) & 0xFF
     print(
@@ -735,9 +755,10 @@ def print_status(status):
     )
     print(
         "worker: "
-        f"task={worker_task} busy={worker_busy} stage={worker_stage} "
-        f"timeouts={worker_timeouts} busy_rejects={worker_busy_rejects} "
-        f"flags=0x{supported_flags:04x}"
+        f"task={worker_task} busy={worker_busy} "
+        f"stage={worker_stage}({worker_stage_names.get(worker_stage, 'unknown')}) "
+        f"timeouts={worker_timeouts} recoveries={worker_recoveries} "
+        f"busy_rejects={worker_busy_rejects} flags={supported_flags_text}"
     )
     print(
         "p4 pins: "
