@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hbprobe_dap.h"
+#include "hbprobe_csi_hw_owner.h"
 #include "hbprobe_jtag_io.h"
 
 #define HBPROBE_GOWIN_JTAG_CLOCK_HZ 4000000U
@@ -927,6 +928,8 @@ static void hbprobe_gowin_program_task(void *arg)
             if (bitstream.data != NULL) {
                 heap_caps_free(bitstream.data);
             }
+            hbprobe_csi_hw_owner_release(
+                HBPROBE_CSI_HW_OWNER_GOWIN_PROGRAM);
             continue;
         }
 
@@ -960,6 +963,7 @@ static void hbprobe_gowin_program_task(void *arg)
                      (unsigned long)status, (unsigned long)s_prog.idcode,
                      (unsigned long)s_prog.status_final);
         }
+        hbprobe_csi_hw_owner_release(HBPROBE_CSI_HW_OWNER_GOWIN_PROGRAM);
     }
 }
 
@@ -1120,6 +1124,11 @@ static void hbprobe_gowin_program_start(const uint8_t *request, uint32_t request
     }
     if (s_prog.target != target) {
         hbprobe_gowin_set_error(HBPROBE_GOWIN_PROG_STATUS_UNSUPPORTED);
+        return;
+    }
+    if (!hbprobe_csi_hw_owner_try_acquire(
+            HBPROBE_CSI_HW_OWNER_GOWIN_PROGRAM)) {
+        hbprobe_gowin_set_busy();
         return;
     }
 

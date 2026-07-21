@@ -28,6 +28,19 @@ REQ_FPGA_SPI_XFER = 0x92
 REQ_FPGA_SPI_RESULT = 0x93
 REQ_FPGA_SPI_GPIO_TEST = 0x94
 REQ_FPGA_SPI_GPIO_SET = 0x95
+REQ_FPGA_SPI_RELEASE = 0x96
+
+AUTO_RELEASE_COMMANDS = frozenset({
+    "config",
+    "xfer",
+    "read",
+    "write",
+    "qread",
+    "qwrite",
+    "qspi-smoke",
+    "ila-capture",
+    "gpio-pulse",
+})
 
 MAX_XFER_BYTES = 64
 XFER_F_RAW = 0x00000000
@@ -261,6 +274,54 @@ def ctrl_config(dev, clock_hz, mode):
     if clock_khz <= 0 or clock_khz > 0xFFFF:
         raise ValueError("clock must be 1 kHz..65.535 MHz")
     dev.ctrl_transfer(CTRL_OUT, REQ_FPGA_SPI_CONFIG, clock_khz, mode & 0x3, None)
+
+
+def ctrl_release(dev):
+    dev.ctrl_transfer(CTRL_OUT, REQ_FPGA_SPI_RELEASE, 0, 0, None)
+
+
+def command_requires_auto_release(command):
+    return command in AUTO_RELEASE_COMMANDS
+
+
+def close_device(dev):
+    try:
+        usb.util.release_interface(dev, INTERFACE_DAP)
+    except usb.core.USBError:
+        pass
+    finally:
+        usb.util.dispose_resources(dev)
+
+
+def cleanup_after_command(dev, release_fpga, primary_error=None):
+    errors = []
+    if release_fpga:
+        try:
+            ctrl_release(dev)
+        except BaseException as exc:
+            errors.append(("FPGA SPI release", exc))
+
+    try:
+        close_device(dev)
+    except BaseException as exc:
+        errors.append(("USB cleanup", exc))
+
+    if not errors:
+        return
+
+    message = "; ".join(
+        f"{label} failed: {exc}" for label, exc in errors
+    )
+    if primary_error is not None:
+        if hasattr(primary_error, "add_note"):
+            primary_error.add_note(message)
+        print(f"warning: {message}", file=sys.stderr)
+        return
+
+    first_error = errors[0][1]
+    if len(errors) > 1 and hasattr(first_error, "add_note"):
+        first_error.add_note(message)
+    raise first_error
 
 
 def ctrl_gpio_test(dev, cycles, delay_us):
@@ -803,7 +864,7 @@ def print_result(result):
     )
 
 
-def main(argv=None):
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="HBProbe FPGA transparent USB-to-SPI/QSPI bridge"
     )
@@ -814,6 +875,7 @@ def main(argv=None):
     p_cfg.add_argument("--mode", type=parse_int, default=0)
 
     sub.add_parser("status")
+    sub.add_parser("release", help="release FPGA SPI3 and return its pins to idle")
 
     p_xfer = sub.add_parser("xfer")
     p_xfer.add_argument("tx", nargs="+", help="bytes, e.g. '02 00 00 00 10 aa'")
@@ -886,13 +948,17 @@ def main(argv=None):
     p_gpio_set.add_argument("--dq2", type=parse_int, choices=(0, 1), default=0)
     p_gpio_set.add_argument("--dq3", type=parse_int, choices=(0, 1), default=0)
 
-    args = parser.parse_args(argv)
-    dev = find_device()
+    return parser.parse_args(argv)
 
+
+def run_command(dev, args):
     if args.cmd == "config":
         ctrl_config(dev, args.clock, args.mode)
         print_status(ctrl_status(dev))
     elif args.cmd == "status":
+        print_status(ctrl_status(dev))
+    elif args.cmd == "release":
+        ctrl_release(dev)
         print_status(ctrl_status(dev))
     elif args.cmd == "xfer":
         tx = parse_hex_bytes(args.tx)
@@ -1006,7 +1072,25 @@ def main(argv=None):
         )
         ctrl_gpio_set(dev, levels)
         print_status(ctrl_status(dev))
+        print("FPGA SPI GPIO levels are held; run 'release' to return pins to idle")
     return 0
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    dev = find_device()
+    primary_error = None
+    try:
+        return run_command(dev, args)
+    except BaseException as exc:
+        primary_error = exc
+        raise
+    finally:
+        cleanup_after_command(
+            dev,
+            release_fpga=command_requires_auto_release(args.cmd),
+            primary_error=primary_error,
+        )
 
 
 if __name__ == "__main__":

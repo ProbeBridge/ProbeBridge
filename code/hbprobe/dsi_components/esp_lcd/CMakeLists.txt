@@ -1,0 +1,74 @@
+idf_build_get_property(target IDF_TARGET)
+
+if(${target} STREQUAL "linux")
+    return()
+endif()
+
+file(TO_CMAKE_PATH "$ENV{IDF_PATH}" idf_root)
+set(upstream "${idf_root}/components/esp_lcd")
+set(srcs "${upstream}/src/esp_lcd_common.c"
+         "${upstream}/src/esp_lcd_panel_io.c"
+         "${upstream}/src/esp_lcd_panel_ssd1306.c"
+         "${upstream}/src/esp_lcd_panel_st7789.c"
+         "${upstream}/src/esp_lcd_panel_ops.c")
+set(includes "${upstream}/include" "${upstream}/interface")
+set(priv_requires "esp_mm" "esp_psram" "esp_pm" "esp_driver_i2s"
+                  "esp_driver_dma")
+set(public_requires "esp_driver_gpio" "esp_driver_i2c" "esp_driver_spi"
+                    "esp_driver_parlio" "esp_hal_lcd")
+
+if(CONFIG_SOC_I2C_SUPPORTED)
+    list(APPEND srcs "${upstream}/i2c/esp_lcd_panel_io_i2c.c")
+endif()
+
+if(CONFIG_SOC_GPSPI_SUPPORTED)
+    list(APPEND srcs "${upstream}/spi/esp_lcd_panel_io_spi.c")
+endif()
+
+if(CONFIG_SOC_I2S_I80_LCD_SUPPORTED)
+    list(APPEND srcs "${upstream}/i80/esp_lcd_panel_io_i2s.c")
+endif()
+
+if(CONFIG_SOC_PARLIO_LCD_SUPPORTED)
+    list(APPEND srcs "${upstream}/parl/esp_lcd_panel_io_parl.c")
+endif()
+
+if(CONFIG_SOC_LCDCAM_I80_LCD_SUPPORTED)
+    list(APPEND srcs "${upstream}/i80/esp_lcd_panel_io_i80.c")
+endif()
+
+if(CONFIG_SOC_LCDCAM_RGB_LCD_SUPPORTED)
+    list(APPEND includes "${upstream}/rgb/include")
+    list(APPEND srcs "${upstream}/rgb/esp_lcd_panel_rgb.c")
+endif()
+
+if(CONFIG_SOC_MIPI_DSI_SUPPORTED)
+    list(APPEND includes "${upstream}/dsi/include")
+    list(APPEND srcs
+         "${CMAKE_CURRENT_LIST_DIR}/dsi/esp_lcd_mipi_dsi_bus.c"
+         "${upstream}/dsi/esp_lcd_panel_io_dbi.c"
+         "${upstream}/dsi/esp_lcd_panel_dpi.c")
+endif()
+
+idf_component_register(
+    SRCS ${srcs}
+    INCLUDE_DIRS ${includes}
+    PRIV_INCLUDE_DIRS "${upstream}/priv_include" "${upstream}/dsi"
+    PRIV_REQUIRES ${priv_requires}
+    REQUIRES ${public_requires}
+    LDFRAGMENTS "${upstream}/linker.lf"
+)
+
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(
+        "${upstream}/src/esp_lcd_panel_ssd1306.c"
+        "${upstream}/src/esp_lcd_panel_st7789.c"
+        PROPERTIES COMPILE_FLAGS "-Wno-analyzer-malloc-leak"
+    )
+    if(CONFIG_SOC_I2C_SUPPORTED)
+        set_source_files_properties(
+            "${upstream}/i2c/esp_lcd_panel_io_i2c.c"
+            PROPERTIES COMPILE_FLAGS "-Wno-analyzer-malloc-leak"
+        )
+    endif()
+endif()

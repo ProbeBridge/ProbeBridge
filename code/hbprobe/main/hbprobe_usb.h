@@ -136,11 +136,18 @@
 #define HBPROBE_REQ_FPGA_SPI_RESULT                  0x93
 #define HBPROBE_REQ_FPGA_SPI_GPIO_TEST               0x94
 #define HBPROBE_REQ_FPGA_SPI_GPIO_SET                0x95
+#define HBPROBE_REQ_FPGA_SPI_RELEASE                 0x96
 #define HBPROBE_REQ_CSI_RX_SMOKE_CONFIG              0xA0
 #define HBPROBE_REQ_CSI_RX_SMOKE_START               0xA1
 #define HBPROBE_REQ_CSI_RX_SMOKE_STOP                0xA2
 #define HBPROBE_REQ_CSI_RX_SMOKE_STATUS              0xA3
 #define HBPROBE_REQ_CSI_RX_SMOKE_PHY_DEBUG           0xA4
+#define HBPROBE_REQ_DSI_TX_CONFIG                    0xB0
+#define HBPROBE_REQ_DSI_TX_START                     0xB1
+#define HBPROBE_REQ_DSI_TX_STOP                      0xB2
+#define HBPROBE_REQ_DSI_TX_STATUS                    0xB3
+#define HBPROBE_REQ_DSI_TX_STATS_CLEAR               0xB4
+#define HBPROBE_REQ_DSI_TX_STATS_SNAPSHOT            0xB5
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
@@ -265,6 +272,99 @@ typedef struct __attribute__((packed)) {
 } hbprobe_fpga_spi_xfer_result_t;
 
 #define HBPROBE_FPGA_SPI_RESULT_MAGIC 0x46535052u
+
+typedef enum {
+    HBPROBE_DSI_TX_MODE_RAW_INCREMENT = 0,
+    HBPROBE_DSI_TX_MODE_PRBS31 = 1,
+    HBPROBE_DSI_TX_MODE_BER_VERTICAL = 2,
+    HBPROBE_DSI_TX_MODE_RAW_TRACE = 3,
+} hbprobe_dsi_tx_mode_t;
+
+typedef enum {
+    HBPROBE_DSI_TX_STATE_OFF = 0,
+    HBPROBE_DSI_TX_STATE_STARTING = 1,
+    HBPROBE_DSI_TX_STATE_RUNNING = 2,
+    HBPROBE_DSI_TX_STATE_STOPPING = 3,
+    HBPROBE_DSI_TX_STATE_ERROR = 4,
+} hbprobe_dsi_tx_state_t;
+
+typedef enum {
+    HBPROBE_DSI_COUNTER_SYS50_CYCLES = 0,
+    HBPROBE_DSI_COUNTER_BYTECLK_EDGES,
+    HBPROBE_DSI_COUNTER_SOT,
+    HBPROBE_DSI_COUNTER_TARGET_PACKETS,
+    HBPROBE_DSI_COUNTER_DSI_PAYLOAD_BYTES,
+    HBPROBE_DSI_COUNTER_GOOD_USER_BYTES,
+    HBPROBE_DSI_COUNTER_CRC16_FAIL,
+    HBPROBE_DSI_COUNTER_CRC32C_FAIL,
+    HBPROBE_DSI_COUNTER_BIT_ERRORS,
+    HBPROBE_DSI_COUNTER_BITS_CHECKED,
+    HBPROBE_DSI_COUNTER_SEQ_ERRORS,
+    HBPROBE_DSI_COUNTER_PROTOCOL_ERRORS,
+    HBPROBE_DSI_COUNTER_COUNT,
+} hbprobe_dsi_counter_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint32_t mode;
+    uint32_t lane_mbps;
+    uint32_t pclk_khz;
+    uint32_t h_active;
+    uint32_t v_active;
+} hbprobe_dsi_tx_config_t;
+
+#define HBPROBE_DSI_TX_CONFIG_MAGIC   0x44534943u
+#define HBPROBE_DSI_TX_CONFIG_VERSION 1U
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t enabled;
+    uint32_t active;
+    int32_t last_error;
+    uint32_t mode;
+    uint32_t lane_mbps;
+    uint32_t pclk_khz;
+    uint32_t actual_pclk_hz;
+    uint32_t h_active;
+    uint32_t v_active;
+    uint32_t frame_bytes;
+    uint32_t start_count;
+    uint32_t stop_count;
+    uint32_t ldo_acquired;
+    uint32_t ldo_channel;
+    uint32_t ldo_voltage_mv;
+    uint32_t fpga_id;
+    uint32_t fpga_version;
+    uint32_t fpga_status;
+    uint32_t fpga_lp;
+    uint32_t fpga_term;
+    uint32_t dsi_host_version;
+    uint32_t dsi_host_int_st0;
+    uint32_t dsi_host_int_st1;
+    uint32_t dsi_bridge_int_raw;
+    uint32_t dsi_bridge_int_st;
+} hbprobe_dsi_tx_status_t;
+
+#define HBPROBE_DSI_TX_STATUS_MAGIC   0x44534954u
+#define HBPROBE_DSI_TX_STATUS_VERSION 1U
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t counter_count;
+    uint8_t fpga_version;
+    uint8_t fpga_status;
+    uint16_t reserved;
+    int32_t error;
+    uint64_t value[HBPROBE_DSI_COUNTER_COUNT];
+} hbprobe_dsi_tx_stats_t;
+
+#define HBPROBE_DSI_TX_STATS_MAGIC   0x44534953u
+#define HBPROBE_DSI_TX_STATS_VERSION 1U
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

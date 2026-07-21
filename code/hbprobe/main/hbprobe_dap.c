@@ -404,6 +404,46 @@ static void hbprobe_swd_spi_state_clear(void)
     s_swd_spi_read_actual_khz = 0;
 }
 
+static esp_err_t hbprobe_swd_spi_deinit(void)
+{
+    esp_err_t first_error = ESP_OK;
+    if (s_swd_spi_in != NULL) {
+        const esp_err_t ret = spi_bus_remove_device(s_swd_spi_in);
+        if (ret == ESP_OK) {
+            s_swd_spi_in = NULL;
+        } else {
+            first_error = ret;
+        }
+    }
+    if (s_swd_spi != NULL) {
+        const esp_err_t ret = spi_bus_remove_device(s_swd_spi);
+        if (ret == ESP_OK) {
+            s_swd_spi = NULL;
+        } else if (first_error == ESP_OK) {
+            first_error = ret;
+        }
+    }
+    if (s_swd_spi_bus_initialized &&
+        s_swd_spi == NULL && s_swd_spi_in == NULL) {
+        const esp_err_t ret = spi_bus_free(SPI3_HOST);
+        if (ret == ESP_OK || ret == ESP_ERR_INVALID_STATE) {
+            s_swd_spi_bus_initialized = false;
+        } else if (first_error == ESP_OK) {
+            first_error = ret;
+        }
+    }
+    if (s_swd_spi2_bus_initialized) {
+        const esp_err_t ret = spi_bus_free(SPI2_HOST);
+        if (ret == ESP_OK || ret == ESP_ERR_INVALID_STATE) {
+            s_swd_spi2_bus_initialized = false;
+        } else if (first_error == ESP_OK) {
+            first_error = ret;
+        }
+    }
+    hbprobe_swd_spi_state_clear();
+    return first_error;
+}
+
 static inline void HBPROBE_DAP_FLASH_ATTR hbprobe_dap_release_swd_turnaround(void)
 {
     if (s_swd_route != HBPROBE_SWD_ROUTE_GPIO) {
@@ -763,13 +803,22 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
                                  (mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA32) ||
                                  (mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA33) ||
                                  (mode == HBPROBE_SWD_IO_DEDICATED_SPI_DATA34);
+    const bool wants_spi = mode != HBPROBE_SWD_IO_GPIO_ONLY &&
+                           mode != HBPROBE_SWD_IO_DEDICATED;
+    if (!wants_spi) {
+        const esp_err_t ret = hbprobe_swd_spi_deinit();
+        s_swd_spi_init_err = ret;
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "SWD SPI bus release failed: %s",
+                     esp_err_to_name(ret));
+        }
+    }
     hbprobe_dedicated_io_set_enabled(false);
     if (!wants_dedicated) {
         hbprobe_dedicated_io_release();
     }
 
     if (mode == HBPROBE_SWD_IO_DEDICATED) {
-        hbprobe_swd_spi_state_clear();
         hbprobe_dap_restore_swd_gpio(1);
         esp_err_t dedic_err = hbprobe_dedicated_io_init();
         if (dedic_err != ESP_OK && hbprobe_dedicated_io_core_id() >= 0) {
@@ -834,7 +883,6 @@ void hbprobe_swd_io_mode_set(hbprobe_swd_io_mode_t mode, uint32_t clock_khz)
             s_swd_io_mode = HBPROBE_SWD_IO_GPIO_ONLY;
         }
     } else {
-        hbprobe_swd_spi_state_clear();
         s_swd_io_mode = HBPROBE_SWD_IO_GPIO_ONLY;
         hbprobe_dap_restore_swd_gpio(1);
     }

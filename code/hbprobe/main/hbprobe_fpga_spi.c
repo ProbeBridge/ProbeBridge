@@ -224,6 +224,28 @@ static void hbprobe_fpga_spi_take_pins(void)
     hbprobe_fpga_spi_log_levels("take pins", hbprobe_fpga_spi_pin_levels());
 }
 
+static void hbprobe_fpga_spi_idle_pins(void)
+{
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_CS_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_SCK_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_MOSI_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_MISO_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_DQ2_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_DQ3_GPIO);
+    hbprobe_fpga_spi_release_pin(HBPROBE_FPGA_SPI_IRQ_GPIO);
+
+    (void)gpio_set_level(HBPROBE_FPGA_SPI_CS_GPIO, 1);
+    (void)gpio_set_level(HBPROBE_FPGA_SPI_SCK_GPIO, 0);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_CS_GPIO, GPIO_MODE_OUTPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_SCK_GPIO, GPIO_MODE_OUTPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_MOSI_GPIO, GPIO_MODE_INPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_MISO_GPIO, GPIO_MODE_INPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_DQ2_GPIO, GPIO_MODE_INPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_DQ3_GPIO, GPIO_MODE_INPUT);
+    (void)gpio_set_direction(HBPROBE_FPGA_SPI_IRQ_GPIO, GPIO_MODE_INPUT);
+    s_fpga_spi_irq_ready = false;
+}
+
 static void hbprobe_fpga_spi_irq_pin_init(void)
 {
     if (s_fpga_spi_irq_ready) {
@@ -479,6 +501,21 @@ esp_err_t hbprobe_fpga_spi_config(uint32_t clock_hz, uint32_t mode)
         return ret;
     }
     ret = hbprobe_fpga_spi_init_locked(clock_hz, mode);
+    hbprobe_fpga_spi_lock_give();
+    return ret;
+}
+
+esp_err_t hbprobe_fpga_spi_release(void)
+{
+    esp_err_t ret = hbprobe_fpga_spi_lock_take();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ret = hbprobe_fpga_spi_deinit_locked();
+    if (ret == ESP_OK) {
+        hbprobe_fpga_spi_idle_pins();
+    }
+    hbprobe_fpga_spi_record_error(ret);
     hbprobe_fpga_spi_lock_give();
     return ret;
 }
@@ -762,6 +799,23 @@ esp_err_t hbprobe_fpga_spi_transfer_flags(const uint8_t *tx, size_t tx_len,
         return hbprobe_fpga_spi_transfer(tx, tx_len, rx, rx_len);
     }
     return hbprobe_fpga_qspi_transfer(tx, tx_len, rx, rx_len, flags);
+}
+
+esp_err_t hbprobe_fpga_spi_reg_read8(uint8_t addr, uint8_t *value)
+{
+    if (value == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const uint8_t header[5] = {0x03, 0x00, 0x00, 0x00, addr};
+    return hbprobe_fpga_spi_transfer_flags(header, sizeof(header), value, 1,
+                                           HBPROBE_FPGA_SPI_XFER_F_SPI_READ);
+}
+
+esp_err_t hbprobe_fpga_spi_reg_write8(uint8_t addr, uint8_t value)
+{
+    const uint8_t request[6] = {0x02, 0x00, 0x00, 0x00, addr, value};
+    return hbprobe_fpga_spi_transfer_flags(request, sizeof(request), NULL, 0,
+                                           HBPROBE_FPGA_SPI_XFER_F_SPI_WRITE);
 }
 
 static void hbprobe_fpga_spi_worker_main(void *arg)
@@ -1103,6 +1157,20 @@ bool hbprobe_fpga_spi_control_xfer_cb(uint8_t rhport, uint8_t stage,
         }
         uint32_t levels = request->wValue & 0x67U;
         esp_err_t ret = hbprobe_fpga_spi_gpio_set(levels);
+        return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+    }
+
+    case HBPROBE_REQ_FPGA_SPI_RELEASE: {
+        if (stage != CONTROL_STAGE_SETUP) {
+            return true;
+        }
+        if (request->bmRequestType_bit.direction != TUSB_DIR_OUT ||
+            request->bmRequestType_bit.recipient != TUSB_REQ_RCPT_DEVICE ||
+            request->wValue != 0U || request->wIndex != 0U ||
+            request->wLength != 0U) {
+            return false;
+        }
+        esp_err_t ret = hbprobe_fpga_spi_release();
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }
 

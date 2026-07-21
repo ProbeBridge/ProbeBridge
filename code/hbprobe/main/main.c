@@ -32,6 +32,9 @@
 #if HBPROBE_ENABLE_CSI_RX_SMOKE
 #include "hbprobe_csi_rx_smoke.h"
 #endif
+#if HBPROBE_ENABLE_DSI_TX
+#include "hbprobe_dsi_tx.h"
+#endif
 #include "hbprobe_dap.h"
 #include "hbprobe_fpga_spi.h"
 #include "hbprobe_gowin_prog.h"
@@ -3514,6 +3517,40 @@ static bool hbprobe_raw_mem_send_response(uint32_t send_len)
     return true;
 }
 
+#if HBPROBE_ENABLE_DSI_TX
+static bool hbprobe_dap_command_safe_while_dsi(uint8_t command)
+{
+    switch (command) {
+    case ID_DAP_Info:
+    case ID_DAP_HostStatus:
+    case ID_DAP_Disconnect:
+    case ID_DAP_Delay:
+    case ID_DAP_SWO_Transport:
+    case ID_DAP_SWO_Mode:
+    case ID_DAP_SWO_Baudrate:
+    case ID_DAP_SWO_Control:
+    case ID_DAP_SWO_Status:
+    case ID_DAP_SWO_ExtendedStatus:
+    case ID_DAP_SWO_Data:
+    case ID_DAP_UART_Transport:
+    case ID_DAP_UART_Configure:
+    case ID_DAP_UART_Control:
+    case ID_DAP_UART_Status:
+    case ID_DAP_UART_Transfer:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool hbprobe_dap_send_dsi_busy(uint8_t command)
+{
+    s_raw_dap_resp_buf[0] = command;
+    s_raw_dap_resp_buf[1] = DAP_ERROR;
+    return hbprobe_raw_mem_send_response(2U);
+}
+#endif
+
 static bool hbprobe_gowin_prog_send_response(const uint8_t *request, uint32_t request_len)
 {
     uint32_t response_len = 0;
@@ -3812,6 +3849,9 @@ static void device_event_handler(tinyusb_event_t *event, void *arg)
         break;
     case TINYUSB_EVENT_DETACHED:
         ESP_LOGI(TAG, "USB detached on rhport %u", event->rhport);
+#if HBPROBE_ENABLE_DSI_TX
+        hbprobe_dsi_tx_request_stop();
+#endif
         break;
     default:
         break;
@@ -3898,11 +3938,18 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 
     switch (request->bRequest) {
     case HBPROBE_REQ_FPGA_SPI_CONFIG:
-    case HBPROBE_REQ_FPGA_SPI_STATUS:
     case HBPROBE_REQ_FPGA_SPI_XFER:
-    case HBPROBE_REQ_FPGA_SPI_RESULT:
     case HBPROBE_REQ_FPGA_SPI_GPIO_TEST:
     case HBPROBE_REQ_FPGA_SPI_GPIO_SET:
+    case HBPROBE_REQ_FPGA_SPI_RELEASE:
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_spi_control()) {
+            return false;
+        }
+#endif
+        return hbprobe_fpga_spi_control_xfer_cb(rhport, stage, request);
+    case HBPROBE_REQ_FPGA_SPI_STATUS:
+    case HBPROBE_REQ_FPGA_SPI_RESULT:
         return hbprobe_fpga_spi_control_xfer_cb(rhport, stage, request);
 #if HBPROBE_ENABLE_CSI_RX_SMOKE
     case HBPROBE_REQ_CSI_RX_SMOKE_CONFIG:
@@ -3911,6 +3958,15 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_CSI_RX_SMOKE_STATUS:
     case HBPROBE_REQ_CSI_RX_SMOKE_PHY_DEBUG:
         return hbprobe_csi_rx_smoke_control_xfer_cb(rhport, stage, request);
+#endif
+#if HBPROBE_ENABLE_DSI_TX
+    case HBPROBE_REQ_DSI_TX_CONFIG:
+    case HBPROBE_REQ_DSI_TX_START:
+    case HBPROBE_REQ_DSI_TX_STOP:
+    case HBPROBE_REQ_DSI_TX_STATUS:
+    case HBPROBE_REQ_DSI_TX_STATS_CLEAR:
+    case HBPROBE_REQ_DSI_TX_STATS_SNAPSHOT:
+        return hbprobe_dsi_tx_control_xfer_cb(rhport, stage, request);
 #endif
     default:
         break;
@@ -3987,12 +4043,22 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_SET_SWD_SPI_ACCEL:
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         hbprobe_swd_spi_accel_set((request->wValue & 1U) != 0,
                                   ((uint32_t)(request->wValue >> 1) << 16) |
                                   request->wIndex);
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_SET_SWD_IO_MODE:
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         hbprobe_swd_io_mode_set((hbprobe_swd_io_mode_t)(request->wValue & 0x0FU),
                                 ((uint32_t)(request->wValue >> 4) << 16) |
                                 request->wIndex);
@@ -4112,6 +4178,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 
     case HBPROBE_REQ_DEDIC_IO_BENCH: {
 #if HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         static hbprobe_dedic_io_bench_info_t info;
         hbprobe_dedic_io_bench_run(request->wValue, request->wIndex, &info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
@@ -4122,6 +4193,11 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
 
     case HBPROBE_REQ_DEDIC_IO_ALIGN_BENCH: {
 #if HBPROBE_ENABLE_DEDICATED_IO_BENCHMARKS
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         static hbprobe_dedic_io_bench_info_t info;
         hbprobe_dedic_io_align_bench_run(request->wValue, request->wIndex, &info);
         return tud_control_xfer(rhport, request, &info, sizeof(info));
@@ -4240,15 +4316,30 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
         return hb_la_chmajor_bench_control_xfer_cb(rhport, stage, request);
 
     case HBPROBE_REQ_GPIO_TOGGLE_BENCH:
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         hbprobe_gpio_toggle_bench(((uint32_t)request->wValue << 16) | request->wIndex);
         return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_GPIO_PIN_TEST: {
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         esp_err_t ret = hbprobe_gpio_pin_test(request->wValue, request->wIndex);
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
     }
 
     case HBPROBE_REQ_GPIO_PIN_READ: {
+#if HBPROBE_ENABLE_DSI_TX
+        if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+            return false;
+        }
+#endif
         static hbprobe_gpio_pin_read_info_t info;
         esp_err_t ret = hbprobe_gpio_pin_read(request->wValue, &info);
         return ret == ESP_OK ? tud_control_xfer(rhport, request, &info, sizeof(info)) : false;
@@ -4328,6 +4419,9 @@ static void la_reset(uint8_t rhport)
     s_usb_debug_reset_count++;
     DAP_queue_init(&s_dap_cmd_queue);
     s_dap_response_idle = true;
+#if HBPROBE_ENABLE_DSI_TX
+    hbprobe_dsi_tx_request_stop();
+#endif
     hbprobe_la_set_usb_open(false);
 }
 
@@ -4489,6 +4583,15 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
             }
 
             if (xferred_bytes > 0U && s_rx_dap_buf[0] == ID_DAP_Vendor15) {
+#if HBPROBE_ENABLE_DSI_TX
+                if (hbprobe_dsi_tx_blocks_fpga_mutation()) {
+                    if (!hbprobe_dap_send_dsi_busy(s_rx_dap_buf[0])) {
+                        trace_pulse(TRACE_GPIO_ERROR);
+                        sink_submit_out_ep(ep_addr);
+                    }
+                    return true;
+                }
+#endif
                 if (!hbprobe_raw_mem_block_execute(s_rx_dap_buf, xferred_bytes)) {
                     trace_pulse(TRACE_GPIO_ERROR);
                     sink_submit_out_ep(ep_addr);
@@ -4503,6 +4606,18 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
                 }
                 return true;
             }
+
+#if HBPROBE_ENABLE_DSI_TX
+            if (xferred_bytes > 0U &&
+                hbprobe_dsi_tx_blocks_fpga_mutation() &&
+                !hbprobe_dap_command_safe_while_dsi(s_rx_dap_buf[0])) {
+                if (!hbprobe_dap_send_dsi_busy(s_rx_dap_buf[0])) {
+                    trace_pulse(TRACE_GPIO_ERROR);
+                    sink_submit_out_ep(ep_addr);
+                }
+                return true;
+            }
+#endif
 
             size_t dap_req_len = xferred_bytes;
             if (dap_req_len > DAP_PACKET_SIZE) {
@@ -4765,6 +4880,9 @@ void app_main(void)
     hbprobe_dap_init();
     hbprobe_gowin_prog_init();
     ESP_ERROR_CHECK(hbprobe_la_init());
+#if HBPROBE_ENABLE_DSI_TX
+    hbprobe_dsi_tx_init();
+#endif
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
     tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 15, 1);

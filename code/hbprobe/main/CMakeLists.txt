@@ -4,6 +4,12 @@ set(HBPROBE_OPTIONAL_SRCS "")
 if(HBPROBE_ENABLE_CSI_RX_SMOKE)
     list(APPEND HBPROBE_OPTIONAL_SRCS "hbprobe_csi_rx_smoke.c")
 endif()
+if(HBPROBE_ENABLE_DSI_TX)
+    list(APPEND HBPROBE_OPTIONAL_SRCS
+        "hbprobe_dsi_payload.c"
+        "hbprobe_dsi_tx.c"
+    )
+endif()
 
 idf_component_register(
     SRCS
@@ -14,6 +20,7 @@ idf_component_register(
         "hbprobe_gowin_prog.c"
         "hbprobe_jtag_io.c"
         "hbprobe_fpga_spi.c"
+        "hbprobe_csi_hw_owner.c"
         "hb_la_encoder.c"
         "hb_la_input.c"
         "hb_la_bs_verify.c"
@@ -35,6 +42,13 @@ idf_component_register(
 
 if(HBPROBE_ENABLE_CSI_RX_SMOKE)
     idf_component_optional_requires(PRIVATE esp_driver_cam)
+endif()
+
+if(HBPROBE_ENABLE_DSI_TX)
+    idf_component_optional_requires(PRIVATE esp_lcd esp_hal_lcd soc)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HBPROBE_ENABLE_DSI_TX=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HBPROBE_ENABLE_DSI_TX=0)
 endif()
 
 set(HB_LA_PINMAP "" CACHE STRING "LA RX pin map: auto, windows, or macos")
