@@ -19,6 +19,10 @@
 #include "soc/gpio_sig_map.h"
 #include "soc/gpio_struct.h"
 
+#if P4_TB_ENABLE_DSI_TX_SMOKE
+#include "esp32p4_dsi_tx_smoke.h"
+#endif
+
 #define TB_CACHE_LINE_SIZE 64U
 #define TB_TX_CLK_GPIO GPIO_NUM_17
 #define TB_DMA_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
@@ -903,6 +907,11 @@ void app_main(void)
 {
     setvbuf(stdin, NULL, _IONBF, 0);
     setvbuf(stdout, NULL, _IONBF, 0);
+
+#if P4_TB_ENABLE_DSI_TX_SMOKE
+    esp32p4_dsi_tx_smoke_console();
+    return;
+#endif
 
     printf("\nESP32-P4 PARLIO TX testbench ready\n");
     tb_print_help();
