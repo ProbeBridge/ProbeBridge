@@ -142,6 +142,10 @@
 #define HBPROBE_REQ_CSI_RX_SMOKE_STOP                0xA2
 #define HBPROBE_REQ_CSI_RX_SMOKE_STATUS              0xA3
 #define HBPROBE_REQ_CSI_RX_SMOKE_PHY_DEBUG           0xA4
+#define HBPROBE_REQ_CSI_RX_EXT_CONFIG                0xA5
+#define HBPROBE_REQ_CSI_RX_STRESS_START              0xA6
+#define HBPROBE_REQ_CSI_RX_STRESS_STATUS             0xA7
+#define HBPROBE_REQ_CSI_RX_STRESS_DISCARD_CLEAR       0xAE
 #define HBPROBE_REQ_DSI_TX_CONFIG                    0xB0
 #define HBPROBE_REQ_DSI_TX_START                     0xB1
 #define HBPROBE_REQ_DSI_TX_STOP                      0xB2
@@ -433,9 +437,49 @@ typedef struct __attribute__((packed)) {
     uint32_t csi_phy_hsfreq_override;
     uint32_t csi_phy_hsfreq_applied;
     uint32_t csi_brg_host_ctrl;
+    uint32_t csi_brg_data_type_cfg;
+    uint32_t csi_brg_endian_mode;
 } hbprobe_csi_rx_smoke_status_t;
 
 #define HBPROBE_CSI_RX_SMOKE_STATUS_MAGIC 0x43534952u
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint32_t lane_bit_rate_mbps;
+    uint32_t data_lane_num;
+    uint32_t h_res;
+    uint32_t v_res;
+    uint32_t stress_buffer_count;
+} hbprobe_csi_rx_ext_config_t;
+
+#define HBPROBE_CSI_RX_EXT_CONFIG_MAGIC 0x43534958u
+#define HBPROBE_CSI_RX_EXT_CONFIG_VERSION 1U
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t state;
+    uint32_t active;
+    int32_t last_error;
+    uint32_t ring_buffer_count;
+    uint32_t ring_buffers_in_use;
+    uint32_t ring_high_watermark;
+    uint32_t last_received_size;
+    uint32_t stop_requested;
+    uint32_t startup_discard_clear_count;
+    uint64_t completed_frames;
+    uint64_t completed_bytes;
+    uint64_t buffer_starvation_count;
+    uint64_t dropped_frame_count;
+    uint64_t elapsed_us;
+    uint64_t throughput_bytes_per_sec;
+    uint64_t alloc_bytes;
+} hbprobe_csi_rx_stress_status_t;
+
+#define HBPROBE_CSI_RX_STRESS_STATUS_MAGIC 0x43534953u
+#define HBPROBE_CSI_RX_STRESS_STATUS_VERSION 2U
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;

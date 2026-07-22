@@ -3957,6 +3957,10 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_CSI_RX_SMOKE_STOP:
     case HBPROBE_REQ_CSI_RX_SMOKE_STATUS:
     case HBPROBE_REQ_CSI_RX_SMOKE_PHY_DEBUG:
+    case HBPROBE_REQ_CSI_RX_EXT_CONFIG:
+    case HBPROBE_REQ_CSI_RX_STRESS_START:
+    case HBPROBE_REQ_CSI_RX_STRESS_STATUS:
+    case HBPROBE_REQ_CSI_RX_STRESS_DISCARD_CLEAR:
         return hbprobe_csi_rx_smoke_control_xfer_cb(rhport, stage, request);
 #endif
 #if HBPROBE_ENABLE_DSI_TX

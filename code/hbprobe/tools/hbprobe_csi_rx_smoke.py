@@ -24,6 +24,10 @@ REQ_CSI_RX_SMOKE_START = 0xA1
 REQ_CSI_RX_SMOKE_STOP = 0xA2
 REQ_CSI_RX_SMOKE_STATUS = 0xA3
 REQ_CSI_RX_SMOKE_PHY_DEBUG = 0xA4
+REQ_CSI_RX_EXT_CONFIG = 0xA5
+REQ_CSI_RX_STRESS_START = 0xA6
+REQ_CSI_RX_STRESS_STATUS = 0xA7
+REQ_CSI_RX_STRESS_DISCARD_CLEAR = 0xAE
 
 STATUS_BASE_FMT = "<IHHIIi" + ("I" * 27)
 STATUS_BASE_KEYS = (
@@ -61,7 +65,7 @@ STATUS_BASE_KEYS = (
     "internal_free_bytes",
     "internal_largest_free_block",
 )
-STATUS_DIAG_FMT = "I" * 33
+STATUS_DIAG_FMT = "I" * 35
 STATUS_DIAG_KEYS = (
     "csi_host_version",
     "csi_host_n_lanes",
@@ -96,10 +100,37 @@ STATUS_DIAG_KEYS = (
     "csi_phy_hsfreq_override",
     "csi_phy_hsfreq_applied",
     "csi_brg_host_ctrl",
+    "csi_brg_data_type_cfg",
+    "csi_brg_endian_mode",
 )
 STATUS_FMT = STATUS_BASE_FMT + STATUS_DIAG_FMT
 STATUS_KEYS = STATUS_BASE_KEYS + STATUS_DIAG_KEYS
 STATUS_MAGIC = 0x43534952
+EXT_CONFIG_MAGIC = 0x43534958
+EXT_CONFIG_VERSION = 1
+EXT_CONFIG_FMT = "<IHHIIIII"
+STRESS_STATUS_MAGIC = 0x43534953
+STRESS_STATUS_FMT = "<IHHIi" + ("I" * 6) + ("Q" * 7)
+STRESS_STATUS_KEYS = (
+    "magic",
+    "version",
+    "state",
+    "active",
+    "last_error",
+    "ring_buffer_count",
+    "ring_buffers_in_use",
+    "ring_high_watermark",
+    "last_received_size",
+    "stop_requested",
+    "startup_discard_clear_count",
+    "completed_frames",
+    "completed_bytes",
+    "buffer_starvation_count",
+    "dropped_frame_count",
+    "elapsed_us",
+    "throughput_bytes_per_sec",
+    "alloc_bytes",
+)
 STATE_NAMES = {
     0: "idle",
     1: "running",
@@ -187,6 +218,17 @@ def unpack_status(raw):
 def get_status(dev):
     raw = dev.ctrl_transfer(CTRL_IN, REQ_CSI_RX_SMOKE_STATUS, 0, 0, struct.calcsize(STATUS_FMT))
     return unpack_status(raw)
+
+
+def get_stress_status(dev):
+    size = struct.calcsize(STRESS_STATUS_FMT)
+    raw = bytes(dev.ctrl_transfer(CTRL_IN, REQ_CSI_RX_STRESS_STATUS, 0, 0, size))
+    if len(raw) < size:
+        raise RuntimeError(f"short stress status: got {len(raw)}, expected {size}")
+    status = dict(zip(STRESS_STATUS_KEYS, struct.unpack(STRESS_STATUS_FMT, raw[:size])))
+    if status["magic"] != STRESS_STATUS_MAGIC:
+        raise RuntimeError(f"bad stress status magic 0x{status['magic']:08x}")
+    return status
 
 
 def bit(value, index):
@@ -306,7 +348,36 @@ def print_status(status):
                 f" host_ctrl=0x{status['csi_brg_host_ctrl']:08x}"
                 if "csi_brg_host_ctrl" in status else ""
             )
+            + (
+                f" data_type_cfg=0x{status['csi_brg_data_type_cfg']:08x}"
+                f" endian_mode=0x{status['csi_brg_endian_mode']:08x}"
+                if "csi_brg_data_type_cfg" in status else ""
+            )
         )
+
+
+def print_stress_status(status):
+    state = STATE_NAMES.get(status["state"], f"unknown-{status['state']}")
+    starvation = status["buffer_starvation_count"]
+    dropped = status["dropped_frame_count"]
+    health = "ok" if starvation == 0 and dropped == 0 else "drop"
+    elapsed_s = status["elapsed_us"] / 1_000_000.0
+    bytes_per_sec = status["throughput_bytes_per_sec"]
+    print(
+        f"stress: state={state} active={status['active']} last_error={status['last_error']} "
+        f"stop_requested={status['stop_requested']} health={health}"
+    )
+    print(
+        f"stress_ring: buffers={status['ring_buffer_count']} "
+        f"in_use={status['ring_buffers_in_use']} high_watermark={status['ring_high_watermark']} "
+        f"starvation={starvation} drops={dropped} alloc={status['alloc_bytes']}"
+    )
+    print(
+        f"stress_rx: frames={status['completed_frames']} bytes={status['completed_bytes']} "
+        f"last_received={status['last_received_size']} elapsed_s={elapsed_s:.6f} "
+        f"MiB_s={bytes_per_sec / (1024 * 1024):.3f} "
+        f"Mbps={bytes_per_sec * 8 / 1_000_000:.3f}"
+    )
 
 
 def pack_config_value(rate_mbps, lanes):
@@ -317,19 +388,96 @@ def pack_config_value(rate_mbps, lanes):
     return (rate_mbps & 0x0FFF) | ((lanes & 0x3) << 12)
 
 
+def require_cache_aligned_frame(h_res, v_res):
+    if h_res > 0 and v_res > 0 and (h_res * v_res) % 64 != 0:
+        raise ValueError("h-res * v-res must be a multiple of the 64-byte P4 cache line")
+
+
 def pack_config_index(h_res, v_res):
     if h_res % 8 != 0:
         raise ValueError("h-res must be a multiple of 8")
+    require_cache_aligned_frame(h_res, v_res)
     h_units = h_res // 8
     if h_units < 0 or h_units > 0xFF or v_res < 0 or v_res > 0xFF:
         raise ValueError("encoded h-res/8 and v-res must fit in one byte each")
     return (h_units & 0xFF) | ((v_res & 0xFF) << 8)
 
 
-def set_phy_debug(dev, hsfreq_arg, rate_mbps):
+def pack_extended_config(rate_mbps, lanes, h_res, v_res, stress_buffers):
+    if rate_mbps < 80 or rate_mbps > 1500:
+        raise ValueError("rate must be in 80..1500 Mbps")
+    if lanes not in (1, 2):
+        raise ValueError("lanes must be 1 or 2")
+    if h_res < 8 or h_res > 32760 or h_res % 8 != 0:
+        raise ValueError("h-res must be an 8-byte multiple in 8..32760")
+    if v_res < 1 or v_res > 4095:
+        raise ValueError("v-res must be in 1..4095")
+    require_cache_aligned_frame(h_res, v_res)
+    if stress_buffers < 2 or stress_buffers > 8:
+        raise ValueError("stress-buffers must be in 2..8")
+    size = struct.calcsize(EXT_CONFIG_FMT)
+    return struct.pack(
+        EXT_CONFIG_FMT,
+        EXT_CONFIG_MAGIC,
+        EXT_CONFIG_VERSION,
+        size,
+        rate_mbps,
+        lanes,
+        h_res,
+        v_res,
+        stress_buffers,
+    )
+
+
+def configure_device(dev, rate_mbps, lanes, h_res, v_res, hsfreq, phy_clock_mhz,
+                     stress_buffers=None, force_extended=False):
+    use_extended = force_extended or stress_buffers is not None or h_res > 2040 or v_res > 255
+    if use_extended:
+        payload = pack_extended_config(
+            rate_mbps,
+            lanes,
+            h_res,
+            v_res,
+            4 if stress_buffers is None else stress_buffers,
+        )
+        dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_EXT_CONFIG, 0, 0, payload)
+    else:
+        dev.ctrl_transfer(
+            CTRL_OUT,
+            REQ_CSI_RX_SMOKE_CONFIG,
+            pack_config_value(rate_mbps, lanes),
+            pack_config_index(h_res, v_res),
+            None,
+        )
+    set_phy_debug(dev, hsfreq, rate_mbps, phy_clock_mhz)
+
+
+def set_phy_debug(dev, hsfreq_arg, rate_mbps, phy_clock_mhz):
     valid, hsfreq = parse_hsfreq(hsfreq_arg, rate_mbps)
     value = ((1 if valid else 0) << 15) | (hsfreq & 0x3F)
-    dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_SMOKE_PHY_DEBUG, value, 0, None)
+    index = 1 if phy_clock_mhz == 25 else 0
+    dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_SMOKE_PHY_DEBUG, value, index, None)
+
+
+def add_stress_config_args(parser):
+    parser.add_argument("--rate", type=parse_int, default=200, help="lane bit rate Mbps")
+    parser.add_argument("--lanes", type=parse_int, default=2)
+    parser.add_argument("--h-res", type=parse_int, default=64)
+    parser.add_argument("--v-res", type=parse_int, default=16)
+    parser.add_argument("--stress-buffers", type=parse_int, default=4)
+    parser.add_argument("--hsfreq", default="none", help="'none', 'trm', or raw 0..0x3f override")
+    parser.add_argument("--phy-clock", type=int, choices=(20, 25), default=20)
+
+
+def stop_stress_and_wait(dev, poll_ms, timeout_s=3.0):
+    stress = get_stress_status(dev)
+    if stress["active"]:
+        dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_SMOKE_STOP, 0, 0, None)
+    deadline = time.monotonic() + timeout_s
+    while stress["active"] and time.monotonic() < deadline:
+        time.sleep(poll_ms / 1000.0)
+        stress = get_stress_status(dev)
+    return stress
 
 
 def main():
@@ -342,6 +490,7 @@ def main():
     p_config.add_argument("--h-res", type=parse_int, default=64)
     p_config.add_argument("--v-res", type=parse_int, default=16)
     p_config.add_argument("--hsfreq", default="none", help="'none', 'trm', or raw 0..0x3f override")
+    p_config.add_argument("--phy-clock", type=int, choices=(20, 25), default=20)
 
     p_start = sub.add_parser("start")
     p_start.add_argument("--timeout-ms", type=parse_int, default=1000)
@@ -352,6 +501,7 @@ def main():
     p_phy = sub.add_parser("phy-debug")
     p_phy.add_argument("--rate", type=parse_int, default=200)
     p_phy.add_argument("--hsfreq", default="none", help="'none', 'trm', or raw 0..0x3f override")
+    p_phy.add_argument("--phy-clock", type=int, choices=(20, 25), default=20)
 
     p_smoke = sub.add_parser("smoke")
     p_smoke.add_argument("--rate", type=parse_int, default=200)
@@ -361,19 +511,28 @@ def main():
     p_smoke.add_argument("--timeout-ms", type=parse_int, default=1000)
     p_smoke.add_argument("--poll-ms", type=parse_int, default=100)
     p_smoke.add_argument("--hsfreq", default="none", help="'none', 'trm', or raw 0..0x3f override")
+    p_smoke.add_argument("--phy-clock", type=int, choices=(20, 25), default=20)
+
+    stress_scope = (
+        "Buffers are recycled immediately; results measure CSI-to-PSRAM DMA capture, "
+        "not downstream consumer backlog."
+    )
+    p_stress_start = sub.add_parser("stress-start", description=stress_scope)
+    add_stress_config_args(p_stress_start)
+
+    sub.add_parser("stress-status")
+
+    p_stress = sub.add_parser("stress", description=stress_scope)
+    add_stress_config_args(p_stress)
+    p_stress.add_argument("--duration-s", type=float, default=10.0)
+    p_stress.add_argument("--poll-ms", type=parse_int, default=250)
 
     args = parser.parse_args()
     dev = find_device()
 
     if args.cmd == "config":
-        dev.ctrl_transfer(
-            CTRL_OUT,
-            REQ_CSI_RX_SMOKE_CONFIG,
-            pack_config_value(args.rate, args.lanes),
-            pack_config_index(args.h_res, args.v_res),
-            None,
-        )
-        set_phy_debug(dev, args.hsfreq, args.rate)
+        configure_device(dev, args.rate, args.lanes, args.h_res, args.v_res,
+                         args.hsfreq, args.phy_clock)
         print_status(get_status(dev))
     elif args.cmd == "start":
         dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_SMOKE_START, args.timeout_ms & 0xFFFF, 0, None)
@@ -384,17 +543,11 @@ def main():
     elif args.cmd == "status":
         print_status(get_status(dev))
     elif args.cmd == "phy-debug":
-        set_phy_debug(dev, args.hsfreq, args.rate)
+        set_phy_debug(dev, args.hsfreq, args.rate, args.phy_clock)
         print_status(get_status(dev))
     elif args.cmd == "smoke":
-        dev.ctrl_transfer(
-            CTRL_OUT,
-            REQ_CSI_RX_SMOKE_CONFIG,
-            pack_config_value(args.rate, args.lanes),
-            pack_config_index(args.h_res, args.v_res),
-            None,
-        )
-        set_phy_debug(dev, args.hsfreq, args.rate)
+        configure_device(dev, args.rate, args.lanes, args.h_res, args.v_res,
+                         args.hsfreq, args.phy_clock)
         dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_SMOKE_START, args.timeout_ms & 0xFFFF, 0, None)
         status = get_status(dev)
         deadline = time.monotonic() + max(1.0, args.timeout_ms / 1000.0 + 1.0)
@@ -402,6 +555,36 @@ def main():
             time.sleep(args.poll_ms / 1000.0)
             status = get_status(dev)
         print_status(status)
+    elif args.cmd == "stress-start":
+        configure_device(dev, args.rate, args.lanes, args.h_res, args.v_res,
+                         args.hsfreq, args.phy_clock,
+                         stress_buffers=args.stress_buffers, force_extended=True)
+        dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_STRESS_START, 0, 0, None)
+        print_status(get_status(dev))
+        print_stress_status(get_stress_status(dev))
+    elif args.cmd == "stress-status":
+        print_status(get_status(dev))
+        print_stress_status(get_stress_status(dev))
+    elif args.cmd == "stress":
+        if args.duration_s <= 0:
+            raise ValueError("duration-s must be positive")
+        if args.poll_ms <= 0:
+            raise ValueError("poll-ms must be positive")
+        configure_device(dev, args.rate, args.lanes, args.h_res, args.v_res,
+                         args.hsfreq, args.phy_clock,
+                         stress_buffers=args.stress_buffers, force_extended=True)
+        dev.ctrl_transfer(CTRL_OUT, REQ_CSI_RX_STRESS_START, 0, 0, None)
+        stress = get_stress_status(dev)
+        deadline = time.monotonic() + args.duration_s
+        try:
+            while stress["active"] and time.monotonic() < deadline:
+                remaining = deadline - time.monotonic()
+                time.sleep(min(args.poll_ms / 1000.0, max(0.0, remaining)))
+                stress = get_stress_status(dev)
+        finally:
+            stress = stop_stress_and_wait(dev, args.poll_ms)
+        print_status(get_status(dev))
+        print_stress_status(stress)
     else:
         parser.error(f"unknown command {args.cmd}")
 

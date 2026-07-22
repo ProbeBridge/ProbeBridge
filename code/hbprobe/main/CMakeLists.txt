@@ -41,7 +41,7 @@ idf_component_register(
 )
 
 if(HBPROBE_ENABLE_CSI_RX_SMOKE)
-    idf_component_optional_requires(PRIVATE esp_driver_cam)
+    idf_component_optional_requires(PRIVATE esp_driver_cam esp_driver_isp)
 endif()
 
 if(HBPROBE_ENABLE_DSI_TX)
