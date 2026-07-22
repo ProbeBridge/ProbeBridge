@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import statistics
 import struct
 import sys
 import time
@@ -145,10 +146,28 @@ TRACE_DATA_TYPE = 0x0E
 DYNAMIC_DELAY_FPGA_ID = 0xD5
 RAW_FMAX_FPGA_VERSION = 0x24
 CRC16_FMAX_FPGA_VERSION = 0x25
+CLOCK_DELAY_FPGA_VERSION = 0x26
+SESSION_RESET_FPGA_VERSION = 0x27
+PHASE_CALIB_FPGA_VERSION = 0x28
+CLOCK_DELAY_FPGA_VERSIONS = (
+    CLOCK_DELAY_FPGA_VERSION,
+    SESSION_RESET_FPGA_VERSION,
+    PHASE_CALIB_FPGA_VERSION,
+)
+PHASE_CALIB_FPGA_VERSIONS = (PHASE_CALIB_FPGA_VERSION,)
+CRC16_ONLY_FPGA_VERSIONS = (
+    CRC16_FMAX_FPGA_VERSION,
+    CLOCK_DELAY_FPGA_VERSION,
+    SESSION_RESET_FPGA_VERSION,
+    PHASE_CALIB_FPGA_VERSION,
+)
 DYNAMIC_DELAY_FPGA_VERSION = RAW_FMAX_FPGA_VERSION
 DYNAMIC_DELAY_FPGA_VERSIONS = (
     RAW_FMAX_FPGA_VERSION,
     CRC16_FMAX_FPGA_VERSION,
+    CLOCK_DELAY_FPGA_VERSION,
+    SESSION_RESET_FPGA_VERSION,
+    PHASE_CALIB_FPGA_VERSION,
 )
 DYNAMIC_DELAY_REG_ID = 0x00
 DYNAMIC_DELAY_REG_VERSION = 0x01
@@ -160,6 +179,11 @@ DYNAMIC_DELAY_REG_COMMAND = 0x3A
 DYNAMIC_DELAY_REG_CONTROL = 0x3B
 DYNAMIC_DELAY_REG_APPLIED0 = 0x3C
 DYNAMIC_DELAY_REG_APPLIED1 = 0x3D
+DYNAMIC_DELAY_REG_TARGET_CLOCK = 0x3E
+DYNAMIC_DELAY_REG_APPLIED_CLOCK = 0x3F
+DYNAMIC_DELAY_REG_CLOCK_STATE = 0x40
+DYNAMIC_DELAY_REG_PHASE_TARGET = 0x41
+DYNAMIC_DELAY_REG_PHASE_STATUS = 0x42
 DYNAMIC_DELAY_COMMAND_APPLY = 0x01
 DYNAMIC_DELAY_COMMAND_CLEAR_REJECT = 0x02
 DYNAMIC_DELAY_CONTROL_SUPPORTED = 0x01
@@ -173,13 +197,32 @@ DYNAMIC_DELAY_CONTROL_FLAG1 = 0x80
 DYNAMIC_DELAY_STATUS_ALIVE = 0x01
 DYNAMIC_DELAY_STATUS_HS_ACTIVE = 0x08
 DYNAMIC_DELAY_TERM_RELEASE_HELD = 0x04
+DYNAMIC_DELAY_CLOCK_DF = 0x01
+DYNAMIC_DELAY_RX_RESET_HOLD = 0x02
+DYNAMIC_DELAY_PHASE_APPLIED_MASK = 0x03
+DYNAMIC_DELAY_PHASE_WRITE_ALLOWED = 0x04
+DYNAMIC_DELAY_PHASE_READY = 0x08
+DYNAMIC_DELAY_PHASE_BUSY = 0x10
+DYNAMIC_DELAY_PHASE_CALIB_ACTIVE = 0x20
+DYNAMIC_DELAY_PHASE_ALIGNER_HOLD = 0x40
+DYNAMIC_DELAY_PHASE_SUPPORTED = 0x80
 DYNAMIC_DELAY_MAX_TAP = 127
+DYNAMIC_DELAY_MAX_PHASE = 3
 DYNAMIC_DELAY_APPLY_TIMEOUT_S = 1.0
 DYNAMIC_DELAY_POLL_INTERVAL_S = 0.005
 
 
 def parse_int(value):
     return int(value, 0)
+
+
+def parse_phase(value):
+    parsed = parse_int(value)
+    if not 0 <= parsed <= DYNAMIC_DELAY_MAX_PHASE:
+        raise argparse.ArgumentTypeError(
+            f"RX phase must be 0..{DYNAMIC_DELAY_MAX_PHASE}"
+        )
+    return parsed
 
 
 def positive_float(value):
@@ -539,6 +582,89 @@ def parse_number_spec(spec, minimum, maximum, label):
     return values
 
 
+def make_tap_values(minimum, maximum, step, required=()):
+    """Return ordered tap candidates, including range endpoints and anchors."""
+    if not 0 <= minimum <= maximum <= DYNAMIC_DELAY_MAX_TAP:
+        raise ValueError(
+            f"tap range must satisfy 0 <= min <= max <= "
+            f"{DYNAMIC_DELAY_MAX_TAP}"
+        )
+    if step <= 0:
+        raise ValueError("tap step must be greater than zero")
+
+    values = list(range(minimum, maximum + 1, step))
+    values.append(maximum)
+    for tap in required:
+        if not minimum <= tap <= maximum:
+            raise ValueError(f"required tap {tap} is outside {minimum}..{maximum}")
+        values.append(tap)
+    return sorted(set(values))
+
+
+def longest_pass_window(samples):
+    """Select the earliest longest run of passing, ascending tap samples."""
+    samples = list(samples)
+    if not samples:
+        raise ValueError("at least one tap sample is required")
+
+    previous = None
+    current = []
+    windows = []
+    for tap, passed in samples:
+        if previous is not None and tap <= previous:
+            raise ValueError("tap samples must be strictly increasing")
+        previous = tap
+        if passed:
+            current.append(tap)
+        elif current:
+            windows.append(current)
+            current = []
+    if current:
+        windows.append(current)
+    if not windows:
+        return None
+
+    # Candidate grids are normally uniform. Span is only a secondary tie-break
+    # for a shortened final grid interval; an exact tie keeps the lower window.
+    winner = max(windows, key=lambda window: (len(window), window[-1] - window[0]))
+    center_index = (len(winner) - 1) // 2
+    start_index = next(
+        index for index, (tap, _passed) in enumerate(samples)
+        if tap == winner[0]
+    )
+    return {
+        "start_tap": winner[0],
+        "end_tap": winner[-1],
+        "center_tap": winner[center_index],
+        "sample_count": len(winner),
+        "start_index": start_index,
+        "end_index": start_index + len(winner) - 1,
+    }
+
+
+def refinement_taps(coarse_taps, coarse_window, fine_step):
+    """Cover a coarse selection plus one measured neighbor on each side."""
+    if not coarse_taps:
+        raise ValueError("at least one coarse tap is required")
+    if coarse_window is None:
+        raise ValueError("a coarse selection window is required")
+    if fine_step <= 0:
+        raise ValueError("fine tap step must be greater than zero")
+
+    start_index = coarse_window["start_index"]
+    end_index = coarse_window["end_index"]
+    if not (0 <= start_index <= end_index < len(coarse_taps)):
+        raise ValueError("coarse window indices are outside the tap grid")
+    minimum = coarse_taps[max(0, start_index - 1)]
+    maximum = coarse_taps[min(len(coarse_taps) - 1, end_index + 1)]
+    return make_tap_values(
+        minimum,
+        maximum,
+        fine_step,
+        required=(coarse_window["center_tap"],),
+    )
+
+
 def counter_delta(before, after):
     return {
         key: (after[key] - before[key]) & U64_MASK
@@ -694,7 +820,7 @@ def require_delay_dsi_release(status):
     if (status["fpga_id"] != DYNAMIC_DELAY_FPGA_ID or
             status["fpga_version"] not in DYNAMIC_DELAY_FPGA_VERSIONS):
         raise RuntimeError(
-            "dynamic IODELAY requires FPGA d5/24 or d5/25, got "
+            "dynamic IODELAY requires FPGA d5/24 through d5/28, got "
             f"{status['fpga_id']:02x}/{status['fpga_version']:02x}"
         )
     if not status["fpga_status"] & DYNAMIC_DELAY_STATUS_ALIVE:
@@ -721,6 +847,25 @@ def decode_delay_control(value):
         "flag0": 1 if value & DYNAMIC_DELAY_CONTROL_FLAG0 else 0,
         "flag1": 1 if value & DYNAMIC_DELAY_CONTROL_FLAG1 else 0,
         "control": value,
+    }
+
+
+def decode_phase_status(value):
+    return {
+        "applied_phase": value & DYNAMIC_DELAY_PHASE_APPLIED_MASK,
+        "phase_write_allowed": bool(
+            value & DYNAMIC_DELAY_PHASE_WRITE_ALLOWED
+        ),
+        "phase_ready": bool(value & DYNAMIC_DELAY_PHASE_READY),
+        "phase_busy": bool(value & DYNAMIC_DELAY_PHASE_BUSY),
+        "phase_calib_active": bool(
+            value & DYNAMIC_DELAY_PHASE_CALIB_ACTIVE
+        ),
+        "phase_aligner_hold": bool(
+            value & DYNAMIC_DELAY_PHASE_ALIGNER_HOLD
+        ),
+        "phase_supported": bool(value & DYNAMIC_DELAY_PHASE_SUPPORTED),
+        "phase_status": value,
     }
 
 
@@ -754,7 +899,44 @@ def read_fpga_delay_status_configured(probe, dsi_status):
         "target1": probe.fpga_reg_read8(DYNAMIC_DELAY_REG_TARGET1) & 0x7F,
         "applied0": probe.fpga_reg_read8(DYNAMIC_DELAY_REG_APPLIED0) & 0x7F,
         "applied1": probe.fpga_reg_read8(DYNAMIC_DELAY_REG_APPLIED1) & 0x7F,
+        "clock_supported": fpga_version in CLOCK_DELAY_FPGA_VERSIONS,
+        "target_clock": None,
+        "applied_clock": None,
+        "clock_df": None,
+        "rx_reset_hold": None,
+        "phase_capable": fpga_version in PHASE_CALIB_FPGA_VERSIONS,
+        "target_phase": None,
+        "applied_phase": None,
+        "phase_write_allowed": False,
+        "phase_ready": False,
+        "phase_busy": False,
+        "phase_calib_active": False,
+        "phase_aligner_hold": False,
+        "phase_supported": False,
+        "phase_status": None,
     }
+    if result["clock_supported"]:
+        clock_state = probe.fpga_reg_read8(DYNAMIC_DELAY_REG_CLOCK_STATE)
+        result.update({
+            "target_clock": (
+                probe.fpga_reg_read8(DYNAMIC_DELAY_REG_TARGET_CLOCK) & 0x7F
+            ),
+            "applied_clock": (
+                probe.fpga_reg_read8(DYNAMIC_DELAY_REG_APPLIED_CLOCK) & 0x7F
+            ),
+            "clock_df": 1 if clock_state & DYNAMIC_DELAY_CLOCK_DF else 0,
+            "rx_reset_hold": (
+                1 if clock_state & DYNAMIC_DELAY_RX_RESET_HOLD else 0
+            ),
+        })
+    if result["phase_capable"]:
+        result["target_phase"] = (
+            probe.fpga_reg_read8(DYNAMIC_DELAY_REG_PHASE_TARGET) &
+            DYNAMIC_DELAY_PHASE_APPLIED_MASK
+        )
+        result.update(decode_phase_status(
+            probe.fpga_reg_read8(DYNAMIC_DELAY_REG_PHASE_STATUS)
+        ))
     result.update(control)
     result["safe"] = bool(
         fpga_status & DYNAMIC_DELAY_STATUS_ALIVE and
@@ -776,7 +958,7 @@ def read_fpga_delay_status(probe):
 def require_delay_apply_safe(status):
     if not status["supported"]:
         raise RuntimeError(
-            "FPGA d5/24 or d5/25 image does not support dynamic IODELAY"
+            "FPGA d5/24 through d5/28 image does not support dynamic IODELAY"
         )
     if not status["apply_allowed"]:
         raise RuntimeError(
@@ -795,14 +977,74 @@ def require_delay_apply_safe(status):
         )
 
 
+def require_phase_write_safe(status):
+    if not status.get("phase_capable"):
+        raise RuntimeError(
+            "RX phase control requires FPGA d5/28, got "
+            f"d5/{status['fpga_version']:02x}"
+        )
+    if not status["phase_supported"]:
+        raise RuntimeError("FPGA d5/28 does not advertise RX phase control")
+    if not status["phase_write_allowed"]:
+        raise RuntimeError(
+            "FPGA rejected the safe RX phase window: release-hold is not active"
+        )
+    if status["phase_busy"] or status["phase_calib_active"]:
+        raise RuntimeError("FPGA RX phase controller is busy")
+    if (not status["fpga_status"] & DYNAMIC_DELAY_STATUS_ALIVE or
+            status["fpga_status"] & DYNAMIC_DELAY_STATUS_HS_ACTIVE or
+            status["term"] != DYNAMIC_DELAY_TERM_RELEASE_HELD):
+        raise RuntimeError(
+            "FPGA is not in the HS-inactive release-hold phase update state"
+        )
+
+
+def set_fpga_phase_target(probe, phase):
+    if not 0 <= phase <= DYNAMIC_DELAY_MAX_PHASE:
+        raise ValueError(
+            f"RX phase must be 0..{DYNAMIC_DELAY_MAX_PHASE}"
+        )
+
+    dsi_status = probe.status()
+    require_delay_dsi_release(dsi_status)
+    with fpga_spi_session(probe):
+        result = read_fpga_delay_status_configured(probe, dsi_status)
+        require_phase_write_safe(result)
+
+        probe.fpga_reg_write8(DYNAMIC_DELAY_REG_PHASE_TARGET, phase)
+        target_phase = (
+            probe.fpga_reg_read8(DYNAMIC_DELAY_REG_PHASE_TARGET) &
+            DYNAMIC_DELAY_PHASE_APPLIED_MASK
+        )
+        if target_phase != phase:
+            raise RuntimeError(
+                f"RX phase target readback mismatch: {target_phase}, "
+                f"expected {phase}"
+            )
+
+        # The target is replayed by the FPGA at each subsequent session start;
+        # there is deliberately no phase commit register while DSI is stopped.
+        result["target_phase"] = target_phase
+        result.update(decode_phase_status(
+            probe.fpga_reg_read8(DYNAMIC_DELAY_REG_PHASE_STATUS)
+        ))
+        require_delay_dsi_release(probe.status())
+        return result
+
+
 def apply_fpga_delay(probe, lane0, lane1,
                      timeout_s=DYNAMIC_DELAY_APPLY_TIMEOUT_S,
-                     poll_interval_s=DYNAMIC_DELAY_POLL_INTERVAL_S):
+                     poll_interval_s=DYNAMIC_DELAY_POLL_INTERVAL_S,
+                     clock=None):
     for lane, value in enumerate((lane0, lane1)):
         if not 0 <= value <= DYNAMIC_DELAY_MAX_TAP:
             raise ValueError(
                 f"lane{lane} IODELAY tap must be 0..{DYNAMIC_DELAY_MAX_TAP}"
             )
+    if clock is not None and not 0 <= clock <= DYNAMIC_DELAY_MAX_TAP:
+        raise ValueError(
+            f"clock IODELAY tap must be 0..{DYNAMIC_DELAY_MAX_TAP}"
+        )
     if timeout_s <= 0:
         raise ValueError("IODELAY apply timeout must be greater than zero")
     if poll_interval_s < 0:
@@ -813,15 +1055,37 @@ def apply_fpga_delay(probe, lane0, lane1,
     with fpga_spi_session(probe):
         initial = read_fpga_delay_status_configured(probe, dsi_status)
         require_delay_apply_safe(initial)
+        if clock is not None and not initial["clock_supported"]:
+            raise RuntimeError(
+                "clock IODELAY requires FPGA d5/26 through d5/28; "
+                f"got d5/{initial['fpga_version']:02x}"
+            )
+        target_clock = (
+            initial["applied_clock"] if initial["clock_supported"] and
+            clock is None else clock
+        )
 
         probe.fpga_reg_write8(DYNAMIC_DELAY_REG_TARGET0, lane0)
         probe.fpga_reg_write8(DYNAMIC_DELAY_REG_TARGET1, lane1)
+        if initial["clock_supported"]:
+            probe.fpga_reg_write8(
+                DYNAMIC_DELAY_REG_TARGET_CLOCK, target_clock
+            )
         target0 = probe.fpga_reg_read8(DYNAMIC_DELAY_REG_TARGET0) & 0x7F
         target1 = probe.fpga_reg_read8(DYNAMIC_DELAY_REG_TARGET1) & 0x7F
-        if (target0, target1) != (lane0, lane1):
+        target_readback = (target0, target1)
+        target_expected = (lane0, lane1)
+        if initial["clock_supported"]:
+            target_clock_readback = (
+                probe.fpga_reg_read8(DYNAMIC_DELAY_REG_TARGET_CLOCK) & 0x7F
+            )
+            target_readback += (target_clock_readback,)
+            target_expected += (target_clock,)
+        if target_readback != target_expected:
             raise RuntimeError(
-                f"IODELAY target readback mismatch: {target0}/{target1}, "
-                f"expected {lane0}/{lane1}"
+                "IODELAY target readback mismatch: "
+                f"{'/'.join(str(value) for value in target_readback)}, "
+                f"expected {'/'.join(str(value) for value in target_expected)}"
             )
 
         probe.fpga_reg_write8(
@@ -879,10 +1143,22 @@ def apply_fpga_delay(probe, lane0, lane1,
 
         applied0 = probe.fpga_reg_read8(DYNAMIC_DELAY_REG_APPLIED0) & 0x7F
         applied1 = probe.fpga_reg_read8(DYNAMIC_DELAY_REG_APPLIED1) & 0x7F
-        if (applied0, applied1) != (lane0, lane1):
+        applied_readback = (applied0, applied1)
+        applied_expected = (lane0, lane1)
+        applied_clock = None
+        clock_state = None
+        if initial["clock_supported"]:
+            applied_clock = (
+                probe.fpga_reg_read8(DYNAMIC_DELAY_REG_APPLIED_CLOCK) & 0x7F
+            )
+            clock_state = probe.fpga_reg_read8(DYNAMIC_DELAY_REG_CLOCK_STATE)
+            applied_readback += (applied_clock,)
+            applied_expected += (target_clock,)
+        if applied_readback != applied_expected:
             raise RuntimeError(
-                f"IODELAY applied readback mismatch: {applied0}/{applied1}, "
-                f"expected {lane0}/{lane1}"
+                "IODELAY applied readback mismatch: "
+                f"{'/'.join(str(value) for value in applied_readback)}, "
+                f"expected {'/'.join(str(value) for value in applied_expected)}"
             )
         require_delay_dsi_release(probe.status())
 
@@ -893,6 +1169,16 @@ def apply_fpga_delay(probe, lane0, lane1,
             "target1": target1,
             "applied0": applied0,
             "applied1": applied1,
+            "target_clock": target_clock,
+            "applied_clock": applied_clock,
+            "clock_df": (
+                1 if clock_state is not None and
+                clock_state & DYNAMIC_DELAY_CLOCK_DF else 0
+            ) if initial["clock_supported"] else None,
+            "rx_reset_hold": (
+                1 if clock_state is not None and
+                clock_state & DYNAMIC_DELAY_RX_RESET_HOLD else 0
+            ) if initial["clock_supported"] else None,
             "safe": bool(
                 final_control["supported"] and
                 final_control["apply_allowed"] and
@@ -909,12 +1195,38 @@ def print_delay_status(status):
         f"supported={int(status['supported'])} safe={int(status['safe'])} "
         f"busy={int(status['busy'])} rejected={int(status['rejected'])}"
     )
+    target_clock = (
+        str(status["target_clock"])
+        if status.get("clock_supported") else "n/a"
+    )
+    applied_clock = (
+        str(status["applied_clock"])
+        if status.get("clock_supported") else "n/a"
+    )
     print(
         f"delay target={status['target0']}/{status['target1']} "
+        f"clock={target_clock} "
         f"applied={status['applied0']}/{status['applied1']} "
+        f"clock={applied_clock} "
         f"request={status['apply_toggle']} ack={status['ack_toggle']} "
         f"flags={status['flag0']}/{status['flag1']}"
     )
+    if status.get("clock_supported"):
+        print(
+            f"clock_df={status['clock_df']} "
+            f"rx_reset_hold={status['rx_reset_hold']}"
+        )
+    if status.get("phase_capable"):
+        print(
+            f"phase target={status['target_phase']} "
+            f"applied={status['applied_phase']} "
+            f"write_allowed={int(status['phase_write_allowed'])} "
+            f"ready={int(status['phase_ready'])} "
+            f"busy={int(status['phase_busy'])} "
+            f"calib={int(status['phase_calib_active'])} "
+            f"aligner_hold={int(status['phase_aligner_hold'])} "
+            f"supported={int(status['phase_supported'])}"
+        )
 
 
 def read_trace_words(probe):
@@ -1271,7 +1583,7 @@ def print_status(status, file=None):
 def checker_profile_for_version(fpga_version):
     if fpga_version == RAW_FMAX_FPGA_VERSION:
         return "raw-fmax"
-    if fpga_version == CRC16_FMAX_FPGA_VERSION:
+    if fpga_version in CRC16_ONLY_FPGA_VERSIONS:
         return "crc16-fmax"
     return "payload"
 
@@ -1312,7 +1624,7 @@ def print_stats(stats):
         print("d5/24: crc32c_fail and seq_errors are not implemented (expected 0)")
     elif checker_profile == "crc16-fmax":
         print(
-            "d5/25: bits_checked is CRC16 coverage, not a bit-error "
+            "d5/25..d5/28: bits_checked is CRC16 coverage, not a bit-error "
             "denominator; BER is unavailable"
         )
 
@@ -1451,6 +1763,461 @@ def print_sweep_result(result):
         print(f"     {result['detail']}")
 
 
+def validate_delay_train_args(args):
+    if args.repeat <= 0:
+        raise ValueError("--repeat must be greater than zero")
+    if args.soak <= 0.0:
+        raise ValueError("--soak must be greater than zero")
+    if args.error_retries < 0:
+        raise ValueError("--error-retries must be nonnegative")
+    if args.verify_soak <= 0.0:
+        raise ValueError("--verify-soak must be greater than zero")
+    if args.verify_repeat <= 0:
+        raise ValueError("--verify-repeat must be greater than zero")
+    if not 0.0 < args.pclk_utilization <= 1.0:
+        raise ValueError("--pclk-utilization must be greater than 0 and at most 1")
+    if not 0 <= args.tap_min <= args.tap_max <= DYNAMIC_DELAY_MAX_TAP:
+        raise ValueError(
+            f"tap range must satisfy 0 <= min <= max <= "
+            f"{DYNAMIC_DELAY_MAX_TAP}"
+        )
+    if args.coarse_step <= 0:
+        raise ValueError("--coarse-step must be greater than zero")
+    if args.fine_step <= 0:
+        raise ValueError("--fine-step must be greater than zero")
+    if args.fine_step > args.coarse_step:
+        raise ValueError("--fine-step must not exceed --coarse-step")
+    if not (0 <= args.clock_tap_min <= args.clock_tap_max <=
+            DYNAMIC_DELAY_MAX_TAP):
+        raise ValueError(
+            f"clock tap range must satisfy 0 <= min <= max <= "
+            f"{DYNAMIC_DELAY_MAX_TAP}"
+        )
+    if args.clock_coarse_step <= 0:
+        raise ValueError("--clock-coarse-step must be greater than zero")
+    if args.clock_fine_step <= 0:
+        raise ValueError("--clock-fine-step must be greater than zero")
+    if args.clock_fine_step > args.clock_coarse_step:
+        raise ValueError(
+            "--clock-fine-step must not exceed --clock-coarse-step"
+        )
+
+    mode = MODE_BY_NAME[args.mode]
+    if str(args.pclk_khz).lower() == "auto":
+        pclk_khz = auto_pclk_khz(
+            mode,
+            args.lane_mbps,
+            args.width,
+            args.height,
+            args.pclk_utilization,
+        )
+    else:
+        pclk_khz = parse_int(str(args.pclk_khz))
+    reason = validate_config(
+        mode, args.lane_mbps, pclk_khz, args.width, args.height
+    )
+    if reason is not None:
+        raise ValueError(reason)
+    return mode, pclk_khz
+
+
+def summarize_delay_train_point(rows, required_measurements):
+    usable = [row for row in rows if row["result"] != "ERROR"]
+    valid = [
+        row for row in usable
+        if row["packets"] > 0 and row["bits_checked"] > 0
+    ]
+    errors = sum(checker_error_count(row) for row in valid)
+    packets = sum(row["packets"] for row in valid)
+    bits_checked = sum(row["bits_checked"] for row in valid)
+    pass_count = sum(row["result"] == "PASS" for row in usable)
+    error_rates = sorted(
+        checker_error_count(row) / row["packets"] for row in valid
+    )
+    p90_index = max(0, (9 * len(error_rates) + 9) // 10 - 1)
+    effective_rates = [row.get("effective_mbps", 0.0) for row in valid]
+    return {
+        "passed": (
+            len(usable) == required_measurements and
+            all(row["result"] == "PASS" for row in usable)
+        ),
+        "required_count": required_measurements,
+        "attempt_count": len(rows),
+        "error_start_count": len(rows) - len(usable),
+        "usable_count": len(usable),
+        "valid_count": len(valid),
+        "pass_count": pass_count,
+        "pass_ratio": pass_count / required_measurements,
+        "errors": errors,
+        "packets": packets,
+        "bits_checked": bits_checked,
+        "error_rate": errors / packets if packets else None,
+        "error_rate_median": (
+            statistics.median(error_rates) if error_rates else None
+        ),
+        "error_rate_p90": error_rates[p90_index] if error_rates else None,
+        "error_rate_max": error_rates[-1] if error_rates else None,
+        "effective_mbps_median": (
+            statistics.median(effective_rates) if effective_rates else 0.0
+        ),
+    }
+
+
+def annotate_measurement_summary(rows, summary, prefix):
+    fields = {
+        "attempt_count": summary["attempt_count"],
+        "error_start_count": summary["error_start_count"],
+        "usable_start_count": summary["usable_count"],
+        "valid_start_count": summary["valid_count"],
+        "pass_start_count": summary["pass_count"],
+        "pass_ratio": summary["pass_ratio"],
+        "errors_per_packet_pooled": summary["error_rate"],
+        "errors_per_packet_median": summary["error_rate_median"],
+        "errors_per_packet_p90": summary["error_rate_p90"],
+        "errors_per_packet_max": summary["error_rate_max"],
+        "effective_mbps_median": summary["effective_mbps_median"],
+        "stable_pass": int(summary["passed"]),
+    }
+    for row in rows:
+        row.update({f"{prefix}_{key}": value for key, value in fields.items()})
+
+
+def format_error_rate(value):
+    return "n/a" if value is None else f"{value:.6g}"
+
+
+def best_effort_training_point(points, preferred_tap):
+    if not points:
+        raise ValueError("at least one training point is required")
+    valid = [point for point in points if point["valid_count"] > 0]
+    candidates = valid or points
+
+    def score(point):
+        p90 = point["error_rate_p90"]
+        median = point["error_rate_median"]
+        maximum = point["error_rate_max"]
+        return (
+            max(0, point["required_count"] - point["valid_count"]),
+            float("inf") if p90 is None else p90,
+            float("inf") if median is None else median,
+            float("inf") if maximum is None else maximum,
+            point["required_count"] - point["pass_count"],
+            -point["packets"],
+            -point["bits_checked"],
+            point["errors"],
+            abs(point["tap"] - preferred_tap),
+            point["tap"],
+        )
+
+    return min(candidates, key=score)
+
+
+def run_delay_train_point(probe, stage, point_index, lane0, lane1,
+                          mode, lane_mbps, pclk_khz, width, height,
+                          soak, repeat, error_retries, clock=None):
+    apply_kwargs = {"clock": clock} if clock is not None else {}
+    apply_fpga_delay(probe, lane0, lane1, **apply_kwargs)
+    rows = []
+    usable_count = 0
+    error_count = 0
+    attempt = 0
+    while usable_count < repeat:
+        attempt += 1
+        result = run_one_sweep(
+            probe, mode, lane_mbps, pclk_khz, width, height, soak
+        )
+        row = {
+            "train_stage": stage,
+            "train_point": point_index + 1,
+            "train_attempt": attempt,
+            "train_measurement": usable_count + 1,
+            "train_selected": "",
+            "delay_lane0": lane0,
+            "delay_lane1": lane1,
+            "delay_clock": clock,
+        }
+        row.update(result)
+        rows.append(row)
+        if result["result"] == "ERROR":
+            error_count += 1
+            if error_count > error_retries:
+                break
+        else:
+            usable_count += 1
+
+    summary = summarize_delay_train_point(rows, repeat)
+    annotate_measurement_summary(rows, summary, "train_point")
+    results = "/".join(row["result"] for row in rows)
+    tap_text = f"{lane0:3d}/{lane1:3d}"
+    if clock is not None:
+        tap_text += f"/{clock:3d}"
+    print(
+        f"{stage:12s} taps={tap_text} "
+        f"result={results} pass={summary['pass_count']}/{repeat} "
+        f"errors/packet median="
+        f"{format_error_rate(summary['error_rate_median'])} "
+        f"p90={format_error_rate(summary['error_rate_p90'])}"
+    )
+    return rows, summary
+
+
+def write_delay_train_csv(path, rows):
+    if path is None or not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = []
+    for row in rows:
+        for key in row:
+            if key not in fieldnames:
+                fieldnames.append(key)
+    with path.open("w", newline="", encoding="utf-8") as output:
+        writer = csv.DictWriter(output, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+    print(f"wrote {path}")
+
+
+def print_pass_window(stage, window):
+    print(
+        f"{stage} PASS window={window['start_tap']}..{window['end_tap']} "
+        f"samples={window['sample_count']} center={window['center_tap']}"
+    )
+
+
+def mark_delay_train_selection(rows, stage, lane0, lane1, selection,
+                               clock=None):
+    for row in rows:
+        if (row["train_stage"] == stage and
+                row["delay_lane0"] == lane0 and
+                row["delay_lane1"] == lane1 and
+                row.get("delay_clock") == clock):
+            row["train_selected"] = selection
+
+
+def run_delay_train(probe, args):
+    mode, pclk_khz = validate_delay_train_args(args)
+    coarse_taps = make_tap_values(
+        args.tap_min, args.tap_max, args.coarse_step
+    )
+    clock_coarse_taps = make_tap_values(
+        args.clock_tap_min, args.clock_tap_max, args.clock_coarse_step
+    )
+    initial = read_fpga_delay_status(probe)
+    initial_pair = (initial["applied0"], initial["applied1"])
+    clock_supported = initial.get("clock_supported", False)
+    initial_clock = initial.get("applied_clock") if clock_supported else None
+    rows = []
+
+    def apply_values(lane0, lane1, clock):
+        kwargs = {"clock": clock} if clock is not None else {}
+        return apply_fpga_delay(probe, lane0, lane1, **kwargs)
+
+    def scan(stage, pairs, preferred_tap):
+        samples = []
+        points = []
+        for point_index, (selection_tap, lane0, lane1, clock) in enumerate(pairs):
+            point_rows, summary = run_delay_train_point(
+                probe,
+                stage,
+                point_index,
+                lane0,
+                lane1,
+                mode,
+                args.lane_mbps,
+                pclk_khz,
+                args.width,
+                args.height,
+                args.soak,
+                args.repeat,
+                args.error_retries,
+                clock,
+            )
+            rows.extend(point_rows)
+            summary.update({
+                "tap": selection_tap,
+                "lane0": lane0,
+                "lane1": lane1,
+                "clock": clock,
+            })
+            points.append(summary)
+            samples.append((selection_tap, summary["passed"]))
+
+        window = longest_pass_window(samples)
+        if window is not None:
+            selected_tap = window["center_tap"]
+            selected = next(point for point in points
+                            if point["tap"] == selected_tap)
+            selection = "pass-center"
+            print_pass_window(stage, window)
+        else:
+            selected = best_effort_training_point(points, preferred_tap)
+            selected_tap = selected["tap"]
+            sample_index = next(
+                index for index, (tap, _passed) in enumerate(samples)
+                if tap == selected_tap
+            )
+            window = {
+                "start_tap": selected_tap,
+                "end_tap": selected_tap,
+                "center_tap": selected_tap,
+                "sample_count": 0,
+                "start_index": sample_index,
+                "end_index": sample_index,
+            }
+            print(
+                f"{stage} has no PASS window; best-effort tap={selected_tap} "
+                "errors/packet "
+                f"median={format_error_rate(selected['error_rate_median'])} "
+                f"p90={format_error_rate(selected['error_rate_p90'])} "
+                f"passes={selected['pass_count']}/"
+                f"{selected['required_count']} packets={selected['packets']}"
+            )
+            selection = "best-effort"
+
+        mark_delay_train_selection(
+            rows, stage, selected["lane0"], selected["lane1"], selection,
+            selected["clock"],
+        )
+        return window, selected
+
+    initial_text = f"{initial_pair[0]}/{initial_pair[1]}"
+    if clock_supported:
+        initial_text += f"/{initial_clock}"
+    print(
+        f"training IODELAY taps at {args.lane_mbps} Mbps/lane, "
+        f"pclk={pclk_khz} kHz, initial={initial_text}"
+    )
+    try:
+        selected_clock = initial_clock
+        if clock_supported:
+            clock_coarse_window, _clock_coarse_point = scan(
+                "clock-coarse",
+                (
+                    (tap, initial_pair[0], initial_pair[1], tap)
+                    for tap in clock_coarse_taps
+                ),
+                initial_clock,
+            )
+            clock_fine_taps = refinement_taps(
+                clock_coarse_taps,
+                clock_coarse_window,
+                args.clock_fine_step,
+            )
+            clock_coarse_center = clock_coarse_window["center_tap"]
+            clock_fine_window, _clock_fine_point = scan(
+                "clock-fine",
+                (
+                    (tap, initial_pair[0], initial_pair[1], tap)
+                    for tap in clock_fine_taps
+                ),
+                clock_coarse_center,
+            )
+            selected_clock = clock_fine_window["center_tap"]
+        else:
+            print("clock training skipped: FPGA d5/24 or d5/25")
+
+        coarse_window, _coarse_point = scan(
+            "coarse",
+            ((tap, tap, tap, selected_clock) for tap in coarse_taps),
+            (initial_pair[0] + initial_pair[1]) / 2,
+        )
+
+        fine_taps = refinement_taps(
+            coarse_taps, coarse_window, args.fine_step
+        )
+        coarse_center = coarse_window["center_tap"]
+        lane0_window, _lane0_point = scan(
+            "lane0",
+            (
+                (tap, tap, coarse_center, selected_clock)
+                for tap in fine_taps
+            ),
+            coarse_center,
+        )
+
+        lane0_center = lane0_window["center_tap"]
+        lane1_window, _lane1_point = scan(
+            "lane1",
+            (
+                (tap, lane0_center, tap, selected_clock)
+                for tap in fine_taps
+            ),
+            coarse_center,
+        )
+
+        recommended = (
+            lane0_center, lane1_window["center_tap"], selected_clock
+        )
+        verify_rows, verify = run_delay_train_point(
+            probe,
+            "verify",
+            0,
+            recommended[0],
+            recommended[1],
+            mode,
+            args.lane_mbps,
+            pclk_khz,
+            args.width,
+            args.height,
+            args.verify_soak,
+            args.verify_repeat,
+            args.error_retries,
+            recommended[2],
+        )
+        rows.extend(verify_rows)
+        mark_delay_train_selection(
+            rows, "verify", recommended[0], recommended[1],
+            "verified" if verify["passed"] else "rejected",
+            recommended[2],
+        )
+        if not verify["passed"]:
+            apply_values(initial_pair[0], initial_pair[1], initial_clock)
+            clock_text = (
+                f"/{recommended[2]}" if recommended[2] is not None else ""
+            )
+            initial_clock_text = (
+                f"/{initial_clock}" if initial_clock is not None else ""
+            )
+            print(
+                f"best-effort data taps="
+                f"{recommended[0]}/{recommended[1]}{clock_text} "
+                f"failed verification; restored initial="
+                f"{initial_pair[0]}/{initial_pair[1]}{initial_clock_text}"
+            )
+            return 1
+
+        final = read_fpga_delay_status(probe)
+        final_values = (final["applied0"], final["applied1"])
+        expected_values = recommended[:2]
+        if clock_supported:
+            final_values += (final.get("applied_clock"),)
+            expected_values += (recommended[2],)
+        if final_values != expected_values:
+            raise RuntimeError(
+                "verified IODELAY readback changed: "
+                f"{'/'.join(str(value) for value in final_values)}, expected "
+                f"{'/'.join(str(value) for value in expected_values)}"
+            )
+        clock_text = (
+            f"/{recommended[2]}" if recommended[2] is not None else ""
+        )
+        print(
+            f"recommended data taps="
+            f"{recommended[0]}/{recommended[1]}{clock_text} "
+            "(verified and applied)"
+        )
+        print_delay_status(final)
+        return 0
+    except BaseException as exc:
+        try:
+            apply_values(initial_pair[0], initial_pair[1], initial_clock)
+        except BaseException as cleanup_error:
+            annotate_cleanup_error(exc, cleanup_error, "initial IODELAY restore")
+        raise
+    finally:
+        write_delay_train_csv(args.csv, rows)
+
+
 def add_config_arguments(parser, sweep=False):
     parser.add_argument(
         "--mode",
@@ -1500,6 +2267,8 @@ def build_parser():
   %(prog)s trace-read
   %(prog)s delay-status
   %(prog)s delay-set --lane0 24 --lane1 28
+  %(prog)s delay-set --lane0 24 --lane1 28 --clock 32 --phase 2
+  %(prog)s delay-train --lane-mbps 720 --pclk-khz auto --csv dsi_taps.csv
   %(prog)s sweep --lane-mbps 80:1000:20 --pclk-khz auto --soak 5
   %(prog)s sweep --delay-lane0 24 --delay-lane1 28 --lane-mbps 680:760:20
   %(prog)s sweep --mode prbs31 --lane-mbps 800,900,1000 --pclk-khz 80000,120000 --csv dsi.csv
@@ -1523,14 +2292,90 @@ def build_parser():
 
     sub.add_parser(
         "delay-status",
-        help="read stopped/released d5/24 or d5/25 dynamic IODELAY state",
+        help="read stopped/released d5/24..d5/28 RX timing state",
     )
     delay_set = sub.add_parser(
         "delay-set",
-        help="safely apply stopped/released d5/24 or d5/25 IODELAY taps",
+        help="safely apply stopped/released d5/24..d5/28 RX timing",
     )
     delay_set.add_argument("--lane0", type=parse_int, required=True)
     delay_set.add_argument("--lane1", type=parse_int, required=True)
+    delay_set.add_argument(
+        "--clock", type=parse_int,
+        help="d5/26..d5/28 clock tap; omitted preserves its applied value",
+    )
+    delay_set.add_argument(
+        "--phase", type=parse_phase,
+        help="d5/28 RX gearbox phase 0..3; replayed at each next session",
+    )
+
+    delay_train = sub.add_parser(
+        "delay-train",
+        help="hierarchically train d5/26..d5/28 clock and data IODELAY taps",
+    )
+    delay_train.add_argument(
+        "--mode", choices=("raw", "prbs31"), default="raw",
+        help="FPGA checker mode (default: raw)",
+    )
+    delay_train.add_argument("--lane-mbps", type=parse_int, default=80)
+    delay_train.add_argument(
+        "--pclk-khz", default="auto",
+        help="pixel clock in kHz, or auto (default: auto)",
+    )
+    delay_train.add_argument("--width", type=parse_int, default=1024)
+    delay_train.add_argument("--height", type=parse_int, default=64)
+    delay_train.add_argument(
+        "--soak", type=positive_float, default=2.0,
+        help="seconds measured for each tap attempt (default: 2.0)",
+    )
+    delay_train.add_argument(
+        "--repeat", type=parse_int, default=3,
+        help="independent starts required to PASS at each tap (default: 3)",
+    )
+    delay_train.add_argument(
+        "--error-retries", type=parse_int, default=2,
+        help="extra attempts after transient ERROR results (default: 2)",
+    )
+    delay_train.add_argument(
+        "--verify-soak", type=positive_float, default=10.0,
+        help="seconds for each final verification attempt (default: 10.0)",
+    )
+    delay_train.add_argument(
+        "--verify-repeat", type=parse_int, default=3,
+        help="independent PASS starts required at final taps (default: 3)",
+    )
+    delay_train.add_argument(
+        "--pclk-utilization", type=float, default=1.0,
+        help="line-budget fraction used by auto pclk (default: 1.0)",
+    )
+    delay_train.add_argument("--tap-min", type=parse_int, default=0)
+    delay_train.add_argument(
+        "--tap-max", type=parse_int, default=DYNAMIC_DELAY_MAX_TAP
+    )
+    delay_train.add_argument(
+        "--coarse-step", type=parse_int, default=8,
+        help="diagonal lane0=lane1 scan step (default: 8)",
+    )
+    delay_train.add_argument(
+        "--fine-step", type=parse_int, default=1,
+        help="independent lane refinement step (default: 1)",
+    )
+    delay_train.add_argument("--clock-tap-min", type=parse_int, default=0)
+    delay_train.add_argument(
+        "--clock-tap-max", type=parse_int, default=DYNAMIC_DELAY_MAX_TAP
+    )
+    delay_train.add_argument(
+        "--clock-coarse-step", type=parse_int, default=8,
+        help="d5/26..d5/28 clock coarse scan step (default: 8)",
+    )
+    delay_train.add_argument(
+        "--clock-fine-step", type=parse_int, default=1,
+        help="d5/26..d5/28 clock refinement step (default: 1)",
+    )
+    delay_train.add_argument(
+        "--csv", type=Path,
+        help="write every measured attempt and tap pair",
+    )
 
     trace_capture = sub.add_parser(
         "trace-capture",
@@ -1563,8 +2408,8 @@ def build_parser():
         help="seconds measured at each point (default: 2.0)",
     )
     sweep.add_argument(
-        "--repeat", type=parse_int, default=1,
-        help="repetitions per rate/clock point (default: 1)",
+        "--repeat", type=parse_int, default=3,
+        help="independent starts per rate/clock point (default: 3)",
     )
     sweep.add_argument(
         "--pclk-utilization", type=float, default=1.0,
@@ -1580,11 +2425,15 @@ def build_parser():
     )
     sweep.add_argument(
         "--delay-lane0", type=parse_int,
-        help="apply this d5/24 or d5/25 lane0 IODELAY tap before the sweep",
+        help="apply this d5/24..d5/28 lane0 IODELAY tap before the sweep",
     )
     sweep.add_argument(
         "--delay-lane1", type=parse_int,
-        help="apply this d5/24 or d5/25 lane1 IODELAY tap before the sweep",
+        help="apply this d5/24..d5/28 lane1 IODELAY tap before the sweep",
+    )
+    sweep.add_argument(
+        "--phase", type=parse_phase,
+        help="set one d5/28 RX gearbox phase 0..3 for every sweep start",
     )
     return parser
 
@@ -1605,11 +2454,17 @@ def run_sweep(probe, args):
         fixed_pclks = parse_number_spec(
             args.pclk_khz, 938, 240_000, "pixel clock"
         )
+    phase = getattr(args, "phase", None)
+    delay_status = None
+    if phase is not None:
+        delay_status = set_fpga_phase_target(probe, phase)
     if delay_lane0 is not None:
         delay_status = apply_fpga_delay(probe, delay_lane0, delay_lane1)
+    if delay_status is not None:
         print_delay_status(delay_status)
 
     results = []
+    stable_points = []
     print_sweep_header()
     stop_requested = False
     for rate in rates:
@@ -1625,24 +2480,53 @@ def run_sweep(probe, args):
             if reason is not None:
                 print(f"{rate:4d} {pclk:9d} SKIP   {reason}")
                 continue
-            for _ in range(args.repeat):
-                result = run_one_sweep(
+            point_results = []
+            for start_index in range(args.repeat):
+                measured = run_one_sweep(
                     probe, mode, rate, pclk, args.width, args.height, args.soak
                 )
                 if delay_lane0 is not None:
-                    result["delay_lane0"] = delay_lane0
-                    result["delay_lane1"] = delay_lane1
+                    measured["delay_lane0"] = delay_lane0
+                    measured["delay_lane1"] = delay_lane1
+                if phase is not None:
+                    measured["phase"] = phase
+                result = dict(measured)
+                result["sweep_start"] = start_index + 1
                 results.append(result)
+                point_results.append(result)
                 print_sweep_result(result)
-                if args.stop_on_fail and result["result"] != "PASS":
-                    stop_requested = True
-                    break
+            summary = summarize_delay_train_point(
+                point_results, args.repeat
+            )
+            annotate_measurement_summary(
+                point_results, summary, "sweep_group"
+            )
+            print(
+                f"     starts PASS={summary['pass_count']}/{args.repeat} "
+                f"stable={int(summary['passed'])} errors/packet "
+                f"median={format_error_rate(summary['error_rate_median'])} "
+                f"p90={format_error_rate(summary['error_rate_p90'])} "
+                f"max={format_error_rate(summary['error_rate_max'])}"
+            )
+            if summary["passed"]:
+                stable_points.append({
+                    "lane_mbps": rate,
+                    "pclk_khz": pclk,
+                    "effective_mbps": summary["effective_mbps_median"],
+                    "lane_utilization_pct": (
+                        summary["effective_mbps_median"] /
+                        (DSI_LANES * rate) * 100.0
+                    ),
+                })
+            if args.stop_on_fail and not summary["passed"]:
+                stop_requested = True
             if stop_requested:
                 break
         if stop_requested:
             break
 
     if args.csv and results:
+        args.csv.parent.mkdir(parents=True, exist_ok=True)
         with args.csv.open("w", newline="", encoding="utf-8") as output:
             writer = csv.DictWriter(output, fieldnames=results[0].keys())
             writer.writeheader()
@@ -1650,15 +2534,15 @@ def run_sweep(probe, args):
         print(f"wrote {args.csv}")
 
     passing = [item for item in results if item["result"] == "PASS"]
-    if passing:
-        best = max(passing, key=lambda item: item["effective_mbps"])
+    if stable_points:
+        best = max(stable_points, key=lambda item: item["effective_mbps"])
         print(
-            f"best PASS: {best['effective_mbps']:.3f} Mbps effective at "
+            f"best stable PASS: {best['effective_mbps']:.3f} Mbps effective at "
             f"{best['lane_mbps']} Mbps/lane, pclk={best['pclk_khz']} kHz "
             f"({best['lane_utilization_pct']:.1f}% of aggregate lane rate)"
         )
     else:
-        print("no passing sweep point")
+        print("no stable passing sweep point")
     return 0 if results and len(passing) == len(results) else 1
 
 
@@ -1714,10 +2598,16 @@ def main(argv=None):
                 print_delay_status(read_fpga_delay_status(probe))
                 return 0
             if args.command == "delay-set":
+                if args.phase is not None:
+                    set_fpga_phase_target(probe, args.phase)
                 print_delay_status(
-                    apply_fpga_delay(probe, args.lane0, args.lane1)
+                    apply_fpga_delay(
+                        probe, args.lane0, args.lane1, clock=args.clock
+                    )
                 )
                 return 0
+            if args.command == "delay-train":
+                return run_delay_train(probe, args)
             if args.command == "trace-capture":
                 return run_trace_capture_loop(probe, args)
             if args.command == "trace-read":

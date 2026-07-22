@@ -132,9 +132,10 @@ and DAP/JTAG commands that can mutate FPGA state. USB detach and bus reset only
 notify the dedicated DSI lifecycle task; peripheral teardown never runs in the
 USB callback.
 On MCU boot, the module reads only FPGA identity first. It releases stale
-arm/termination state only for the recognized `d5/22`, `d5/23`, `d5/24`, and
-`d5/25` DSI checkers; every other FPGA image receives no register access beyond
-the two identity reads and no writes. A failed synchronous START stalls EP0 by design.
+arm/termination state only for the recognized `d5/22` through `d5/28` DSI
+checkers; every other FPGA image, including `d5/29`, receives no register access
+beyond the two identity reads and no writes. A failed synchronous START stalls
+EP0 by design.
 The host tool follows that STALL with STATUS and reports the device
 `last_error` plus FPGA status and termination state in the original exception.
 
@@ -171,17 +172,31 @@ python tools\hbprobe_dsi_tx.py stats
 python tools\hbprobe_dsi_tx.py stop
 python tools\hbprobe_dsi_tx.py delay-status
 python tools\hbprobe_dsi_tx.py delay-set --lane0 24 --lane1 28
+python tools\hbprobe_dsi_tx.py delay-set --lane0 24 --lane1 28 --clock 32
+python tools\hbprobe_dsi_tx.py delay-set --lane0 24 --lane1 28 --clock 32 --phase 2
+python tools\hbprobe_dsi_tx.py delay-train --lane-mbps 720 --pclk-khz auto --csv dsi_taps.csv
 python tools\hbprobe_dsi_tx.py sweep --delay-lane0 24 --delay-lane1 28 --lane-mbps 680:760:20 --pclk-khz auto --width 1920 --height 64
+python tools\hbprobe_dsi_tx.py sweep --phase 2 --lane-mbps 720 --pclk-khz auto --width 1920 --height 64
 ```
 
 Dynamic IODELAY commands are accepted only for an inactive, fully released
-`d5/24` or `d5/25` FPGA image that advertises the delay controller. The tool
+`d5/24..d5/28` FPGA image that advertises the delay controller. The tool
 verifies both the HBProbe DSI lifecycle status and direct FPGA identity/safety
 registers, writes lane targets at `0x38/0x39`, applies through `0x3a`, waits for
 the `0x3b` request/ack handshake, and checks applied taps at `0x3c/0x3d`. Both
 `--delay-lane0` and `--delay-lane1` are required when attaching one tap pair to
-a payload sweep. Direct FPGA register access is closed with request `0x96` on
-both success and failure paths before control returns to the caller.
+a payload sweep. The `d5/26` through `d5/28` profiles additionally expose the clock
+target, applied tap, and state at `0x3e..0x40`; one apply updates all three taps
+while RX reset is held. `d5/27` inherits this ABI and resets/re-arms receiver
+session state at each DSI session boundary. `d5/28` adds a two-bit gearbox phase
+target at `0x41` and status at `0x42`: applied phase, write permission, ready,
+busy, calibration-active, aligner-hold, and supported flags. `--phase 0..3`
+writes and reads back only the target while DSI is stopped and released; there
+is no phase commit register, and the FPGA replays that target at every following
+session start. A fixed `sweep --phase N` therefore sets the phase once before
+all independent starts. Direct FPGA register access is
+closed with request `0x96` on both success and failure paths before control
+returns to the caller.
 
 For the minimal `d5/22` raw-wire diagnostic, use the fixed trace profile. It
 is deliberately limited to the already validated 2-lane, 80 Mbps/lane,
@@ -229,7 +244,7 @@ byte/pixel rotation are independent of the packet offset in the trace. CSI-2
 CRC16 is checked separately. The optional words file contains 512
 little-endian 32-bit trace words; the wire file contains 1024 bytes interleaved
 as lane0 then lane1. This short trace is for raw connectivity/protocol
-diagnosis, not a high-rate signoff or a replacement for the `d5/23..25`
+diagnosis, not a high-rate signoff or a replacement for the `d5/23..28`
 long-running payload sweep.
 
 The `d5/24` RAW checker derives its expected phase from the line word count, so
@@ -244,8 +259,9 @@ payload is never counted as effective. FPGA `d5/23` supports raw and PRBS31
 checking. The timing-focused `d5/24` image supports raw checking; its CRC32C
 and sequence counters are not implemented and must read zero, while native
 CRC16, raw-pattern bit errors, checked bits, and protocol errors remain valid.
-The `d5/25` `crc16-fmax` image uses only the native CSI packet CRC16 plus
-protocol checks to qualify the physical DSI link. It does not compare payload
+The `d5/25` through `d5/28` `crc16-fmax` images use only the native CSI packet
+CRC16 plus protocol checks to qualify the physical DSI link. They do not
+compare payload
 bytes against the intended P4 framebuffer, so it cannot detect a repeatable
 framebuffer-generation error that also has a valid transmitted CRC. For this
 profile, `bits_checked` reports CRC16 coverage rather than a bit-error
