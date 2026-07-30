@@ -1,0 +1,64 @@
+python.exe : 
+At line:5 char:1
++ & 'C:\Python313\python.exe' 'G:\agent_test_project\daplinkv2_hw_hbpro ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+stage=1 bits=0 page=0/0 word=0 verify=0/0 elapsed_us=101368
+stage=4 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=203129
+stage=5 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=304577
+stage=6 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=405629
+stage=6 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=506693
+stage=6 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=607764
+stage=6 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=708670
+stage=6 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=809753
+stage=6 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=910789
+stage=8 bits=2068592 page=0/0 word=0 verify=0/0 elapsed_us=1011614
+{
+  "bitstream_bits": 2068592,
+  "bitstream_bytes": 258574,
+  "buffer_capacity": 2070602,
+  "elapsed_us": 1011614,
+  "errors": [],
+  "expected_crc32": 528630815,
+  "expected_size": 2070602,
+  "flags": 0,
+  "flash_current_page": 0,
+  "flash_current_word": 0,
+  "flash_pages": 0,
+  "flash_payload_bytes": 0,
+  "fs_idcode": 285231131,
+  "idcode": 285231131,
+  "internal_free_bytes": 449076,
+  "internal_largest_free_block": 368640,
+  "jtag_clock_hz": 4000000,
+  "jtag_elapsed_us": 790689,
+  "last_error": 0,
+  "magic": 1196904519,
+  "op": 4,
+  "parse_elapsed_us": 161608,
+  "program_elapsed_us": 952478,
+  "program_stage": 8,
+  "psram_free_bytes": 31365504,
+  "psram_largest_free_block": 28835840,
+  "received_size": 2070602,
+  "running_crc32": 528630815,
+  "sequence": 508,
+  "state": 5,
+  "state_name": "programmed",
+  "status": 0,
+  "status_after_erase": 233504,
+  "status_after_preamble": 258080,
+  "status_final": 258080,
+  "status_initial": 258080,
+  "target": 1,
+  "usercode_expected": 11100,
+  "usercode_read": 11100,
+  "verify_actual": 0,
+  "verify_current_word": 0,
+  "verify_expected": 0,
+  "verify_mismatch_index": 4294967295,
+  "verify_words": 0,
+  "version": 1
+}

@@ -115,6 +115,7 @@ STATS_HEADER_KEYS = (
 
 DSI_DPI_SOURCE_HZ = 240_000_000
 DSI_DPI_MAX_DIV = 256
+DSI_LANE_MBPS_MAX = 1200
 DSI_LANES = 2
 DSI_BYTES_PER_PIXEL = 2
 DSI_H_BLANK = 3
@@ -486,8 +487,8 @@ def validate_config(mode, lane_mbps, pclk_khz, width, height):
         return "mode is not supported"
     if mode == MODE_RAW and width % 128:
         return "raw width must be a multiple of 128 pixels"
-    if not 80 <= lane_mbps <= 1000:
-        return "lane rate must be 80..1000 Mbps"
+    if not 80 <= lane_mbps <= DSI_LANE_MBPS_MAX:
+        return f"lane rate must be 80..{DSI_LANE_MBPS_MAX} Mbps"
     if not 938 <= pclk_khz <= 240_000:
         return "pixel clock must be 938..240000 kHz"
     if not DSI_TRANSPORT_HEADER // DSI_BYTES_PER_PIXEL <= width <= DSI_H_ACTIVE_MAX:
@@ -2447,7 +2448,9 @@ def run_sweep(probe, args):
     delay_lane1 = getattr(args, "delay_lane1", None)
     if (delay_lane0 is None) != (delay_lane1 is None):
         raise ValueError("--delay-lane0 and --delay-lane1 must be used together")
-    rates = parse_number_spec(args.lane_mbps, 80, 1000, "lane rate")
+    rates = parse_number_spec(
+        args.lane_mbps, 80, DSI_LANE_MBPS_MAX, "lane rate"
+    )
     mode = MODE_BY_NAME[args.mode]
     fixed_pclks = None
     if args.pclk_khz.lower() != "auto":

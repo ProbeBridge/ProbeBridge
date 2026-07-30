@@ -1,0 +1,19 @@
+rate  pclk_req pclk_actual fpga result payload_Mbps good_Mbps effective util% packets bits_checked BER errors
+1100    120000    120.000   25 FAIL       1830.978     8.255     8.255   0.4   59890   1839820800       n/a  59620
+     integrity_error_count=59620
+1100    120000    120.000   25 FAIL       1831.200  1469.056  1469.056  66.8   59905   1840281600       n/a  11847
+     integrity_error_count=11847
+1100    120000    120.000   25 FAIL       1831.253    30.469    30.469   1.4   59922   1840803840       n/a  58925
+     integrity_error_count=58925
+1100    120000    120.000   25 FAIL       1831.219     0.000     0.000   0.0   59919   1840711680       n/a  59919
+     integrity_error_count=59919
+1100    120000    120.000   25 PASS       1831.223  1831.223  1831.223  83.2   59911   1840465920       n/a      0
+1100    120000    120.000   25 FAIL       1831.219  1742.625  1742.625  79.2   59901   1840158720       n/a   2898
+     integrity_error_count=2898
+1100    120000    120.000   25 PASS       1831.233  1831.233  1831.233  83.2   59918   1840680960       n/a      0
+1100    120000    120.000   25 PASS       1831.237  1831.237  1831.237  83.2   59924   1840865280       n/a      0
+1100    120000    120.000   25 PASS       1831.216  1831.216  1831.216  83.2   59900   1840128000       n/a      0
+1100    120000    120.000   25 PASS       1831.200  1831.200  1831.200  83.2   59903   1840220160       n/a      0
+     starts PASS=5/10 stable=0 errors/packet median=0.0241899 p90=0.995492 max=1
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\p2_f6_r1_c1_restart_1100_10x1s.csv
+no stable passing sweep point

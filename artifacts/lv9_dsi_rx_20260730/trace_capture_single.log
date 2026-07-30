@@ -1,0 +1,23 @@
+trace iteration 1/1
+running capture completed before guarded STOP:
+state=running enabled=1 active=1 last_error=0
+mode=trace lanes=2 lane_rate=80 Mbps pclk_request=4000 kHz pclk_actual=4000000 Hz
+geometry=64x16 frame_bytes=2048 starts=1 stops=0
+ldo=channel3 2500 mV acquired=1
+fpga=id:0xd5 version:34 status:0xaf lp:0x00 term:0x03
+dsi_host=0x3134312a int0=0x00000000 int1=0x00000000 bridge_raw=0x00000000 bridge_st=0x00000000
+guarded STOP completed; reading retained FPGA trace
+trace FPGA=d5/22 status=0xa7 term=0x04 format=1 words=512
+sample_tags=PASS errors=0 HS_copies=PASS HS_active=PASS
+trace_hash=PASS calculated=0xe22bec94 frozen=0xe22bec94 last_word=PASS
+first DT=0x0e long packet: offset=280 header=0e 80 00 24 ECC=PASS
+payload[0:64]:
+  0000: 50 51 52 53 54 55 56 57 58 59 5a 5b 5c 5d 5e 5f
+  0010: 60 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f
+  0020: 70 71 72 73 74 75 76 77 78 79 7a 7b 7c 7d 7e 7f
+  0030: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f
+payload_cyclic_increment=PASS phase=0x50 modulo=128 rotation=80 bytes/40 pixels
+CRC16=PASS wire=0xd748 calculated=0xd748
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\capture\dsi_trace_single.bin
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\capture\dsi_wire_single.bin
+trace loop: attempted=1/1 failures=0 interval_ms=0 elapsed=0.067s

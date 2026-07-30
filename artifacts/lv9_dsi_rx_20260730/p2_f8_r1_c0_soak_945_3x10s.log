@@ -1,0 +1,7 @@
+rate  pclk_req pclk_actual fpga result payload_Mbps good_Mbps effective util% packets bits_checked BER errors
+ 945    117331    120.000   25 PASS       1790.240  1790.240  1790.240  94.7  583051  17911326720       n/a      0
+ 945    117331    120.000   25 PASS       1790.247  1790.247  1790.247  94.7  583038  17910927360       n/a      0
+ 945    117331    120.000   25 PASS       1790.245  1790.245  1790.245  94.7  583072  17911971840       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\p2_f8_r1_c0_soak_945_3x10s.csv
+best stable PASS: 1790.245 Mbps effective at 945 Mbps/lane, pclk=117331 kHz (94.7% of aggregate lane rate)

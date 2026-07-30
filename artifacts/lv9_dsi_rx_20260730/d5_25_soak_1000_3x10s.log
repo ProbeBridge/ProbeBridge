@@ -1,0 +1,8 @@
+rate  pclk_req pclk_actual fpga result payload_Mbps good_Mbps effective util% packets bits_checked BER errors
+1000    120000    120.000   25 PASS       1831.208  1831.208  1831.208  91.6  596403  18321500160       n/a      0
+1000    120000    120.000   25 PASS       1831.207  1831.207  1831.207  91.6  596381  18320824320       n/a      0
+1000    120000    120.000   -- ERROR         0.000     0.000     0.000   0.0       0            0       n/a      0
+     USB OUT request 0xb1 failed: [Errno 32] Pipe error; device state=error active=0 last_error=259 (0x00000103) fpga=d5/25 status=0x07 term=0x04
+     starts PASS=2/3 stable=0 errors/packet median=0 p90=0 max=0
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\d5_25_soak_1000_3x10s.csv
+no stable passing sweep point

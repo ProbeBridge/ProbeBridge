@@ -1,0 +1,6 @@
+state=off enabled=1 active=0 last_error=0
+mode=trace lanes=2 lane_rate=80 Mbps pclk_request=4000 kHz pclk_actual=4000000 Hz
+geometry=64x16 frame_bytes=2048 starts=331 stops=331
+ldo=channel3 2500 mV acquired=0
+fpga=id:0xd5 version:34 status:0xa3 lp:0x3f term:0x04
+dsi_host=0x00000000 int0=0x00000000 int1=0x00000000 bridge_raw=0x00000000 bridge_st=0x00000000

@@ -13,6 +13,18 @@
 #define MIPI_DSI_DEFAULT_ESCAPE_CLOCK_FREQ_MHZ  18
 #define MIPI_DSI_PHY_READY_TIMEOUT_MS            500
 
+/*
+ * ESP-IDF 6.0.1's private esp_lcd_dsi_bus_t does not yet contain the PHY
+ * clock-source tracking fields used by the guarded teardown below. Keep the
+ * upstream object as the first member so every ESP-IDF consumer sees its
+ * expected ABI, while this override retains the two values in a private tail.
+ */
+typedef struct {
+    esp_lcd_dsi_bus_t upstream;
+    soc_module_clk_t phy_pllref_clk_src;
+    soc_module_clk_t phy_cfg_clk_src;
+} hbprobe_lcd_dsi_bus_t;
+
 static bool mipi_dsi_deadline_pending(TickType_t deadline,
                                       TickType_t timeout_ticks)
 {
@@ -35,11 +47,13 @@ esp_err_t esp_lcd_new_dsi_bus(const esp_lcd_dsi_bus_config_t *bus_config, esp_lc
     // So user HAS TO specify the bus ID by themselves, according to their PCB design.
     int bus_id = bus_config->bus_id;
     ESP_RETURN_ON_FALSE(bus_id >= 0 && bus_id < MIPI_DSI_LL_GET(BUS_NUM), ESP_ERR_INVALID_ARG, TAG, "invalid bus ID %d", bus_id);
-    esp_lcd_dsi_bus_t *dsi_bus = heap_caps_calloc(1, sizeof(esp_lcd_dsi_bus_t), DSI_MEM_ALLOC_CAPS);
-    ESP_RETURN_ON_FALSE(dsi_bus, ESP_ERR_NO_MEM, TAG, "no memory for DSI bus");
+    hbprobe_lcd_dsi_bus_t *tracked_bus =
+        heap_caps_calloc(1, sizeof(hbprobe_lcd_dsi_bus_t), DSI_MEM_ALLOC_CAPS);
+    ESP_RETURN_ON_FALSE(tracked_bus, ESP_ERR_NO_MEM, TAG, "no memory for DSI bus");
+    esp_lcd_dsi_bus_t *dsi_bus = &tracked_bus->upstream;
     dsi_bus->bus_id = bus_id;
-    dsi_bus->phy_pllref_clk_src = SOC_MOD_CLK_INVALID;
-    dsi_bus->phy_cfg_clk_src = SOC_MOD_CLK_INVALID;
+    tracked_bus->phy_pllref_clk_src = SOC_MOD_CLK_INVALID;
+    tracked_bus->phy_cfg_clk_src = SOC_MOD_CLK_INVALID;
 
     // Enable the APB clock for accessing the DSI host and bridge registers
     PERIPH_RCC_ATOMIC() {
@@ -57,11 +71,11 @@ esp_err_t esp_lcd_new_dsi_bus(const esp_lcd_dsi_bus_config_t *bus_config, esp_lc
 #endif
     }
     ESP_GOTO_ON_ERROR(esp_clk_tree_enable_src((soc_module_clk_t)phy_clk_src, true), err, TAG, "clock source enable failed");
-    dsi_bus->phy_pllref_clk_src = (soc_module_clk_t)phy_clk_src;
+    tracked_bus->phy_pllref_clk_src = (soc_module_clk_t)phy_clk_src;
 
     // always use the default clock source for the DSI PHY configuration
     ESP_GOTO_ON_ERROR(esp_clk_tree_enable_src((soc_module_clk_t)MIPI_DSI_PHY_CFG_CLK_SRC_DEFAULT, true), err, TAG, "clock source enable failed");
-    dsi_bus->phy_cfg_clk_src = (soc_module_clk_t)MIPI_DSI_PHY_CFG_CLK_SRC_DEFAULT;
+    tracked_bus->phy_cfg_clk_src = (soc_module_clk_t)MIPI_DSI_PHY_CFG_CLK_SRC_DEFAULT;
 
     // enable the clock source for DSI PHY
     PERIPH_RCC_ATOMIC() {
@@ -161,6 +175,7 @@ err:
 esp_err_t esp_lcd_del_dsi_bus(esp_lcd_dsi_bus_handle_t bus)
 {
     ESP_RETURN_ON_FALSE(bus, ESP_ERR_INVALID_ARG, TAG, "invalid argument");
+    hbprobe_lcd_dsi_bus_t *tracked_bus = (hbprobe_lcd_dsi_bus_t *)bus;
     int bus_id = bus->bus_id;
     // Enter PHY/host shutdown while their configuration and APB clocks are
     // still available. This is also required on a partially initialized bus.
@@ -172,13 +187,13 @@ esp_err_t esp_lcd_del_dsi_bus(esp_lcd_dsi_bus_handle_t bus)
         mipi_dsi_ll_enable_phy_pllref_clock(bus_id, false);
         mipi_dsi_ll_enable_phy_config_clock(bus_id, false);
     }
-    if (bus->phy_pllref_clk_src != SOC_MOD_CLK_INVALID) {
-        esp_clk_tree_enable_src(bus->phy_pllref_clk_src, false);
-        bus->phy_pllref_clk_src = SOC_MOD_CLK_INVALID;
+    if (tracked_bus->phy_pllref_clk_src != SOC_MOD_CLK_INVALID) {
+        esp_clk_tree_enable_src(tracked_bus->phy_pllref_clk_src, false);
+        tracked_bus->phy_pllref_clk_src = SOC_MOD_CLK_INVALID;
     }
-    if (bus->phy_cfg_clk_src != SOC_MOD_CLK_INVALID) {
-        esp_clk_tree_enable_src(bus->phy_cfg_clk_src, false);
-        bus->phy_cfg_clk_src = SOC_MOD_CLK_INVALID;
+    if (tracked_bus->phy_cfg_clk_src != SOC_MOD_CLK_INVALID) {
+        esp_clk_tree_enable_src(tracked_bus->phy_cfg_clk_src, false);
+        tracked_bus->phy_cfg_clk_src = SOC_MOD_CLK_INVALID;
     }
     // disable the APB clock for accessing the DSI peripheral registers
     PERIPH_RCC_ATOMIC() {

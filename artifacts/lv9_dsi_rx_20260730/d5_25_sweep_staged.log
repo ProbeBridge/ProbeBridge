@@ -1,0 +1,27 @@
+rate  pclk_req pclk_actual fpga result payload_Mbps good_Mbps effective util% packets bits_checked BER errors
+ 200     24000     24.000   25 PASS        366.169   366.169   366.169  91.5   11980    368025600       n/a      0
+ 200     24000     24.000   25 PASS        366.169   366.169   366.169  91.5   11980    368025600       n/a      0
+ 200     24000     24.000   25 PASS        366.171   366.171   366.171  91.5   11982    368087040       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+ 400     48000     48.000   25 PASS        732.433   732.433   732.433  91.6   23956    735928320       n/a      0
+ 400     48000     48.000   25 PASS        732.419   732.419   732.419  91.6   23958    735989760       n/a      0
+ 400     48000     48.000   25 PASS        732.441   732.441   732.441  91.6   23961    736081920       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+ 500     60000     60.000   25 PASS        915.610   915.610   915.610  91.6   29955    920217600       n/a      0
+ 500     60000     60.000   25 PASS        915.596   915.596   915.596  91.6   29954    920186880       n/a      0
+ 500     60000     60.000   25 PASS        915.603   915.603   915.603  91.6   29951    920094720       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+ 600     74496     80.000   25 PASS       1136.834  1136.834  1136.834  94.7   37186   1142353920       n/a      0
+ 600     74496     80.000   25 PASS       1136.878  1136.878  1136.878  94.7   37193   1142568960       n/a      0
+ 600     74496     80.000   25 PASS       1136.876  1136.876  1136.876  94.7   37188   1142415360       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+ 700     80000     80.000   25 PASS       1220.795  1220.795  1220.795  87.2   39939   1226926080       n/a      0
+ 700     80000     80.000   25 PASS       1220.786  1220.786  1220.786  87.2   39923   1226434560       n/a      0
+ 700     80000     80.000   25 PASS       1220.789  1220.789  1220.789  87.2   39919   1226311680       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+ 800     99328    120.000   25 PASS       1515.871  1515.871  1515.871  94.7   49588   1523343360       n/a      0
+ 800     99328    120.000   25 PASS       1515.879  1515.879  1515.879  94.7   49593   1523496960       n/a      0
+ 800     99328    120.000   25 PASS       1515.857  1515.857  1515.857  94.7   49593   1523496960       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\d5_25_sweep_staged.csv
+best stable PASS: 1515.871 Mbps effective at 800 Mbps/lane, pclk=99328 kHz (94.7% of aggregate lane rate)

@@ -1,0 +1,19 @@
+Loading defaults file G:/agent_test_project/daplinkv2_hw_hbprobe_lv9_dsi_rx/code/hbprobe/sdkconfig.defaults...
+info: i:\AppData\Local\Temp\kconfgen_tmpja66ucxm:13 CONFIG_ESP_SYSTEM_PMP_IDRAM_SPLIT was replaced with CONFIG_ESP_SYSTEM_MEMPROT
+Loading defaults file G:/agent_test_project/daplinkv2_hw_hbprobe_lv9_dsi_rx/code/hbprobe/sdkconfig.dsi.defaults...
+Configuration Report                     
++---------------------------------------+
+|  Parser Version: 1                    |
+|  Verbosity: default                   |
+|  Defaults policy: sdkconfig           |
+|  Status: Finished with notifications  |
+|                                       |
+| Multiple Assignments                  |
+| +-----------------------------+       |
+| | Symbol ESP_SYSTEM_MEMPROT:  |       |
+| |     n (user-set value)      |       |
+| |     n (user-set value)      |       |
+| |     -> using n              |       |
+| +-----------------------------+       |
++---------------------------------------+
+ninja failed with exit code 1, output of the command is in the G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\code\hbprobe\build_lv9_dsi_rx_20260730\log\idf_py_stderr_output_16948 and G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\code\hbprobe\build_lv9_dsi_rx_20260730\log\idf_py_stdout_output_16948

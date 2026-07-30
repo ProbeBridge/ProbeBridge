@@ -1,0 +1,39 @@
+rate  pclk_req pclk_actual fpga result payload_Mbps good_Mbps effective util% packets bits_checked BER errors
+ 900    111744    120.000   25 PASS       1705.267  1705.267  1705.267  94.7   55793   1713960960       n/a      0
+ 900    111744    120.000   25 PASS       1705.247  1705.247  1705.247  94.7   55786   1713745920       n/a      0
+ 900    111744    120.000   25 PASS       1705.238  1705.238  1705.238  94.7   55783   1713653760       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+ 950    117952    120.000   25 PASS       1800.310  1800.310  1800.310  94.8   58890   1809100800       n/a      0
+ 950    117952    120.000   25 PASS       1800.302  1800.302  1800.302  94.8   58883   1808885760       n/a      0
+ 950    117952    120.000   25 PASS       1800.310  1800.310  1800.310  94.8   58885   1808947200       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+1000    120000    120.000   25 PASS       1831.204  1831.204  1831.204  91.6   59900   1840128000       n/a      0
+1000    120000    120.000   25 PASS       1831.258  1831.258  1831.258  91.6   59903   1840220160       n/a      0
+1000    120000    120.000   25 PASS       1831.214  1831.214  1831.214  91.6   59921   1840773120       n/a      0
+     starts PASS=3/3 stable=1 errors/packet median=0 p90=0 max=0
+1050    120000    120.000   25 PASS       1831.239  1831.239  1831.239  87.2   59914   1840558080       n/a      0
+1050    120000    120.000   25 PASS       1831.206  1831.206  1831.206  87.2   59917   1840650240       n/a      0
+1050    120000    120.000   -- ERROR         0.000     0.000     0.000   0.0       0            0       n/a      0
+     USB OUT request 0xb1 failed: [Errno 32] Pipe error; device state=error active=0 last_error=263 (0x00000107) fpga=d5/25 status=0x07 term=0x04
+     starts PASS=2/3 stable=0 errors/packet median=0 p90=0 max=0
+1100    120000    120.000   25 PASS       1831.183  1831.183  1831.183  83.2   59880   1839513600       n/a      0
+1100    120000    120.000   25 PASS       1831.185  1831.185  1831.185  83.2   59887   1839728640       n/a      0
+1100    120000    120.000   25 FAIL       1831.206  1818.794  1818.794  82.7   59902   1840189440       n/a    406
+     integrity_error_count=406
+     starts PASS=2/3 stable=0 errors/packet median=0 p90=0.00677774 max=0.00677774
+1150    120000    120.000   25 FAIL       1831.190     0.122     0.122   0.0   59890   1839820800       n/a  59886
+     integrity_error_count=59886
+1150    120000    120.000   25 FAIL       1831.180     0.428     0.428   0.0   59890   1839820800       n/a  59876
+     integrity_error_count=59876
+1150    120000    120.000   25 FAIL       1831.209     0.275     0.275   0.0   59911   1840465920       n/a  59902
+     integrity_error_count=59902
+     starts PASS=0/3 stable=0 errors/packet median=0.99985 p90=0.999933 max=0.999933
+1200    120000    120.000   25 FAIL       1831.276     0.000     0.000   0.0   59901   1840158720       n/a  59901
+     integrity_error_count=59901
+1200    120000    120.000   25 FAIL       1831.181     0.000     0.000   0.0   59884   1839636480       n/a  59884
+     integrity_error_count=59884
+1200    120000    120.000   25 FAIL       1831.230     0.000     0.000   0.0   59928   1840988160       n/a  59928
+     integrity_error_count=59928
+     starts PASS=0/3 stable=0 errors/packet median=1 p90=1 max=1
+wrote G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\artifacts\lv9_dsi_rx_20260730\p2_f8_r1_c0_sweep.csv
+best stable PASS: 1831.214 Mbps effective at 1000 Mbps/lane, pclk=120000 kHz (91.6% of aggregate lane rate)

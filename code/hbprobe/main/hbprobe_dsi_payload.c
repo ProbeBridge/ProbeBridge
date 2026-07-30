@@ -11,6 +11,7 @@
 
 #define DSI_DPI_SOURCE_HZ       240000000U
 #define DSI_DPI_MAX_DIV         256U
+#define DSI_LANE_MBPS_MAX       1200U
 #define DSI_LANES               2U
 #define DSI_BYTES_PER_PIXEL     2U
 #define DSI_HSYNC               1U
@@ -164,7 +165,8 @@ esp_err_t hbprobe_dsi_payload_validate(const hbprobe_dsi_tx_config_t *config)
         (config->h_active & 127U) != 0U) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (config->lane_mbps < 80U || config->lane_mbps > 1000U ||
+    if (config->lane_mbps < 80U ||
+        config->lane_mbps > DSI_LANE_MBPS_MAX ||
         config->pclk_khz < 938U || config->pclk_khz > 240000U) {
         return ESP_ERR_INVALID_ARG;
     }

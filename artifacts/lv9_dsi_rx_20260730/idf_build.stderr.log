@@ -1,0 +1,13 @@
+CMake Error at G:/esp32-s3/esp-idf/tools/cmake/build.cmake:697 (message):
+  ERROR: File .component_hash or CHECKSUMS.json for component
+  "espressif/tinyusb" in the managed components directory does not exist or
+  cannot be parsed.  These files are used by the component manager for
+  component integrity checks.  If they exist in the component source, please
+  ask the component maintainer to remove them.
+
+Call Stack (most recent call first):
+  G:/esp32-s3/esp-idf/tools/cmake/project.cmake:773 (idf_build_process)
+  CMakeLists.txt:20 (project)
+
+
+cmake failed with exit code 1, output of the command is in the G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\code\hbprobe\build_lv9_dsi_rx_20260730\log\idf_py_stderr_output_6808 and G:\agent_test_project\daplinkv2_hw_hbprobe_lv9_dsi_rx\code\hbprobe\build_lv9_dsi_rx_20260730\log\idf_py_stdout_output_6808
