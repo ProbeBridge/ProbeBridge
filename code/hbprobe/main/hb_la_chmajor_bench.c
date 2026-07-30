@@ -11,6 +11,7 @@
 #include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
+#include "esp_idf_version.h"
 #include "esp_private/dma2d.h"
 #include "esp_timer.h"
 #include "freertos/semphr.h"
@@ -611,7 +612,9 @@ static void hb_la_chmajor_spi_fill_bus(spi_bus_config_t *buscfg)
     buscfg->data6_io_num = 36;
     buscfg->data7_io_num = 37;
     buscfg->max_transfer_sz = s_cfg.spi_chunk_bytes;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
     buscfg->dma_burst_size = 32;
+#endif
     buscfg->flags = SPICOMMON_BUSFLAG_MASTER | SPICOMMON_BUSFLAG_OCTAL;
 }
 
