@@ -13,6 +13,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hal/mipi_dsi_hal.h"
 #include "hal/mipi_dsi_brg_ll.h"
 #include "hal/mipi_dsi_host_ll.h"
 
@@ -62,6 +63,11 @@
 #define DSI_LIFECYCLE_TASK_STACK     4096U
 #define DSI_LIFECYCLE_TASK_PRIORITY  5U
 #define DSI_LIFECYCLE_TASK_CORE      1U
+#define DSI_PHY_HSFREQRANGE_REG      0x44U
+#define DSI_PHY_HSFREQRANGE_MASK     0x3fU
+#define DSI_PHY_OVERRIDE_ENABLE      0x8000U
+#define DSI_PHY_LDO_MIN_MV           2250U
+#define DSI_PHY_LDO_MAX_MV           2750U
 
 #define DSI_SMOKE_LANE_MBPS          80U
 #define DSI_SMOKE_PCLK_KHZ           4000U
@@ -93,6 +99,9 @@ static TaskHandle_t s_lifecycle_task;
 static hbprobe_dsi_tx_config_t s_config;
 static hbprobe_dsi_tx_config_t s_pending_config;
 static hbprobe_dsi_tx_status_t s_status;
+static bool s_phy_hsfreq_override_valid;
+static uint8_t s_phy_hsfreq_override;
+static uint16_t s_phy_ldo_voltage_mv = DSI_LDO_VOLTAGE_MV;
 
 static esp_err_t fpga_read_safety(uint8_t *id, uint8_t *version,
                                   uint8_t *status, uint8_t *lp,
@@ -660,7 +669,7 @@ static esp_err_t start_payload_once(bool *natural_entry_failed)
 
     const esp_ldo_channel_config_t ldo_config = {
         .chan_id = DSI_LDO_CHANNEL,
-        .voltage_mv = DSI_LDO_VOLTAGE_MV,
+        .voltage_mv = s_phy_ldo_voltage_mv,
     };
     ret = esp_ldo_acquire_channel(&ldo_config, &s_dsi_ldo);
     if (ret != ESP_OK) {
@@ -679,6 +688,16 @@ static esp_err_t start_payload_once(bool *natural_entry_failed)
     ret = esp_lcd_new_dsi_bus(&bus_config, &s_dsi_bus);
     if (ret != ESP_OK) {
         return ret;
+    }
+    if (s_phy_hsfreq_override_valid) {
+        mipi_dsi_hal_context_t phy_hal = {
+            .host = MIPI_DSI_LL_GET_HOST(0),
+        };
+        mipi_dsi_hal_phy_write_register(
+            &phy_hal, DSI_PHY_HSFREQRANGE_REG,
+            (uint8_t)(s_phy_hsfreq_override << 1));
+        ESP_LOGI(TAG, "applied TX PHY HSFREQRANGE override 0x%02x",
+                 s_phy_hsfreq_override);
     }
 
     const esp_lcd_dpi_panel_config_t dpi_config = {
@@ -975,6 +994,28 @@ static bool dsi_request_matches(
            request->wLength == length;
 }
 
+static bool dsi_phy_debug_request_matches(
+    const tusb_control_request_t *request)
+{
+    return request->bmRequestType_bit.direction == TUSB_DIR_OUT &&
+           request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_DEVICE &&
+           request->wIndex == 0U && request->wLength == 0U &&
+           (request->wValue &
+            ~(DSI_PHY_OVERRIDE_ENABLE | DSI_PHY_HSFREQRANGE_MASK)) == 0U;
+}
+
+static bool dsi_phy_ldo_debug_request_matches(
+    const tusb_control_request_t *request)
+{
+    const uint16_t voltage_mv = request->wValue;
+    return request->bmRequestType_bit.direction == TUSB_DIR_OUT &&
+           request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_DEVICE &&
+           request->wIndex == 0U && request->wLength == 0U &&
+           (voltage_mv == 0U ||
+            (voltage_mv >= DSI_PHY_LDO_MIN_MV &&
+             voltage_mv <= DSI_PHY_LDO_MAX_MV));
+}
+
 bool hbprobe_dsi_tx_control_xfer_cb(
     uint8_t rhport, uint8_t stage,
     tusb_control_request_t const *request)
@@ -997,6 +1038,12 @@ bool hbprobe_dsi_tx_control_xfer_cb(
     case HBPROBE_REQ_DSI_TX_STATS_SNAPSHOT:
         request_valid = dsi_request_matches(
             request, TUSB_DIR_IN, sizeof(hbprobe_dsi_tx_stats_t));
+        break;
+    case HBPROBE_REQ_DSI_TX_PHY_DEBUG:
+        request_valid = dsi_phy_debug_request_matches(request);
+        break;
+    case HBPROBE_REQ_DSI_TX_LDO_DEBUG:
+        request_valid = dsi_phy_ldo_debug_request_matches(request);
         break;
     default:
         break;
@@ -1062,6 +1109,35 @@ bool hbprobe_dsi_tx_control_xfer_cb(
         ret = stop_internal(false);
         lifecycle_lock_give();
         return ret == ESP_OK ? tud_control_status(rhport, request) : false;
+
+    case HBPROBE_REQ_DSI_TX_PHY_DEBUG:
+        if (!lifecycle_lock_take()) {
+            return false;
+        }
+        if (hbprobe_dsi_tx_blocks_fpga_spi_control()) {
+            lifecycle_lock_give();
+            return false;
+        }
+        s_phy_hsfreq_override_valid =
+            (request->wValue & DSI_PHY_OVERRIDE_ENABLE) != 0U;
+        s_phy_hsfreq_override =
+            (uint8_t)(request->wValue & DSI_PHY_HSFREQRANGE_MASK);
+        lifecycle_lock_give();
+        return tud_control_status(rhport, request);
+
+    case HBPROBE_REQ_DSI_TX_LDO_DEBUG:
+        if (!lifecycle_lock_take()) {
+            return false;
+        }
+        if (hbprobe_dsi_tx_blocks_fpga_spi_control()) {
+            lifecycle_lock_give();
+            return false;
+        }
+        s_phy_ldo_voltage_mv = request->wValue == 0U ?
+                               DSI_LDO_VOLTAGE_MV : request->wValue;
+        s_status.ldo_voltage_mv = s_phy_ldo_voltage_mv;
+        lifecycle_lock_give();
+        return tud_control_status(rhport, request);
 
     case HBPROBE_REQ_DSI_TX_STATUS: {
         static hbprobe_dsi_tx_status_t status;

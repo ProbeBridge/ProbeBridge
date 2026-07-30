@@ -39,6 +39,8 @@ REQ_DSI_TX_STOP = 0xB2
 REQ_DSI_TX_STATUS = 0xB3
 REQ_DSI_TX_STATS_CLEAR = 0xB4
 REQ_DSI_TX_STATS_SNAPSHOT = 0xB5
+REQ_DSI_TX_PHY_DEBUG = 0xB6
+REQ_DSI_TX_LDO_DEBUG = 0xB7
 REQ_FPGA_SPI_CONFIG = 0x90
 REQ_FPGA_SPI_XFER = 0x92
 REQ_FPGA_SPI_RESULT = 0x93
@@ -387,6 +389,24 @@ class HBProbe:
 
     def clear(self):
         self._out(REQ_DSI_TX_STATS_CLEAR)
+
+    def set_phy_hsfreq(self, hsfreq):
+        if hsfreq is None:
+            value = 0
+        else:
+            if not 0 <= hsfreq <= 0x3F:
+                raise ValueError("HSFREQRANGE must be 0..0x3f")
+            value = (1 << 15) | hsfreq
+        self._out(REQ_DSI_TX_PHY_DEBUG, value=value)
+
+    def set_phy_ldo_voltage(self, voltage_mv):
+        if voltage_mv is None:
+            value = 0
+        else:
+            if not 2250 <= voltage_mv <= 2750:
+                raise ValueError("MIPI D-PHY LDO voltage must be 2250..2750 mV")
+            value = voltage_mv
+        self._out(REQ_DSI_TX_LDO_DEBUG, value=value)
 
     def status(self):
         raw = self._in(REQ_DSI_TX_STATUS, STATUS_STRUCT.size)
@@ -2269,6 +2289,10 @@ def build_parser():
   %(prog)s delay-status
   %(prog)s delay-set --lane0 24 --lane1 28
   %(prog)s delay-set --lane0 24 --lane1 28 --clock 32 --phase 2
+  %(prog)s phy-hsfreq 0x1b
+  %(prog)s phy-hsfreq none
+  %(prog)s phy-ldo 2600
+  %(prog)s phy-ldo default
   %(prog)s delay-train --lane-mbps 720 --pclk-khz auto --csv dsi_taps.csv
   %(prog)s sweep --lane-mbps 80:1000:20 --pclk-khz auto --soak 5
   %(prog)s sweep --delay-lane0 24 --delay-lane1 28 --lane-mbps 680:760:20
@@ -2290,6 +2314,22 @@ def build_parser():
     sub.add_parser("status", help="read DSI TX, FPGA safety, and host status")
     sub.add_parser("clear", help="clear FPGA payload checker counters")
     sub.add_parser("stats", help="take an atomic FPGA counter snapshot")
+    phy_hsfreq = sub.add_parser(
+        "phy-hsfreq",
+        help="set stopped TX PHY HSFREQRANGE override, or disable it",
+    )
+    phy_hsfreq.add_argument(
+        "value",
+        help="'none' to use the ESP-IDF table, or raw 0..0x3f",
+    )
+    phy_ldo = sub.add_parser(
+        "phy-ldo",
+        help="set stopped MIPI D-PHY LDO voltage, or restore 2500 mV",
+    )
+    phy_ldo.add_argument(
+        "value",
+        help="'default' for 2500 mV, or 2250..2750 mV",
+    )
 
     sub.add_parser(
         "delay-status",
@@ -2596,6 +2636,32 @@ def main(argv=None):
                 return 0
             if args.command == "stats":
                 print_stats(probe.stats())
+                return 0
+            if args.command == "phy-hsfreq":
+                if args.value.lower() in ("none", "off", "auto"):
+                    hsfreq = None
+                else:
+                    hsfreq = parse_int(args.value)
+                probe.set_phy_hsfreq(hsfreq)
+                if hsfreq is None:
+                    print("TX PHY HSFREQRANGE override disabled")
+                else:
+                    print(
+                        f"TX PHY HSFREQRANGE override set to 0x{hsfreq:02x}"
+                    )
+                return 0
+            if args.command == "phy-ldo":
+                if args.value.lower() in ("default", "none", "auto"):
+                    voltage_mv = None
+                else:
+                    voltage_mv = parse_int(args.value)
+                probe.set_phy_ldo_voltage(voltage_mv)
+                if voltage_mv is None:
+                    print("TX MIPI D-PHY LDO restored to 2500 mV")
+                else:
+                    print(
+                        f"TX MIPI D-PHY LDO set to {voltage_mv} mV"
+                    )
                 return 0
             if args.command == "delay-status":
                 print_delay_status(read_fpga_delay_status(probe))

@@ -3970,6 +3970,8 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_DSI_TX_STATUS:
     case HBPROBE_REQ_DSI_TX_STATS_CLEAR:
     case HBPROBE_REQ_DSI_TX_STATS_SNAPSHOT:
+    case HBPROBE_REQ_DSI_TX_PHY_DEBUG:
+    case HBPROBE_REQ_DSI_TX_LDO_DEBUG:
         return hbprobe_dsi_tx_control_xfer_cb(rhport, stage, request);
 #endif
     default:

@@ -152,6 +152,8 @@
 #define HBPROBE_REQ_DSI_TX_STATUS                    0xB3
 #define HBPROBE_REQ_DSI_TX_STATS_CLEAR               0xB4
 #define HBPROBE_REQ_DSI_TX_STATS_SNAPSHOT            0xB5
+#define HBPROBE_REQ_DSI_TX_PHY_DEBUG                 0xB6
+#define HBPROBE_REQ_DSI_TX_LDO_DEBUG                 0xB7
 #define HBPROBE_REQ_MS_OS_20  0x20
 
 typedef enum {
