@@ -1,4 +1,5 @@
 #include "hb_la_internal.h"
+#include "hbprobe_usb_stream_owner.h"
 
 #include <inttypes.h>
 #include <stdbool.h>
@@ -1941,6 +1942,14 @@ esp_err_t hb_la_encoder_usb_stream_start(uint32_t ep_count)
         ep_count = 2U;
     }
     xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    /* Stop keeps the owner until every old endpoint completion is drained. */
+    if (s_usb_stream_active ||
+        hb_la_usb_stream_inflight_count_locked() != 0U ||
+        !hbprobe_usb_stream_owner_try_acquire(
+            HBPROBE_USB_STREAM_OWNER_LA_PRLE)) {
+        xSemaphoreGive(s_state_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
     s_usb_stream_ep_count = ep_count;
     s_usb_stream_active = true;
     s_usb_stream_start_us = (uint64_t)esp_timer_get_time();
@@ -1954,7 +1963,37 @@ void hb_la_encoder_usb_stream_stop(void)
 {
     xSemaphoreTake(s_state_lock, portMAX_DELAY);
     s_usb_stream_active = false;
+    const bool release_owner =
+        hb_la_usb_stream_inflight_count_locked() == 0U;
     xSemaphoreGive(s_state_lock);
+    if (release_owner) {
+        hbprobe_usb_stream_owner_release(HBPROBE_USB_STREAM_OWNER_LA_PRLE);
+    }
+}
+
+void hb_la_encoder_usb_stream_reset(void)
+{
+    if (s_state_lock == NULL) {
+        hbprobe_usb_stream_owner_release(HBPROBE_USB_STREAM_OWNER_LA_PRLE);
+        return;
+    }
+    xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    s_usb_stream_active = false;
+    for (uint32_t slot = 0; slot < 2U; slot++) {
+        const uint32_t block = s_usb_stream_inflight_block[slot];
+        if (s_usb_stream_ep_in_flight[slot] && block < s_psram_block_count &&
+            s_psram_block_state != NULL &&
+            s_psram_block_state[block] == HB_LA_PSRAM_BLOCK_IN_FLIGHT) {
+            s_psram_block_state[block] = HB_LA_PSRAM_BLOCK_READY;
+            s_psram_block_ready_count++;
+        }
+        s_usb_stream_ep_in_flight[slot] = false;
+        s_usb_stream_inflight_block[slot] = UINT32_MAX;
+        s_usb_stream_inflight_sequence[slot] = UINT64_MAX;
+        s_usb_stream_inflight_len[slot] = 0U;
+    }
+    xSemaphoreGive(s_state_lock);
+    hbprobe_usb_stream_owner_release(HBPROBE_USB_STREAM_OWNER_LA_PRLE);
 }
 
 bool hb_la_encoder_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
@@ -1985,7 +2024,12 @@ bool hb_la_encoder_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
         s_usb_stream_stale_complete_count++;
     }
     bool active = s_usb_stream_active;
+    const bool release_owner =
+        !active && hb_la_usb_stream_inflight_count_locked() == 0U;
     xSemaphoreGive(s_state_lock);
+    if (release_owner) {
+        hbprobe_usb_stream_owner_release(HBPROBE_USB_STREAM_OWNER_LA_PRLE);
+    }
     if (active) {
         hb_la_usb_stream_kick();
     }

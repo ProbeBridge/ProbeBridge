@@ -145,6 +145,12 @@
 #define HBPROBE_REQ_CSI_RX_EXT_CONFIG                0xA5
 #define HBPROBE_REQ_CSI_RX_STRESS_START              0xA6
 #define HBPROBE_REQ_CSI_RX_STRESS_STATUS             0xA7
+#define HBPROBE_REQ_CSI_CAPTURE_CONFIG               0xA8
+#define HBPROBE_REQ_CSI_CAPTURE_START                0xA9
+#define HBPROBE_REQ_CSI_CAPTURE_STOP                 0xAA
+#define HBPROBE_REQ_CSI_CAPTURE_STATUS               0xAB
+#define HBPROBE_REQ_CSI_CAPTURE_MANIFEST             0xAC
+#define HBPROBE_REQ_CSI_CAPTURE_EXPORT               0xAD
 #define HBPROBE_REQ_CSI_RX_STRESS_DISCARD_CLEAR       0xAE
 #define HBPROBE_REQ_DSI_TX_CONFIG                    0xB0
 #define HBPROBE_REQ_DSI_TX_START                     0xB1

@@ -29,6 +29,9 @@
 #include "DAP_queue.h"
 #include "DAP.h"
 #include "hb_la_chmajor_bench.h"
+#if HBPROBE_ENABLE_CSI_CAPTURE
+#include "hbprobe_csi_capture_usb.h"
+#endif
 #if HBPROBE_ENABLE_CSI_RX_SMOKE
 #include "hbprobe_csi_rx_smoke.h"
 #endif
@@ -41,6 +44,7 @@
 #include "hbprobe_la.h"
 #include "hbprobe_profile.h"
 #include "hbprobe_usb.h"
+#include "hbprobe_usb_stream_owner.h"
 #include "riscv/csr.h"
 #include "riscv/interrupt.h"
 #include "soc/gpio_struct.h"
@@ -3696,6 +3700,11 @@ static bool IRAM_ATTR source_submit_ep(uint8_t ep_addr)
     if (s_tx_buf == NULL) {
         return false;
     }
+    if ((ep_addr == HBPROBE_LA_EP_IN0 || ep_addr == HBPROBE_LA_EP_IN1) &&
+        hbprobe_usb_stream_owner_get() !=
+            HBPROBE_USB_STREAM_OWNER_SOURCE) {
+        return false;
+    }
     const uint32_t ep_bit = BIT(ep_addr & 0x0FU);
     if ((s_source_tx_inflight_ep_mask & ep_bit) != 0U) {
         return false;
@@ -3863,8 +3872,14 @@ static void set_mode(hbprobe_mode_t mode)
     if (mode > HBPROBE_MODE_ECHO) {
         mode = HBPROBE_MODE_IDLE;
     }
-    if (mode == HBPROBE_MODE_SOURCE && !source_tx_buffer_prepare()) {
-        mode = HBPROBE_MODE_IDLE;
+    if (mode == HBPROBE_MODE_SOURCE) {
+        if (!hbprobe_usb_stream_owner_try_acquire(
+                HBPROBE_USB_STREAM_OWNER_SOURCE) ||
+            !source_tx_buffer_prepare()) {
+            hbprobe_usb_stream_owner_release(
+                HBPROBE_USB_STREAM_OWNER_SOURCE);
+            mode = HBPROBE_MODE_IDLE;
+        }
     }
     s_mode = mode;
     s_stats.mode = mode;
@@ -3873,6 +3888,12 @@ static void set_mode(hbprobe_mode_t mode)
     } else if (mode == HBPROBE_MODE_SINK || mode == HBPROBE_MODE_ECHO) {
         sink_submit_all_out();
     } else {
+        const uint32_t la_ep_mask = BIT(HBPROBE_LA_EP_IN0 & 0x0fU) |
+                                    BIT(HBPROBE_LA_EP_IN1 & 0x0fU);
+        if ((s_source_tx_inflight_ep_mask & la_ep_mask) == 0U) {
+            hbprobe_usb_stream_owner_release(
+                HBPROBE_USB_STREAM_OWNER_SOURCE);
+        }
         source_tx_buffer_release_if_unused();
     }
 }
@@ -3962,6 +3983,15 @@ bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage,
     case HBPROBE_REQ_CSI_RX_STRESS_STATUS:
     case HBPROBE_REQ_CSI_RX_STRESS_DISCARD_CLEAR:
         return hbprobe_csi_rx_smoke_control_xfer_cb(rhport, stage, request);
+#endif
+#if HBPROBE_ENABLE_CSI_CAPTURE
+    case HBPROBE_REQ_CSI_CAPTURE_CONFIG:
+    case HBPROBE_REQ_CSI_CAPTURE_START:
+    case HBPROBE_REQ_CSI_CAPTURE_STOP:
+    case HBPROBE_REQ_CSI_CAPTURE_STATUS:
+    case HBPROBE_REQ_CSI_CAPTURE_MANIFEST:
+    case HBPROBE_REQ_CSI_CAPTURE_EXPORT:
+        return hbprobe_csi_capture_usb_control_xfer_cb(rhport, stage, request);
 #endif
 #if HBPROBE_ENABLE_DSI_TX
     case HBPROBE_REQ_DSI_TX_CONFIG:
@@ -4423,6 +4453,12 @@ static void la_reset(uint8_t rhport)
     s_usb_debug_reset_count++;
     DAP_queue_init(&s_dap_cmd_queue);
     s_dap_response_idle = true;
+    s_source_tx_inflight_ep_mask = 0U;
+    hbprobe_usb_stream_owner_release(HBPROBE_USB_STREAM_OWNER_SOURCE);
+    hbprobe_la_usb_reset();
+#if HBPROBE_ENABLE_CSI_CAPTURE
+    hbprobe_csi_capture_usb_reset();
+#endif
 #if HBPROBE_ENABLE_DSI_TX
     hbprobe_dsi_tx_request_stop();
 #endif
@@ -4543,8 +4579,19 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
             s_source_tx_inflight_ep_mask &= ~ep_bit;
         }
         trace_pulse(TRACE_GPIO_DONE);
-        if ((ep_addr == HBPROBE_LA_EP_IN0 || ep_addr == HBPROBE_LA_EP_IN1) &&
-            s_mode != HBPROBE_MODE_SOURCE && hbprobe_la_usb_in_complete(ep_addr, xferred_bytes)) {
+        const bool la_in_ep = ep_addr == HBPROBE_LA_EP_IN0 ||
+                              ep_addr == HBPROBE_LA_EP_IN1;
+        const hbprobe_usb_stream_owner_t stream_owner =
+            la_in_ep ? hbprobe_usb_stream_owner_get() :
+                       HBPROBE_USB_STREAM_OWNER_NONE;
+#if HBPROBE_ENABLE_CSI_CAPTURE
+        if (la_in_ep && stream_owner == HBPROBE_USB_STREAM_OWNER_CSI_E3 &&
+            hbprobe_csi_capture_usb_in_complete(ep_addr, xferred_bytes)) {
+            return true;
+        }
+#endif
+        if (la_in_ep && stream_owner == HBPROBE_USB_STREAM_OWNER_LA_PRLE &&
+            hbprobe_la_usb_in_complete(ep_addr, xferred_bytes)) {
             return true;
         } else if (ep_addr == HBPROBE_BULK_EP_IN && s_mode != HBPROBE_MODE_SOURCE) {
             if (s_raw_dap_response_inflight) {
@@ -4562,6 +4609,13 @@ static bool IRAM_ATTR la_xfer_cb(uint8_t rhport, uint8_t ep_addr,
             source_submit_ep(ep_addr);
         }
         if (source_tx_complete) {
+            const uint32_t la_ep_mask = BIT(HBPROBE_LA_EP_IN0 & 0x0fU) |
+                                        BIT(HBPROBE_LA_EP_IN1 & 0x0fU);
+            if (s_mode != HBPROBE_MODE_SOURCE &&
+                (s_source_tx_inflight_ep_mask & la_ep_mask) == 0U) {
+                hbprobe_usb_stream_owner_release(
+                    HBPROBE_USB_STREAM_OWNER_SOURCE);
+            }
             source_tx_buffer_release_if_unused();
         }
     } else if (ep_addr == HBPROBE_BULK_EP_OUT ||
@@ -4745,11 +4799,7 @@ static void bulk_worker_task(void *arg)
             }
         }
 
-        if (mode != HBPROBE_MODE_SOURCE) {
-            taskYIELD();
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(1));
-        }
+        vTaskDelay(pdMS_TO_TICKS(1));
 
         int64_t now_us = esp_timer_get_time();
         if (now_us - last_log_us >= 1000000) {

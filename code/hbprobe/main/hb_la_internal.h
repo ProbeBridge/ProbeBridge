@@ -197,6 +197,7 @@ uint32_t hb_la_encoder_read_psram(uint32_t offset, uint8_t *dst, uint32_t len);
 void hb_la_encoder_note_capture_done(uint64_t elapsed_us);
 esp_err_t hb_la_encoder_usb_stream_start(uint32_t ep_count);
 void hb_la_encoder_usb_stream_stop(void);
+void hb_la_encoder_usb_stream_reset(void);
 bool hb_la_encoder_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes);
 
 #ifdef __cplusplus

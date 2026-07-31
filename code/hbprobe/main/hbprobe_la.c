@@ -1240,6 +1240,11 @@ void hbprobe_la_set_usb_open(bool open)
     s_usb_open = open;
 }
 
+void hbprobe_la_usb_reset(void)
+{
+    hb_la_encoder_usb_stream_reset();
+}
+
 bool hbprobe_la_usb_in_complete(uint8_t ep_addr, uint32_t xferred_bytes)
 {
     return hb_la_encoder_usb_in_complete(ep_addr, xferred_bytes);

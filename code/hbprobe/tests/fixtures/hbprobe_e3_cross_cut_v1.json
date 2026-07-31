@@ -1,0 +1,159 @@
+{
+  "channels": [
+    {
+      "bytes": 8192,
+      "channel": 0,
+      "sha256": "5fe34b66279bb90a3eeca0eaea798333a2a1374aa67281b39551f28d908328ae"
+    },
+    {
+      "bytes": 8192,
+      "channel": 1,
+      "sha256": "5c6b5f6cc8d251d7f3a29682ba4b90312bd75d184f9cb7ef5b3f96a8e1b1c713"
+    },
+    {
+      "bytes": 8192,
+      "channel": 2,
+      "sha256": "bb8d711565992f61c302fb0769da8b3c18f965e86bb10c922468e57a1baa810b"
+    },
+    {
+      "bytes": 8192,
+      "channel": 3,
+      "sha256": "0b9de462a9561b675ed4080d25c7d150289c942c5997b19b566f32f32a61d9a6"
+    },
+    {
+      "bytes": 8192,
+      "channel": 4,
+      "sha256": "6e4d58c52d69cfa9b3ee0e59f051e7760b7aee2880ec5031e1a521b6b1fe4990"
+    },
+    {
+      "bytes": 8192,
+      "channel": 5,
+      "sha256": "e637d1b722224a302c7ffbea6a77c11362d59be4748f6ce1464c9f6af9391396"
+    },
+    {
+      "bytes": 8192,
+      "channel": 6,
+      "sha256": "6618593b96bdf9bf5f9caefca83cdea5b384a673aaf4f93899a0fe42b58dd3a7"
+    },
+    {
+      "bytes": 8192,
+      "channel": 7,
+      "sha256": "bedacd1b94420465becfdb53bea753a496fe0cac30bb201450aaa4a2fefc8582"
+    }
+  ],
+  "e3": {
+    "channel_modes": [
+      "rle",
+      "raw",
+      "rle",
+      "raw",
+      "rle",
+      "raw",
+      "rle",
+      "rle"
+    ],
+    "decoded_blocks": 64,
+    "decoded_frames": 129,
+    "diagnostic_codes": [
+      "stream_resync",
+      "tail_truncated_frame",
+      "leading_partial_group"
+    ],
+    "first_complete_block_id": 65535,
+    "last_complete_block_id": 62,
+    "second_complete_block_id": 0,
+    "source_synthetic": false
+  },
+  "fixture": {
+    "bytes": 30976,
+    "file": "hbprobe_e3_cross_cut_v1.prlb",
+    "sha256": "32e2628b9978640f4ba4476c8dc51388318176b72e55966e5d15197862a18491"
+  },
+  "manifest": {
+    "bytes": 128,
+    "channel_enable": 255,
+    "crc32": "026ebc98",
+    "first_prlb_sequence": 42,
+    "irq_completed_generation": 16,
+    "retained_first_generation": 15,
+    "retained_frame_count": 2,
+    "ring_capacity_frames": 16,
+    "sample_rate_hz": 160000000,
+    "session_id": 4851026967929247060,
+    "sha256": "9eb5352cbdbe59f3073a9480109e1b2bcc2ff9c2636ae10b21dd72e84eb20508",
+    "stop_generation_exclusive": 17,
+    "trigger_mask": 128,
+    "trigger_mode": "rise",
+    "trigger_value": 128
+  },
+  "prlb_blocks": [
+    {
+      "first_generation": 15,
+      "flags": 1280,
+      "frame_count": 1,
+      "header_crc32": "cf47cee8",
+      "payload_bytes": 15488,
+      "payload_crc32": "8f7e5f69",
+      "physical_slot": 15,
+      "sequence": 42,
+      "sha256": "dc1c890a987fa546685f97f1f4a07a11ee2520ce036de0907a6b2e8462154d7c",
+      "wire_bytes": 15552,
+      "wire_offset": 0
+    },
+    {
+      "first_generation": 16,
+      "flags": 519,
+      "frame_count": 1,
+      "header_crc32": "c86d3e97",
+      "payload_bytes": 15360,
+      "payload_crc32": "25f2f5e7",
+      "physical_slot": 0,
+      "sequence": 43,
+      "sha256": "8d00b7452438427e4a26b0a76a44c5079931966f0a277b5a6f4731b4d0c95fa0",
+      "wire_bytes": 15424,
+      "wire_offset": 15552
+    }
+  ],
+  "schema": "hbprobe-e3-cross-cut-golden-v1",
+  "transport": {
+    "bytes": 30720,
+    "continuous_stream_window_start": 477,
+    "csi_boundary_cut": {
+      "block_id": 30,
+      "frame_bytes": 288,
+      "frame_offset": 257,
+      "group": 0,
+      "region": "payload"
+    },
+    "csi_frame_bytes": 15360,
+    "csi_frame_sha256": [
+      "9fe225ec11b9adc861a5cb7f2b383e79db55dd9a74c3a20552ce8a289d303155",
+      "5c52c846d6f620a46d1f6d7183ff0768cd512ed8877b3b1aed7ece38bfa983b9"
+    ],
+    "sha256": "f9269b12c9ddb01d769ef51baa98ea21a08d3eabc4f36015cf86efeb28153e65",
+    "start_cut": {
+      "block_id": 65534,
+      "frame_bytes": 288,
+      "frame_offset": 5,
+      "group": 0,
+      "region": "header"
+    },
+    "tail_cut": {
+      "block_id": 63,
+      "frame_bytes": 288,
+      "frame_offset": 41,
+      "group": 0,
+      "region": "payload"
+    }
+  },
+  "trigger": {
+    "block_id": 0,
+    "marked_groups": [
+      0,
+      1
+    ],
+    "sample_offset": 37,
+    "sample_word": 209,
+    "session_sample_index": 1061
+  }
+}
