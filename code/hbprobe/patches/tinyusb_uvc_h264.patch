@@ -1,0 +1,1139 @@
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video.h b/managed_components/espressif__tinyusb/src/class/video/video.h
+index f348e18..620e9d5 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video.h
++++ b/managed_components/espressif__tinyusb/src/class/video/video.h
+@@ -472,6 +472,48 @@ typedef struct TU_ATTR_PACKED {
+   uint32_t dwFrameInterval[];
+ } tusb_desc_video_frame_framebased_t;
+
++// H.264 payload specification 1.5, sections 3.1.1 and 3.1.2.
++typedef struct TU_ATTR_PACKED {
++  uint8_t  bLength;
++  uint8_t  bDescriptorType;
++  uint8_t  bDescriptorSubType;
++  uint8_t  bFormatIndex;
++  uint8_t  bNumFrameDescriptors;
++  uint8_t  bDefaultFrameIndex;
++  uint8_t  bMaxCodecConfigDelay;
++  uint8_t  bmSupportedSliceModes;
++  uint8_t  bmSupportedSyncFrameTypes;
++  uint8_t  bResolutionScaling;
++  uint8_t  bReserved1;
++  uint8_t  bmSupportedRateControlModes;
++  uint16_t wMaxMBperSec[20];
++} tusb_desc_video_format_h264_t;
++
++TU_VERIFY_STATIC(sizeof(tusb_desc_video_format_h264_t) == 52, "size is not correct");
++
++typedef struct TU_ATTR_PACKED {
++  uint8_t  bLength;
++  uint8_t  bDescriptorType;
++  uint8_t  bDescriptorSubType;
++  uint8_t  bFrameIndex;
++  uint16_t wWidth;
++  uint16_t wHeight;
++  uint16_t wSARwidth;
++  uint16_t wSARheight;
++  uint16_t wProfile;
++  uint8_t  bLevelIDC;
++  uint16_t wConstrainedToolset;
++  uint32_t bmSupportedUsages;
++  uint16_t bmCapabilities;
++  uint32_t bmSVCCapabilities;
++  uint32_t bmMVCCapabilities;
++  uint32_t dwMinBitRate;
++  uint32_t dwMaxBitRate;
++  uint32_t dwDefaultFrameInterval;
++  uint8_t  bNumFrameIntervals;
++  uint32_t dwFrameInterval[];
++} tusb_desc_video_frame_h264_t;
++
+ //--------------------------------------------------------------------+
+ // Requests
+ //--------------------------------------------------------------------+
+@@ -546,18 +588,21 @@ TU_VERIFY_STATIC( sizeof(video_probe_and_commit_control_t) == 48, "size is not c
+ #define TUD_VIDEO_DESC_INPUT_TERM_LEN                   8
+ #define TUD_VIDEO_DESC_OUTPUT_TERM_LEN                  9
+ #define TUD_VIDEO_DESC_CAMERA_TERM_LEN                  18
++#define TUD_VIDEO_DESC_ENCODING_UNIT_LEN                13
+ #define TUD_VIDEO_DESC_STD_VS_LEN                       9
+ #define TUD_VIDEO_DESC_CS_VS_IN_LEN                     13
+ #define TUD_VIDEO_DESC_CS_VS_OUT_LEN                    9
+ #define TUD_VIDEO_DESC_CS_VS_FMT_UNCOMPR_LEN            27
+ #define TUD_VIDEO_DESC_CS_VS_FMT_MJPEG_LEN              11
+ #define TUD_VIDEO_DESC_CS_VS_FMT_FRAME_BASED_LEN        28
++#define TUD_VIDEO_DESC_CS_VS_FMT_H264_LEN               52
+ #define TUD_VIDEO_DESC_CS_VS_FRM_UNCOMPR_CONT_LEN       38
+ #define TUD_VIDEO_DESC_CS_VS_FRM_UNCOMPR_DISC_LEN       26
+ #define TUD_VIDEO_DESC_CS_VS_FRM_MJPEG_CONT_LEN         38
+ #define TUD_VIDEO_DESC_CS_VS_FRM_MJPEG_DISC_LEN         26
+ #define TUD_VIDEO_DESC_CS_VS_FRM_FRAME_BASED_CONT_LEN   38
+ #define TUD_VIDEO_DESC_CS_VS_FRM_FRAME_BASED_DISC_LEN   26
++#define TUD_VIDEO_DESC_CS_VS_FRM_H264_DISC_LEN           44
+ #define TUD_VIDEO_DESC_CS_VS_COLOR_MATCHING_LEN         6
+
+ /* 2.2 compression formats */
+@@ -599,6 +644,13 @@ TU_VERIFY_STATIC( sizeof(video_probe_and_commit_control_t) == 48, "size is not c
+     U16_TO_U8S_LE(_focal_min), U16_TO_U8S_LE(_focal_max), U16_TO_U8S_LE(_focal), 3, \
+     TU_U32_BYTE0(_ctls), TU_U32_BYTE1(_ctls), TU_U32_BYTE2(_ctls)
+
++/* 3.7.2.6 */
++#define TUD_VIDEO_DESC_ENCODING_UNIT(_uid, _srcid, _stridx, _initctls, _runctls) \
++  TUD_VIDEO_DESC_ENCODING_UNIT_LEN, TUSB_DESC_CS_INTERFACE, VIDEO_CS_ITF_VC_ENCODING_UNIT, \
++    _uid, _srcid, _stridx, 3, \
++    TU_U32_BYTE0(_initctls), TU_U32_BYTE1(_initctls), TU_U32_BYTE2(_initctls), \
++    TU_U32_BYTE0(_runctls), TU_U32_BYTE1(_runctls), TU_U32_BYTE2(_runctls)
++
+ /* 3.9.1 */
+ #define TUD_VIDEO_DESC_STD_VS(_itfnum, _alt, _epn, _stridx) \
+   TUD_VIDEO_DESC_STD_VS_LEN, TUSB_DESC_INTERFACE, _itfnum, _alt, \
+@@ -679,6 +731,35 @@ TU_VERIFY_STATIC( sizeof(video_probe_and_commit_control_t) == 48, "size is not c
+   _frmidx, _cap, U16_TO_U8S_LE(_width), U16_TO_U8S_LE(_height), U32_TO_U8S_LE(_minbr), U32_TO_U8S_LE(_maxbr), \
+ U32_TO_U8S_LE(_frminterval), U32_TO_U8S_LE(_bytesperline), (TU_ARGS_NUM(__VA_ARGS__)), __VA_ARGS__
+
++/* H.264 payload 1.5, sections 3.1.1 and 3.1.2. This compact format macro
++ * advertises a single AVC stream with no scalability or simulcast. */
++#define TUD_VIDEO_DESC_CS_VS_FMT_H264(_fmtidx, _numfrmdesc, _defaultfrm, _cfgdelay, _slice, _sync, _scale, _ratectl, _maxmb) \
++  TUD_VIDEO_DESC_CS_VS_FMT_H264_LEN, TUSB_DESC_CS_INTERFACE, VIDEO_CS_ITF_VS_FORMAT_H264, \
++  _fmtidx, _numfrmdesc, _defaultfrm, _cfgdelay, _slice, _sync, _scale, 0, _ratectl, \
++  U16_TO_U8S_LE(_maxmb), \
++  U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), \
++  U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), \
++  U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), \
++  U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), \
++  U16_TO_U8S_LE(0), U16_TO_U8S_LE(0), U16_TO_U8S_LE(0)
++
++#define TUD_VIDEO_DESC_CS_VS_FRM_H264_DISC(_frmidx, _width, _height, _sarw, _sarh, _profile, _level, _usages, _caps, _minbr, _maxbr, _defaultinterval, ...) \
++  TUD_VIDEO_DESC_CS_VS_FRM_H264_DISC_LEN + (TU_ARGS_NUM(__VA_ARGS__)) * 4, \
++  TUSB_DESC_CS_INTERFACE, VIDEO_CS_ITF_VS_FRAME_H264, _frmidx, \
++  U16_TO_U8S_LE(_width), U16_TO_U8S_LE(_height), U16_TO_U8S_LE(_sarw), U16_TO_U8S_LE(_sarh), \
++  U16_TO_U8S_LE(_profile), _level, U16_TO_U8S_LE(0), U32_TO_U8S_LE(_usages), \
++  U16_TO_U8S_LE(_caps), U32_TO_U8S_LE(0), U32_TO_U8S_LE(0), \
++  U32_TO_U8S_LE(_minbr), U32_TO_U8S_LE(_maxbr), U32_TO_U8S_LE(_defaultinterval), \
++  (TU_ARGS_NUM(__VA_ARGS__)), __VA_ARGS__
++
++#define TUD_VIDEO_DESC_CS_VS_FRM_H264_1INT(_frmidx, _width, _height, _sarw, _sarh, _profile, _level, _usages, _caps, _minbr, _maxbr, _defaultinterval, _interval) \
++  TUD_VIDEO_DESC_CS_VS_FRM_H264_DISC_LEN + 4, TUSB_DESC_CS_INTERFACE, \
++  VIDEO_CS_ITF_VS_FRAME_H264, _frmidx, U16_TO_U8S_LE(_width), U16_TO_U8S_LE(_height), \
++  U16_TO_U8S_LE(_sarw), U16_TO_U8S_LE(_sarh), U16_TO_U8S_LE(_profile), _level, \
++  U16_TO_U8S_LE(0), U32_TO_U8S_LE(_usages), U16_TO_U8S_LE(_caps), \
++  U32_TO_U8S_LE(0), U32_TO_U8S_LE(0), U32_TO_U8S_LE(_minbr), \
++  U32_TO_U8S_LE(_maxbr), U32_TO_U8S_LE(_defaultinterval), 1, U32_TO_U8S_LE(_interval)
++
+ /* 3.9.2.6 */
+ #define TUD_VIDEO_DESC_CS_VS_COLOR_MATCHING(_color, _trns, _mat) \
+   TUD_VIDEO_DESC_CS_VS_COLOR_MATCHING_LEN, \
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video_device.c b/managed_components/espressif__tinyusb/src/class/video/video_device.c
+index afc63a4..34b47c6 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video_device.c
++++ b/managed_components/espressif__tinyusb/src/class/video/video_device.c
+@@ -48,6 +48,11 @@
+ #define VS_STATE_COMMITTED    1     /* Ready for streaming or Streaming via bulk endpoint */
+ #define VS_STATE_STREAMING    2     /* Streaming via isochronous endpoint */
+
++enum {
++  VIDEO_PAYLOAD_KIND_GENERIC = 0,
++  VIDEO_PAYLOAD_KIND_H264,
++};
++
+ typedef struct {
+   tusb_desc_interface_t            std;
+   tusb_desc_video_control_header_t ctl;
+@@ -81,6 +86,7 @@ typedef union {
+   tusb_desc_video_format_uncompressed_t uncompressed;
+   tusb_desc_video_format_mjpeg_t        mjpeg;
+   tusb_desc_video_format_framebased_t  frame_based;
++  tusb_desc_video_format_h264_t         h264;
+ } tusb_desc_cs_video_fmt_t;
+
+ typedef union {
+@@ -96,6 +102,7 @@ typedef union {
+   tusb_desc_video_frame_uncompressed_t uncompressed;
+   tusb_desc_video_frame_mjpeg_t        mjpeg;
+   tusb_desc_video_frame_framebased_t  frame_based;
++  tusb_desc_video_frame_h264_t         h264;
+ } tusb_desc_cs_video_frm_t;
+
+ /* video streaming interface */
+@@ -112,10 +119,18 @@ typedef struct TU_ATTR_PACKED {
+   uint32_t bufsize;  /* frame buffer size */
+   uint32_t offset;   /* offset for the next payload transfer */
+   uint32_t max_payload_transfer_size;
++  uint32_t active_payload_transfer_size;
++  uint16_t inflight_packet_size;
+   uint8_t  error_code;/* error code */
+   uint8_t  state;    /* 0:probing 1:committed 2:streaming */
+-
+-  video_probe_and_commit_control_t probe_commit_payload; /* Probe and Commit control */
++  uint8_t  payload_kind;
++  uint8_t  active_payload_kind;
++  bool     committed;
++  uint32_t h264_pts;
++
++  video_probe_and_commit_control_t probe_payload;
++  video_probe_and_commit_control_t commit_payload;
++  video_probe_and_commit_control_t commit_candidate;
+ } videod_streaming_interface_t;
+
+ typedef struct {
+@@ -130,6 +145,9 @@ typedef struct TU_ATTR_PACKED {
+   uint8_t  stm[CFG_TUD_VIDEO_STREAMING]; /* Indices of streaming interface */
+   uint8_t  error_code;                   /* error code */
+   uint8_t  power_mode;
++  uint8_t  h264_eu_values[14][4];
++  uint8_t  h264_eu_response[4];
++  bool     h264_eu_initialized;
+ } videod_interface_t;
+
+ //--------------------------------------------------------------------+
+@@ -143,6 +161,53 @@ CFG_TUD_MEM_SECTION static videod_streaming_epbuf_t _videod_streaming_epbuf[CFG_
+ static uint8_t const _cap_get     = 0x1u; /* support for GET */
+ static uint8_t const _cap_get_set = 0x3u; /* support for GET and SET */
+
++enum {
++  VIDEO_H264_EU_SELECT_LAYER = 0x01,
++  VIDEO_H264_EU_MIN_FRAME_INTERVAL = 0x04,
++  VIDEO_H264_EU_RATE_CONTROL_MODE = 0x06,
++  VIDEO_H264_EU_AVERAGE_BITRATE = 0x07,
++  VIDEO_H264_EU_CPB_SIZE = 0x08,
++};
++
++static uint8_t _h264_eu_control_length(uint8_t selector)
++{
++  switch (selector) {
++    case VIDEO_H264_EU_SELECT_LAYER: return 2;
++    case VIDEO_H264_EU_MIN_FRAME_INTERVAL: return 4;
++    case VIDEO_H264_EU_RATE_CONTROL_MODE: return 1;
++    case VIDEO_H264_EU_AVERAGE_BITRATE: return 4;
++    case VIDEO_H264_EU_CPB_SIZE: return 4;
++    default: return 0;
++  }
++}
++
++static void _h264_eu_set_defaults(videod_interface_t *self)
++{
++  tu_memclr(self->h264_eu_values, sizeof(self->h264_eu_values));
++  uint32_t value = 400000;
++  memcpy(self->h264_eu_values[VIDEO_H264_EU_MIN_FRAME_INTERVAL], &value, sizeof(value));
++  self->h264_eu_values[VIDEO_H264_EU_RATE_CONTROL_MODE][0] = 1;
++  value = 4000000;
++  memcpy(self->h264_eu_values[VIDEO_H264_EU_AVERAGE_BITRATE], &value, sizeof(value));
++  value = 250000; /* Four Mbit CPB, in the control's units of 16 bits. */
++  memcpy(self->h264_eu_values[VIDEO_H264_EU_CPB_SIZE], &value, sizeof(value));
++  self->h264_eu_initialized = true;
++}
++
++static bool _h264_eu_value_is_supported(videod_interface_t const *self, uint8_t selector)
++{
++  uint32_t value = 0;
++  memcpy(&value, self->h264_eu_values[selector], _h264_eu_control_length(selector));
++  switch (selector) {
++    case VIDEO_H264_EU_SELECT_LAYER: return value == 0;
++    case VIDEO_H264_EU_MIN_FRAME_INTERVAL: return value == 400000;
++    case VIDEO_H264_EU_RATE_CONTROL_MODE: return value == 1;
++    case VIDEO_H264_EU_AVERAGE_BITRATE: return value == 4000000;
++    case VIDEO_H264_EU_CPB_SIZE: return value == 250000;
++    default: return false;
++  }
++}
++
+ //--------------------------------------------------------------------+
+ // Debug
+ //--------------------------------------------------------------------+
+@@ -200,6 +265,25 @@ TU_ATTR_WEAK void tud_video_frame_xfer_complete_cb(uint_fast8_t ctl_idx, uint_fa
+   (void) stm_idx;
+ }
+
++TU_ATTR_WEAK void tud_video_frame_xfer_error_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx,
++                                                xfer_result_t result, uint32_t expected_bytes,
++                                                uint32_t actual_bytes) {
++  (void) ctl_idx;
++  (void) stm_idx;
++  (void) result;
++  (void) expected_bytes;
++  (void) actual_bytes;
++}
++
++TU_ATTR_WEAK void tud_video_stream_reset_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx) {
++  (void) ctl_idx;
++  (void) stm_idx;
++}
++
++TU_ATTR_WEAK uint16_t tud_video_h264_sof_counter_cb(void) {
++  return 0;
++}
++
+ TU_ATTR_WEAK int tud_video_power_mode_cb(uint_fast8_t ctl_idx, uint8_t power_mod) {
+   (void) ctl_idx;
+   (void) power_mod;
+@@ -418,7 +502,8 @@ static inline void const *_find_desc_format(void const *beg, void const *end, ui
+     if ((fmt == VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED ||
+          fmt == VIDEO_CS_ITF_VS_FORMAT_MJPEG ||
+          fmt == VIDEO_CS_ITF_VS_FORMAT_DV ||
+-         fmt == VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED) &&
++         fmt == VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED ||
++         fmt == VIDEO_CS_ITF_VS_FORMAT_H264) &&
+         fmtnum == p[3]) {
+       return cur;
+     }
+@@ -435,7 +520,8 @@ static inline void const *_find_desc_frame(void const *beg, void const *end, uin
+     uint_fast8_t frm = p[2];
+     if ((frm == VIDEO_CS_ITF_VS_FRAME_UNCOMPRESSED ||
+          frm == VIDEO_CS_ITF_VS_FRAME_MJPEG ||
+-         frm == VIDEO_CS_ITF_VS_FRAME_FRAME_BASED) &&
++         frm == VIDEO_CS_ITF_VS_FRAME_FRAME_BASED ||
++         frm == VIDEO_CS_ITF_VS_FRAME_H264) &&
+         frmnum == p[3]) {
+       return cur;
+     }
+@@ -444,6 +530,69 @@ static inline void const *_find_desc_frame(void const *beg, void const *end, uin
+   return end;
+ }
+
++static inline uint16_t _frame_width(tusb_desc_cs_video_fmt_t const *fmt,
++                                    tusb_desc_cs_video_frm_t const *frm)
++{
++  return fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264 ?
++         frm->h264.wWidth : frm->wWidth;
++}
++
++static inline uint16_t _frame_height(tusb_desc_cs_video_fmt_t const *fmt,
++                                     tusb_desc_cs_video_frm_t const *frm)
++{
++  return fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264 ?
++         frm->h264.wHeight : frm->wHeight;
++}
++
++static inline uint8_t _frame_interval_count(tusb_desc_cs_video_fmt_t const *fmt,
++                                            tusb_desc_cs_video_frm_t const *frm)
++{
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264) {
++    return frm->h264.bNumFrameIntervals;
++  }
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED) {
++    return frm->frame_based.bFrameIntervalType;
++  }
++  return frm->uncompressed.bFrameIntervalType;
++}
++
++static inline uint32_t _frame_default_interval(tusb_desc_cs_video_fmt_t const *fmt,
++                                               tusb_desc_cs_video_frm_t const *frm)
++{
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264) {
++    return frm->h264.dwDefaultFrameInterval;
++  }
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED) {
++    return frm->frame_based.dwDefaultFrameInterval;
++  }
++  return frm->uncompressed.dwDefaultFrameInterval;
++}
++
++static inline uint32_t _frame_interval_at(tusb_desc_cs_video_fmt_t const *fmt,
++                                          tusb_desc_cs_video_frm_t const *frm,
++                                          uint_fast8_t index)
++{
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264) {
++    return frm->h264.dwFrameInterval[index];
++  }
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED) {
++    return frm->frame_based.dwFrameInterval[index];
++  }
++  return frm->uncompressed.dwFrameInterval[index];
++}
++
++static inline void _set_h264_probe_defaults(video_probe_and_commit_control_t *param)
++{
++  /* This encoder emits ordinary single-layer AVC rather than SVC.  Use the
++   * advertised file-storage I/P usage and keep all SVC layout fields zero. */
++  param->bUsage = 17;
++  param->bBitDepthLuma = 0;
++  param->bmSettings = 0;
++  param->bMaxNumberOfRefFramesPlus1 = 0;
++  param->bmRateControlModes = 2;
++  param->bmLayoutPerStream = 0;
++}
++
+ /** Set uniquely determined values to variables that have not been set
+  *
+  * @param[in,out] param       Target */
+@@ -487,6 +636,10 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+     case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
+       break;
+
++    case VIDEO_CS_ITF_VS_FORMAT_H264:
++      _set_h264_probe_defaults(param);
++      break;
++
+     default: return false;
+   }
+
+@@ -516,6 +669,11 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+         frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * 16 / 8; /* YUV422 */
+         break;
+
++      case VIDEO_CS_ITF_VS_FORMAT_H264:
++        frame_size = (uint_fast32_t)_frame_width(fmt, frm) *
++                     _frame_height(fmt, frm) * 3 / 2;
++        break;
++
+       default: break;
+     }
+     param->dwMaxVideoFrameSize = frame_size;
+@@ -523,17 +681,18 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+
+   uint_fast32_t interval = param->dwFrameInterval;
+   if (!interval) {
+-    if ((1 < frm->uncompressed.bFrameIntervalType) ||
+-        ((0 == frm->uncompressed.bFrameIntervalType) &&
+-         (frm->uncompressed.dwFrameInterval[1] != frm->uncompressed.dwFrameInterval[0]))) {
++    uint_fast8_t const interval_count = _frame_interval_count(fmt, frm);
++    if ((1 < interval_count) ||
++        ((0 == interval_count) &&
++         (_frame_interval_at(fmt, frm, 1) != _frame_interval_at(fmt, frm, 0)))) {
+       return true;
+     }
+-    interval = frm->uncompressed.dwFrameInterval[0];
++    interval = _frame_interval_at(fmt, frm, 0);
+     param->dwFrameInterval = interval;
+   }
+   uint_fast32_t interval_ms = interval / 10000;
+   TU_ASSERT(interval_ms);
+-  uint_fast32_t payload_size = (frame_size + interval_ms - 1) / interval_ms + 2;
++  uint_fast32_t payload_size = (frame_size + interval_ms - 1) / interval_ms + 12;
+   if (CFG_TUD_VIDEO_STREAMING_EP_BUFSIZE < payload_size) {
+     payload_size = CFG_TUD_VIDEO_STREAMING_EP_BUFSIZE;
+   }
+@@ -547,7 +706,7 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+  * @param[in,out] param       Target
+  */
+ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *stm, uint_fast8_t request,
+-                                            video_probe_and_commit_control_t *param)
++                                             video_probe_and_commit_control_t *param)
+ {
+   uint_fast8_t const fmtnum = param->bFormatIndex;
+   if (!fmtnum) {
+@@ -577,6 +736,15 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+     param->bMaxVersion      = 1;
+     param->bUsage           = 0;
+     param->bBitDepthLuma    = 8;
++    tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
++    if (vs) {
++      void const *end = _end_of_streaming_descriptor(vs);
++      tusb_desc_cs_video_fmt_t const *fmt = _find_desc_format(tu_desc_next(vs), end,
++                                                               param->bFormatIndex);
++      if (fmt != end && fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264) {
++        _set_h264_probe_defaults(param);
++      }
++    }
+     return true;
+   }
+
+@@ -609,6 +777,10 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+             frmnum = fmt->frame_based.bDefaultFrameIndex;
+             break;
+
++          case VIDEO_CS_ITF_VS_FORMAT_H264:
++            frmnum = fmt->h264.bDefaultFrameIndex;
++            break;
++
+           default: return false;
+         }
+         break;
+@@ -631,6 +803,11 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+         frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * 16 / 8; /* YUV422 */
+         break;
+
++      case VIDEO_CS_ITF_VS_FORMAT_H264:
++        frame_size = (uint_fast32_t)_frame_width(fmt, frm) *
++                     _frame_height(fmt, frm) * 3 / 2;
++        break;
++
+       default: return false;
+     }
+     param->dwMaxVideoFrameSize = frame_size;
+@@ -649,9 +826,9 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+     switch (request) {
+       case VIDEO_REQUEST_GET_MAX: {
+         uint_fast32_t min_interval, max_interval;
+-        uint_fast8_t num_intervals = frm->uncompressed.bFrameIntervalType;
+-        max_interval = num_intervals ? frm->uncompressed.dwFrameInterval[num_intervals - 1]: frm->uncompressed.dwFrameInterval[1];
+-        min_interval = frm->uncompressed.dwFrameInterval[0];
++        uint_fast8_t num_intervals = _frame_interval_count(fmt, frm);
++        max_interval = num_intervals ? _frame_interval_at(fmt, frm, num_intervals - 1): _frame_interval_at(fmt, frm, 1);
++        min_interval = _frame_interval_at(fmt, frm, 0);
+         interval = max_interval;
+         interval_ms = min_interval / 10000;
+         break;
+@@ -659,26 +836,26 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+
+       case VIDEO_REQUEST_GET_MIN: {
+         uint_fast32_t min_interval, max_interval;
+-        uint_fast8_t num_intervals = frm->uncompressed.bFrameIntervalType;
+-        max_interval = num_intervals ? frm->uncompressed.dwFrameInterval[num_intervals - 1]: frm->uncompressed.dwFrameInterval[1];
+-        min_interval = frm->uncompressed.dwFrameInterval[0];
++        uint_fast8_t num_intervals = _frame_interval_count(fmt, frm);
++        max_interval = num_intervals ? _frame_interval_at(fmt, frm, num_intervals - 1): _frame_interval_at(fmt, frm, 1);
++        min_interval = _frame_interval_at(fmt, frm, 0);
+         interval = min_interval;
+         interval_ms = max_interval / 10000;
+         break;
+       }
+
+       case VIDEO_REQUEST_GET_DEF:
+-        interval = frm->uncompressed.dwDefaultFrameInterval;
++        interval = _frame_default_interval(fmt, frm);
+         interval_ms = interval / 10000;
+         break;
+
+       case VIDEO_REQUEST_GET_RES: {
+-        uint_fast8_t num_intervals = frm->uncompressed.bFrameIntervalType;
++        uint_fast8_t num_intervals = _frame_interval_count(fmt, frm);
+         if (num_intervals) {
+           interval = 0;
+           interval_ms = 0;
+         } else {
+-          interval = frm->uncompressed.dwFrameInterval[2];
++          interval = _frame_interval_at(fmt, frm, 2);
+           interval_ms = interval / 10000;
+         }
+         break;
+@@ -693,9 +870,9 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+       uint_fast32_t frame_size = param->dwMaxVideoFrameSize;
+       uint_fast32_t payload_size;
+       if (!interval_ms) {
+-        payload_size = frame_size + 2;
++        payload_size = frame_size + 12;
+       } else {
+-        payload_size = (frame_size + interval_ms - 1) / interval_ms + 2;
++        payload_size = (frame_size + interval_ms - 1) / interval_ms + 12;
+       }
+       if (CFG_TUD_VIDEO_STREAMING_EP_BUFSIZE < payload_size) {
+         payload_size = CFG_TUD_VIDEO_STREAMING_EP_BUFSIZE;
+@@ -707,6 +884,31 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+   return true;
+ }
+
++static uint8_t _streaming_payload_kind(videod_streaming_interface_t const *stm,
++                                       video_probe_and_commit_control_t const *param)
++{
++  tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
++  if (!vs || !param->bFormatIndex) return VIDEO_PAYLOAD_KIND_GENERIC;
++
++  void const *end = _end_of_streaming_descriptor(vs);
++  tusb_desc_cs_video_fmt_t const *fmt =
++      _find_desc_format(tu_desc_next(vs), end, param->bFormatIndex);
++  if ((void const *)fmt == end) return VIDEO_PAYLOAD_KIND_GENERIC;
++
++  return fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_H264 ?
++         VIDEO_PAYLOAD_KIND_H264 : VIDEO_PAYLOAD_KIND_GENERIC;
++}
++
++static void _clear_frame_transfer(videod_streaming_interface_t *stm)
++{
++  stm->buffer = NULL;
++  stm->bufsize = 0;
++  stm->offset = 0;
++  stm->active_payload_transfer_size = 0;
++  stm->inflight_packet_size = 0;
++  stm->active_payload_kind = VIDEO_PAYLOAD_KIND_GENERIC;
++}
++
+ /** Close current video control interface.
+  *
+  * @param[in,out] self     Video control interface context.
+@@ -775,10 +977,18 @@ static bool _open_vc_itf(uint8_t rhport, videod_interface_t *self, uint_fast8_t
+ static bool _init_vs_configuration(videod_streaming_interface_t *stm) {
+   /* initialize streaming settings */
+   stm->state = VS_STATE_PROBING;
++  stm->committed = false;
+   stm->max_payload_transfer_size = 0;
+-  video_probe_and_commit_control_t *param = &stm->probe_commit_payload;
+-  tu_memclr(param, sizeof(*param));
+-  return _update_streaming_parameters(stm, param);
++  stm->payload_kind = VIDEO_PAYLOAD_KIND_GENERIC;
++  stm->h264_pts = 0;
++  _clear_frame_transfer(stm);
++  tu_memclr(&stm->probe_payload, sizeof(stm->probe_payload));
++  tu_memclr(&stm->commit_payload, sizeof(stm->commit_payload));
++  tu_memclr(&stm->commit_candidate, sizeof(stm->commit_candidate));
++  TU_VERIFY(_update_streaming_parameters(stm, &stm->probe_payload));
++  stm->commit_payload = stm->probe_payload;
++  stm->commit_candidate = stm->probe_payload;
++  return true;
+ }
+
+ /** Set the alternate setting to own video streaming interface.
+@@ -791,6 +1001,34 @@ static bool _open_vs_itf(uint8_t rhport, videod_streaming_interface_t *stm, uint
+   TU_LOG_DRV("    reopen VS %d\r\n", altnum);
+   uint8_t const *desc = _videod_itf[stm->index_vc].beg;
+
++  /* Resolve the target before touching the live setting.  In particular,
++   * Windows may repeat SET_INTERFACE(0) on an already-open bulk VS while an
++   * IN transfer is owned by the controller. */
++  uint8_t const *beg = desc + stm->desc.beg;
++  uint8_t const *end = desc + stm->desc.end;
++  uint8_t const *cur = _find_desc_itf(beg, end, _desc_itfnum(beg), altnum);
++  TU_VERIFY(cur < end);
++
++  uint_fast8_t numeps = ((tusb_desc_interface_t const *)cur)->bNumEndpoints;
++  TU_ASSERT(numeps <= TU_ARRAY_SIZE(stm->desc.ep));
++  uint16_t const target_ofs = (uint16_t)(cur - desc);
++
++  if (!altnum && stm->desc.cur == target_ofs && stm->desc.ep[0] && numeps) {
++    uint8_t const *target_ep = _find_desc_ep(tu_desc_next(cur), end);
++    if (target_ep < end) {
++      tusb_desc_endpoint_t const *ep = (tusb_desc_endpoint_t const *)target_ep;
++      if (ep->bmAttributes.xfer == TUSB_XFER_BULK &&
++          _desc_ep_addr(desc + stm->desc.ep[0]) == ep->bEndpointAddress) {
++        TU_LOG_DRV("    bulk VS already open\r\n");
++        return true;
++      }
++    }
++  }
++
++  /* TinyUSB has no portable per-endpoint cancellation primitive.  Refuse a
++   * real alternate-setting change until the accepted frame has completed. */
++  TU_VERIFY(!stm->buffer);
++
+ #ifndef TUP_DCD_EDPT_ISO_ALLOC
+   /* Close endpoints of previous settings. */
+   for (i = 0; i < TU_ARRAY_SIZE(stm->desc.ep); ++i) {
+@@ -806,21 +1044,10 @@ static bool _open_vs_itf(uint8_t rhport, videod_streaming_interface_t *stm, uint
+   }
+ #endif
+
+-  /* clear transfer management information */
+-  stm->buffer  = NULL;
+-  stm->bufsize = 0;
+-  stm->offset  = 0;
+-
+-  /* Find a alternate interface */
+-  uint8_t const *beg = desc + stm->desc.beg;
+-  uint8_t const *end = desc + stm->desc.end;
+-  uint8_t const *cur = _find_desc_itf(beg, end, _desc_itfnum(beg), altnum);
+-  TU_VERIFY(cur < end);
+-
+-  uint_fast8_t numeps = ((tusb_desc_interface_t const *)cur)->bNumEndpoints;
+-  TU_ASSERT(numeps <= TU_ARRAY_SIZE(stm->desc.ep));
+-  stm->desc.cur = (uint16_t)(cur - desc); /* Save the offset of the new settings */
+-  if (!altnum && (VS_STATE_COMMITTED != stm->state)) {
++  _clear_frame_transfer(stm);
++  tu_memclr(stm->desc.ep, sizeof(stm->desc.ep));
++  stm->desc.cur = target_ofs; /* Save the offset of the new settings */
++  if (!altnum && !stm->committed) {
+     TU_VERIFY(_init_vs_configuration(stm));
+   }
+   /* Open bulk or isochronous endpoints of the new settings. */
+@@ -846,6 +1073,8 @@ static bool _open_vs_itf(uint8_t rhport, videod_streaming_interface_t *stm, uint
+   }
+   if (altnum) {
+     stm->state = VS_STATE_STREAMING;
++  } else {
++    stm->state = stm->committed ? VS_STATE_COMMITTED : VS_STATE_PROBING;
+   }
+   TU_LOG_DRV("    done\r\n");
+   return true;
+@@ -853,11 +1082,11 @@ static bool _open_vs_itf(uint8_t rhport, videod_streaming_interface_t *stm, uint
+
+ /** Prepare the next packet payload. */
+ static uint_fast16_t _prepare_in_payload(videod_streaming_interface_t *stm, uint8_t* ep_buf) {
+-  uint_fast16_t remaining = stm->bufsize - stm->offset;
++  uint32_t remaining = stm->bufsize - stm->offset;
+   uint_fast16_t hdr_len   = ep_buf[0];
+-  uint_fast16_t pkt_len   = stm->max_payload_transfer_size;
++  uint_fast16_t pkt_len   = (uint_fast16_t)stm->active_payload_transfer_size;
+   if (hdr_len + remaining < pkt_len) {
+-    pkt_len = hdr_len + remaining;
++    pkt_len = (uint_fast16_t)(hdr_len + remaining);
+   }
+   TU_ASSERT(pkt_len >= hdr_len);
+   uint_fast16_t data_len = pkt_len - hdr_len;
+@@ -867,6 +1096,9 @@ static uint_fast16_t _prepare_in_payload(videod_streaming_interface_t *stm, uint
+   if (!remaining) {
+     tusb_video_payload_header_t *hdr = (tusb_video_payload_header_t*) ep_buf;
+     hdr->EndOfFrame = 1;
++    if (stm->active_payload_kind == VIDEO_PAYLOAD_KIND_H264) {
++      hdr->bmHeaderInfo |= 0x10; /* H.264 EOS; one slice is emitted per AU. */
++    }
+   }
+   return hdr_len + data_len;
+ }
+@@ -977,6 +1209,75 @@ static int handle_video_ctl_cs_req(uint8_t rhport, uint8_t stage,
+   return VIDEO_ERROR_INVALID_REQUEST;
+ }
+
++static int handle_h264_encoding_unit_req(uint8_t rhport, uint8_t stage,
++                                         tusb_control_request_t const *request,
++                                         uint_fast8_t ctl_idx)
++{
++  videod_interface_t *self = &_videod_itf[ctl_idx];
++  uint8_t const selector = TU_U16_HIGH(request->wValue);
++  uint8_t const len = _h264_eu_control_length(selector);
++  if (!len) return VIDEO_ERROR_INVALID_CONTROL;
++  if (!self->h264_eu_initialized) _h264_eu_set_defaults(self);
++
++  switch (request->bRequest) {
++    case VIDEO_REQUEST_SET_CUR:
++      if (stage == CONTROL_STAGE_SETUP) {
++        TU_VERIFY(request->wLength == len, VIDEO_ERROR_INVALID_REQUEST);
++        TU_VERIFY(tud_control_xfer(rhport, request, self->h264_eu_values[selector], len),
++                  VIDEO_ERROR_UNKNOWN);
++      } else if (stage == CONTROL_STAGE_DATA &&
++                 !_h264_eu_value_is_supported(self, selector)) {
++        _h264_eu_set_defaults(self);
++        return VIDEO_ERROR_OUT_OF_RANGE;
++      }
++      return VIDEO_ERROR_NONE;
++
++    case VIDEO_REQUEST_GET_CUR:
++      if (stage == CONTROL_STAGE_SETUP) {
++        TU_VERIFY(request->wLength == len, VIDEO_ERROR_INVALID_REQUEST);
++        TU_VERIFY(tud_control_xfer(rhport, request, self->h264_eu_values[selector], len),
++                  VIDEO_ERROR_UNKNOWN);
++      }
++      return VIDEO_ERROR_NONE;
++
++    case VIDEO_REQUEST_GET_MIN:
++    case VIDEO_REQUEST_GET_MAX:
++    case VIDEO_REQUEST_GET_DEF:
++      if (stage == CONTROL_STAGE_SETUP) {
++        TU_VERIFY(request->wLength == len, VIDEO_ERROR_INVALID_REQUEST);
++        videod_interface_t defaults;
++        tu_memclr(&defaults, sizeof(defaults));
++        _h264_eu_set_defaults(&defaults);
++        memcpy(self->h264_eu_response, defaults.h264_eu_values[selector], len);
++        TU_VERIFY(tud_control_xfer(rhport, request, self->h264_eu_response, len),
++                  VIDEO_ERROR_UNKNOWN);
++      }
++      return VIDEO_ERROR_NONE;
++
++    case VIDEO_REQUEST_GET_INFO:
++      if (stage == CONTROL_STAGE_SETUP) {
++        TU_VERIFY(request->wLength == 1, VIDEO_ERROR_INVALID_REQUEST);
++        self->h264_eu_response[0] = _cap_get_set;
++        TU_VERIFY(tud_control_xfer(rhport, request, self->h264_eu_response, 1),
++                  VIDEO_ERROR_UNKNOWN);
++      }
++      return VIDEO_ERROR_NONE;
++
++    case VIDEO_REQUEST_GET_LEN:
++      if (stage == CONTROL_STAGE_SETUP) {
++        TU_VERIFY(request->wLength == 2, VIDEO_ERROR_INVALID_REQUEST);
++        self->h264_eu_response[0] = len;
++        self->h264_eu_response[1] = 0;
++        TU_VERIFY(tud_control_xfer(rhport, request, self->h264_eu_response, 2),
++                  VIDEO_ERROR_UNKNOWN);
++      }
++      return VIDEO_ERROR_NONE;
++
++    default:
++      return VIDEO_ERROR_INVALID_REQUEST;
++  }
++}
++
+ static int handle_video_ctl_req(uint8_t rhport, uint8_t stage,
+                                 tusb_control_request_t const *request,
+                                 uint_fast8_t ctl_idx)
+@@ -990,8 +1291,13 @@ static int handle_video_ctl_req(uint8_t rhport, uint8_t stage,
+       if (!entity_id) {
+         return handle_video_ctl_cs_req(rhport, stage, request, ctl_idx);
+       } else {
+-        TU_VERIFY(_find_desc_entity(_get_desc_vc(&_videod_itf[ctl_idx]), entity_id), VIDEO_ERROR_INVALID_REQUEST);
+-        return VIDEO_ERROR_NONE;
++        tusb_desc_vc_itf_t const *vc = _get_desc_vc(&_videod_itf[ctl_idx]);
++        void const *end = _end_of_control_descriptor(vc);
++        void const *entity = _find_desc_entity(vc, entity_id);
++        uint8_t const *p = (uint8_t const *)entity;
++        TU_VERIFY(entity != end && p[2] == VIDEO_CS_ITF_VC_ENCODING_UNIT,
++                  VIDEO_ERROR_INVALID_UNIT);
++        return handle_h264_encoding_unit_req(rhport, stage, request, ctl_idx);
+       }
+     }
+
+@@ -1037,7 +1343,6 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+                                    uint_fast8_t stm_idx) {
+   (void)rhport;
+   videod_streaming_interface_t *stm = &_videod_streaming_itf[stm_idx];
+-  videod_streaming_epbuf_t *stm_epbuf = &_videod_streaming_epbuf[stm_idx];
+
+   uint8_t const ctrl_sel = TU_U16_HIGH(request->wValue);
+   TU_LOG_DRV("%s_Control(%s)\r\n", tu_str_video_vs_control_selector[ctrl_sel], tu_lookup_find(&tu_table_video_request, request->bRequest));
+@@ -1064,17 +1369,13 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+       break;
+
+     case VIDEO_VS_CTL_PROBE:
+-      if (stm->state != VS_STATE_PROBING) {
+-        stm->state = VS_STATE_PROBING;
+-      }
+-
+       switch (request->bRequest) {
+         case VIDEO_REQUEST_SET_CUR:
+           if (stage == CONTROL_STAGE_SETUP) {
+-            TU_VERIFY(tud_control_xfer(rhport, request, &stm->probe_commit_payload, sizeof(video_probe_and_commit_control_t)),
++            TU_VERIFY(tud_control_xfer(rhport, request, &stm->probe_payload, sizeof(video_probe_and_commit_control_t)),
+                       VIDEO_ERROR_UNKNOWN);
+           } else if (stage == CONTROL_STAGE_DATA) {
+-            TU_VERIFY(_update_streaming_parameters(stm, &stm->probe_commit_payload),
++            TU_VERIFY(_update_streaming_parameters(stm, &stm->probe_payload),
+                       VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
+           }
+           return VIDEO_ERROR_NONE;
+@@ -1082,7 +1383,7 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+         case VIDEO_REQUEST_GET_CUR:
+           if (stage == CONTROL_STAGE_SETUP) {
+             TU_VERIFY(request->wLength, VIDEO_ERROR_UNKNOWN);
+-            TU_VERIFY(tud_control_xfer(rhport, request, &stm->probe_commit_payload, sizeof(video_probe_and_commit_control_t)), VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(rhport, request, &stm->probe_payload, sizeof(video_probe_and_commit_control_t)), VIDEO_ERROR_UNKNOWN);
+           }
+           return VIDEO_ERROR_NONE;
+
+@@ -1092,7 +1393,7 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+         case VIDEO_REQUEST_GET_DEF:
+           if (stage == CONTROL_STAGE_SETUP) {
+             TU_VERIFY(request->wLength, VIDEO_ERROR_UNKNOWN);
+-            video_probe_and_commit_control_t tmp = stm->probe_commit_payload;
++            video_probe_and_commit_control_t tmp = stm->probe_payload;
+             TU_VERIFY(_negotiate_streaming_parameters(stm, request->bRequest, &tmp), VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
+             TU_VERIFY(tud_control_xfer(rhport, request, &tmp, sizeof(tmp)), VIDEO_ERROR_UNKNOWN);
+           }
+@@ -1121,22 +1422,33 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+       switch (request->bRequest) {
+         case VIDEO_REQUEST_SET_CUR:
+           if (stage == CONTROL_STAGE_SETUP) {
+-            TU_VERIFY(tud_control_xfer(rhport, request, &stm->probe_commit_payload, sizeof(video_probe_and_commit_control_t)), VIDEO_ERROR_UNKNOWN);
++            /* Seed short UVC 1.0/1.1 requests from the accepted Probe while
++             * keeping the last committed configuration independently. */
++            stm->commit_candidate = stm->probe_payload;
++            TU_VERIFY(tud_control_xfer(rhport, request, &stm->commit_candidate, sizeof(video_probe_and_commit_control_t)), VIDEO_ERROR_UNKNOWN);
+           } else if (stage == CONTROL_STAGE_DATA) {
+-            video_probe_and_commit_control_t *param = &stm->probe_commit_payload;
++            video_probe_and_commit_control_t *param = &stm->commit_candidate;
+             TU_VERIFY(_update_streaming_parameters(stm, param), VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
+-            /* Set the negotiated value */
+-            stm->max_payload_transfer_size = param->dwMaxPayloadTransferSize;
++
++            bool const unchanged = stm->committed &&
++                memcmp(param, &stm->commit_payload, sizeof(*param)) == 0;
++
++            /* Every syntactically valid COMMIT reaches the application, even
++             * when it repeats the current value.  The application uses this
++             * edge to start a new host epoch and request the next IDR. */
+             int ret = tud_video_commit_cb(stm->index_vc, stm->index_vs, param);
+-            if (VIDEO_ERROR_NONE == ret) {
+-              stm->state   = VS_STATE_COMMITTED;
+-              stm->buffer  = NULL;
+-              stm->bufsize = 0;
+-              stm->offset  = 0;
+-              /* initialize payload header */
+-              tusb_video_payload_header_t *hdr = (tusb_video_payload_header_t*)stm_epbuf->buf;
+-              hdr->bHeaderLength = sizeof(*hdr);
+-              hdr->bmHeaderInfo  = 0;
++            if (VIDEO_ERROR_NONE != ret) return ret;
++
++            if (!unchanged) {
++              /* Active packetization uses immutable per-frame snapshots.  A
++               * changed COMMIT therefore applies only to the next frame. */
++              stm->commit_payload = *param;
++              stm->max_payload_transfer_size = param->dwMaxPayloadTransferSize;
++              stm->payload_kind = _streaming_payload_kind(stm, param);
++              stm->committed = true;
++              if (stm->state != VS_STATE_STREAMING) {
++                stm->state = VS_STATE_COMMITTED;
++              }
+             }
+           }
+           return VIDEO_ERROR_NONE;
+@@ -1144,7 +1456,7 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+         case VIDEO_REQUEST_GET_CUR:
+           if (stage == CONTROL_STAGE_SETUP) {
+             TU_VERIFY(request->wLength, VIDEO_ERROR_UNKNOWN);
+-            TU_VERIFY(tud_control_xfer(rhport, request, &stm->probe_commit_payload, sizeof(video_probe_and_commit_control_t)), VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(rhport, request, &stm->commit_payload, sizeof(video_probe_and_commit_control_t)), VIDEO_ERROR_UNKNOWN);
+           }
+           return VIDEO_ERROR_NONE;
+
+@@ -1218,35 +1530,54 @@ bool tud_video_n_streaming(uint_fast8_t ctl_idx, uint_fast8_t stm_idx)
+   TU_ASSERT(stm_idx < CFG_TUD_VIDEO_STREAMING);
+   videod_streaming_interface_t *stm = _get_instance_streaming(ctl_idx, stm_idx);
+   if (!stm || !stm->desc.ep[0]) return false;
+-  if (stm->state == VS_STATE_PROBING) return false;
++  if (!stm->committed) return false;
+
+-#ifdef TUP_DCD_EDPT_ISO_ALLOC
+   uint8_t const *desc = _videod_itf[stm->index_vc].beg;
+   uint_fast16_t ofs_ep = stm->desc.ep[0];
+   tusb_desc_endpoint_t const *ep = (tusb_desc_endpoint_t const*)(desc + ofs_ep);
+-  if (ep->bmAttributes.xfer == TUSB_XFER_ISOCHRONOUS) {
+-    if (stm->state == VS_STATE_COMMITTED) return false;
+-  }
+-#endif
++  if (ep->bmAttributes.xfer == TUSB_XFER_ISOCHRONOUS &&
++      stm->state != VS_STATE_STREAMING) return false;
+
+   return true;
+ }
+
++static bool _h264_access_unit_has_idr(uint8_t const *au, size_t size)
++{
++  for (size_t i = 0; i + 3 < size; ++i) {
++    size_t nal = 0;
++    if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1) {
++      nal = i + 3;
++    } else if (i + 4 < size && au[i] == 0 && au[i + 1] == 0 &&
++               au[i + 2] == 0 && au[i + 3] == 1) {
++      nal = i + 4;
++    }
++    if (nal && (au[nal] & 0x1fu) == 5u) return true;
++  }
++  return false;
++}
++
++static uint32_t _h264_pts_increment(video_probe_and_commit_control_t const *param)
++{
++  uint32_t const clock = param->dwClockFrequency ? param->dwClockFrequency : 27000000u;
++  uint32_t const interval = param->dwFrameInterval ? param->dwFrameInterval : 400000u;
++  return (uint32_t)(((uint64_t)clock * interval + 5000000u) / 10000000u);
++}
++
+ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *buffer, size_t bufsize) {
+   TU_ASSERT(ctl_idx < CFG_TUD_VIDEO);
+   TU_ASSERT(stm_idx < CFG_TUD_VIDEO_STREAMING);
+
+-  if (!buffer || !bufsize) return false;
++  if (!buffer || !bufsize || bufsize > UINT32_MAX) return false;
+   videod_streaming_interface_t *stm = _get_instance_streaming(ctl_idx, stm_idx);
+-  videod_streaming_epbuf_t *stm_epbuf = &_videod_streaming_epbuf[ctl_idx];
++  videod_streaming_epbuf_t *stm_epbuf = &_videod_streaming_epbuf[_videod_itf[ctl_idx].stm[stm_idx]];
+
+   if (!stm || !stm->desc.ep[0] || stm->buffer) return false;
+-  if (stm->state == VS_STATE_PROBING) return false;
++  if (!stm->committed) return false;
+
+   /* Find EP address */
+   uint8_t const *desc = _videod_itf[stm->index_vc].beg;
+   uint8_t ep_addr = 0;
+-  for (uint_fast8_t i = 0; i < CFG_TUD_VIDEO_STREAMING; ++i) {
++  for (uint_fast8_t i = 0; i < TU_ARRAY_SIZE(stm->desc.ep); ++i) {
+     uint_fast16_t ofs_ep = stm->desc.ep[i];
+     if (!ofs_ep) continue;
+     ep_addr = _desc_ep_addr(desc + ofs_ep);
+@@ -1254,16 +1585,55 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+   }
+   if (!ep_addr) return false;
+
+-  TU_VERIFY( usbd_edpt_claim(0, ep_addr) );
+-  /* update the packet header */
++  uint8_t const payload_kind = stm->payload_kind;
++  bool const is_h264_payload = payload_kind == VIDEO_PAYLOAD_KIND_H264;
++  bool const is_uncompressed_or_generic_payload = !is_h264_payload;
++  uint8_t const header_len = is_h264_payload ? 12u : 2u;
++  uint32_t const payload_size = stm->max_payload_transfer_size;
++  if (payload_size <= header_len || payload_size > sizeof(stm_epbuf->buf) ||
++      payload_size > UINT16_MAX) return false;
++
++  if (!usbd_edpt_claim(0, ep_addr)) return false;
++
++  /* Build the format-specific header before publishing the accepted frame. */
+   tusb_video_payload_header_t *hdr = (tusb_video_payload_header_t*)stm_epbuf->buf;
+-  hdr->FrameID   ^= 1;
+-  hdr->EndOfFrame = 0;
+-  /* update the packet data */
++  uint8_t const previous_frame_id = hdr->FrameID;
++  uint8_t const frame_id = (uint8_t)(previous_frame_id ^ 1u);
++  uint32_t const previous_h264_pts = stm->h264_pts;
++  tu_memclr(stm_epbuf->buf, header_len);
++  hdr->bHeaderLength = header_len;
++  if (is_h264_payload) {
++    hdr->bmHeaderInfo = (uint8_t)(0x8cu | frame_id); /* PTS, SCR and EOH. */
++    if (_h264_access_unit_has_idr((uint8_t const *)buffer, bufsize)) {
++      hdr->bmHeaderInfo |= 0x20; /* STI: this AU contains an IDR slice. */
++    }
++    stm->h264_pts += _h264_pts_increment(&stm->commit_payload);
++    tu_unaligned_write32(stm_epbuf->buf + 2, stm->h264_pts);
++    tu_unaligned_write32(stm_epbuf->buf + 6, stm->h264_pts);
++    tu_unaligned_write16(stm_epbuf->buf + 10,
++                         (uint16_t)(tud_video_h264_sof_counter_cb() & 0x07ffu));
++  } else if (is_uncompressed_or_generic_payload) {
++    hdr->bmHeaderInfo = (uint8_t)(0x80u | frame_id); /* EOH and FID only. */
++  }
++
++  /* Snapshot every packetizer input so a concurrent COMMIT affects only the
++   * next frame and cannot resize or reinterpret this one mid-transfer. */
+   stm->buffer     = (uint8_t*)buffer;
+-  stm->bufsize    = bufsize;
++  stm->bufsize    = (uint32_t)bufsize;
++  stm->offset     = 0;
++  stm->active_payload_transfer_size = payload_size;
++  stm->active_payload_kind = payload_kind;
+   uint_fast16_t pkt_len = _prepare_in_payload(stm, stm_epbuf->buf);
+-  TU_ASSERT( usbd_edpt_xfer(0, ep_addr, stm_epbuf->buf, (uint16_t) pkt_len), 0);
++  stm->inflight_packet_size = (uint16_t)pkt_len;
++  if (!usbd_edpt_xfer(0, ep_addr, stm_epbuf->buf, (uint16_t)pkt_len)) {
++    /* The API did not accept the frame, so ownership remains with the caller
++     * and no asynchronous error callback is generated.  Roll back sequence
++     * state as the host observed neither this FID nor this PTS. */
++    hdr->FrameID = previous_frame_id;
++    stm->h264_pts = previous_h264_pts;
++    _clear_frame_transfer(stm);
++    return false;
++  }
+   return true;
+ }
+
+@@ -1287,6 +1657,22 @@ bool videod_deinit(void) {
+
+ void videod_reset(uint8_t rhport) {
+   (void) rhport;
++
++  /* The device core has already cancelled hardware transfers.  Release active
++   * frame buffer ownership first, then notify each configured stream before
++   * erasing its indices so the application can advance its session epoch and
++   * recycle. */
++  for (uint_fast8_t i = 0; i < CFG_TUD_VIDEO_STREAMING; ++i) {
++    videod_streaming_interface_t *stm = &_videod_streaming_itf[i];
++    if (!stm->desc.beg) continue;
++    uint8_t const ctl_idx = stm->index_vc;
++    uint8_t const stm_idx = stm->index_vs;
++    _clear_frame_transfer(stm);
++    stm->committed = false;
++    stm->state = VS_STATE_PROBING;
++    tu_memclr(stm->desc.ep, sizeof(stm->desc.ep));
++    tud_video_stream_reset_cb(ctl_idx, stm_idx);
++  }
+   for (uint_fast8_t i = 0; i < CFG_TUD_VIDEO; ++i) {
+     videod_interface_t* ctl = &_videod_itf[i];
+     tu_memclr(ctl, sizeof(*ctl));
+@@ -1336,7 +1722,14 @@ uint16_t videod_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uin
+     stm->index_vc = ctl_idx;
+     stm->index_vs = stm_idx;
+     stm->desc.beg = (uint16_t) ((uintptr_t)cur - (uintptr_t)itf_desc);
+-    cur = _next_desc_itf(cur, end);
++    /* A VideoStreaming interface may contain several alternate settings.
++     * Keep every alternate with the same interface number inside this stream
++     * descriptor range so the class driver consumes alt 0 plus all bandwidth
++     * alternatives as one interface. */
++    uint8_t const vs_itfnum = _desc_itfnum(cur);
++    do {
++      cur = _next_desc_itf(cur, end);
++    } while ((uint8_t const *)cur < end && _desc_itfnum(cur) == vs_itfnum);
+     stm->desc.end = (uint16_t) ((uintptr_t)cur - (uintptr_t)itf_desc);
+     stm->state = VS_STATE_PROBING;
+ #ifdef TUP_DCD_EDPT_ISO_ALLOC
+@@ -1357,14 +1750,14 @@ uint16_t videod_open(uint8_t rhport, tusb_desc_interface_t const * itf_desc, uin
+     }
+     if(ep_addr > 0 && ep_size > 0) usbd_edpt_iso_alloc(rhport, ep_addr, ep_size);
+ #endif
+-    if (0 == stm_idx && 1 == bInCollection) {
+-      /* If there is only one streaming interface and no alternate settings,
+-       * host may not issue set_interface so open the streaming interface here. */
+-      uint8_t const *sbeg = (uint8_t const*)itf_desc + stm->desc.beg;
+-      uint8_t const *send = (uint8_t const*)itf_desc + stm->desc.end;
+-      if (send == _find_desc_itf(sbeg, send, _desc_itfnum(sbeg), 1)) {
+-        TU_VERIFY(_open_vs_itf(rhport, stm, 0), 0);
+-      }
++    /* A bulk VideoStreaming interface has its endpoint in alternate setting
++     * zero.  Since alt 0 is selected by SET_CONFIGURATION, the host is not
++     * required to issue SET_INTERFACE.  Initialize every such VS here,
++     * including each member of a multi-stream Video Interface Collection. */
++    uint8_t const *sbeg = (uint8_t const*)itf_desc + stm->desc.beg;
++    uint8_t const *send = (uint8_t const*)itf_desc + stm->desc.end;
++    if (send == _find_desc_itf(sbeg, send, _desc_itfnum(sbeg), 1)) {
++      TU_VERIFY(_open_vs_itf(rhport, stm, 0), 0);
+     }
+   }
+   self->len = (uint16_t) ((uintptr_t)cur - (uintptr_t)itf_desc);
+@@ -1413,8 +1806,6 @@ bool videod_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_
+ }
+
+ bool videod_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes) {
+-  (void)result; (void)xferred_bytes;
+-
+   /* find streaming handle */
+   uint_fast8_t itf;
+   videod_interface_t *ctl;
+@@ -1430,16 +1821,41 @@ bool videod_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint3
+   TU_ASSERT(itf < CFG_TUD_VIDEO_STREAMING);
+   videod_streaming_epbuf_t *stm_epbuf = &_videod_streaming_epbuf[itf];
+
++  if (!stm->buffer) return true;
++
++  uint16_t const expected_bytes = stm->inflight_packet_size;
++  if (result != XFER_RESULT_SUCCESS || xferred_bytes != expected_bytes) {
++    uint8_t const ctl_idx = stm->index_vc;
++    uint8_t const stm_idx = stm->index_vs;
++    _clear_frame_transfer(stm);
++    tud_video_frame_xfer_error_cb(ctl_idx, stm_idx, result,
++                                  expected_bytes, xferred_bytes);
++    return true;
++  }
++
+   if (stm->offset < stm->bufsize) {
+     /* Claim the endpoint */
+-    TU_VERIFY( usbd_edpt_claim(rhport, ep_addr), 0);
++    if (!usbd_edpt_claim(rhport, ep_addr)) {
++      uint8_t const ctl_idx = stm->index_vc;
++      uint8_t const stm_idx = stm->index_vs;
++      _clear_frame_transfer(stm);
++      tud_video_frame_xfer_error_cb(ctl_idx, stm_idx, XFER_RESULT_FAILED, 0, 0);
++      return true;
++    }
+     uint_fast16_t pkt_len = _prepare_in_payload(stm, stm_epbuf->buf);
+-    TU_ASSERT( usbd_edpt_xfer(rhport, ep_addr, stm_epbuf->buf, (uint16_t) pkt_len), 0);
++    stm->inflight_packet_size = (uint16_t)pkt_len;
++    if (!usbd_edpt_xfer(rhport, ep_addr, stm_epbuf->buf, (uint16_t)pkt_len)) {
++      uint8_t const ctl_idx = stm->index_vc;
++      uint8_t const stm_idx = stm->index_vs;
++      _clear_frame_transfer(stm);
++      tud_video_frame_xfer_error_cb(ctl_idx, stm_idx, XFER_RESULT_FAILED,
++                                    (uint32_t)pkt_len, 0);
++    }
+   } else {
+-    stm->buffer  = NULL;
+-    stm->bufsize = 0;
+-    stm->offset  = 0;
+-    tud_video_frame_xfer_complete_cb(stm->index_vc, stm->index_vs);
++    uint8_t const ctl_idx = stm->index_vc;
++    uint8_t const stm_idx = stm->index_vs;
++    _clear_frame_transfer(stm);
++    tud_video_frame_xfer_complete_cb(ctl_idx, stm_idx);
+   }
+   return true;
+ }
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video_device.h b/managed_components/espressif__tinyusb/src/class/video/video_device.h
+index 2b41c3b..14d9e7a 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video_device.h
++++ b/managed_components/espressif__tinyusb/src/class/video/video_device.h
+@@ -63,6 +63,33 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+  * @param[in] stm_idx    Destination streaming interface index */
+ void tud_video_frame_xfer_complete_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx);
+
++/** Invoked when a packet error terminates an accepted frame transfer.
++ *
++ * The class driver has released its reference to the frame buffer before this
++ * callback is invoked, so the application may safely recycle the frame.
++ *
++ * @param[in] ctl_idx         Destination control interface index
++ * @param[in] stm_idx         Destination streaming interface index
++ * @param[in] result          TinyUSB transfer result reported by the DCD
++ * @param[in] expected_bytes  Packet size submitted to the DCD
++ * @param[in] actual_bytes    Packet size reported by the DCD */
++void tud_video_frame_xfer_error_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx,
++                                   xfer_result_t result, uint32_t expected_bytes,
++                                   uint32_t actual_bytes);
++
++/** Invoked before a configured streaming interface is cleared by USB reset.
++ *
++ * A bus reset, disconnect, or SetConfiguration(0) has already cancelled the
++ * controller transfer. The application may invalidate its stream session,
++ * wake waiters, and recycle any outstanding frame buffer.
++ *
++ * @param[in] ctl_idx    Destination control interface index
++ * @param[in] stm_idx    Destination streaming interface index */
++void tud_video_stream_reset_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx);
++
++/** Return the current 1-kHz USB SOF counter for an H.264 SCR field. */
++uint16_t tud_video_h264_sof_counter_cb(void);
++
+ //--------------------------------------------------------------------+
+ // Application Callback API (weak is optional)
+ //--------------------------------------------------------------------+

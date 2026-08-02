@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HBProbe UVC H.264 Test</title>
+<style>
+  body { font: 16px system-ui; max-width: 980px; margin: 24px auto; color: #18212b; }
+  video { width: 100%; background: #111; margin-top: 16px; }
+  button { padding: 8px 18px; }
+  pre { white-space: pre-wrap; }
+</style>
+<h1>HBProbe UVC H.264 Test</h1>
+<button id="start">Start 1280×720 @ 25 fps</button>
+<pre id="status">Idle</pre>
+<video id="video" autoplay muted playsinline></video>
+<script>
+const status = document.querySelector('#status');
+const video = document.querySelector('#video');
+
+document.querySelector('#start').addEventListener('click', async () => {
+  try {
+    status.textContent = 'Requesting camera...';
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const camera = devices.find(device =>
+      device.kind === 'videoinput' && /HBProbe|HB Probe/i.test(device.label));
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        deviceId: camera ? { exact: camera.deviceId } : undefined,
+        width: { exact: 1280 },
+        height: { exact: 720 },
+        frameRate: { exact: 25 },
+      },
+    });
+    video.srcObject = stream;
+    await video.play();
+    const track = stream.getVideoTracks()[0];
+    const settings = track.getSettings();
+    status.textContent = `Streaming: ${track.label}\n` +
+      `${settings.width}×${settings.height} @ ${settings.frameRate} fps\n` +
+      `readyState=${track.readyState}`;
+  } catch (error) {
+    status.textContent = `${error.name}: ${error.message}`;
+  }
+});
+</script>

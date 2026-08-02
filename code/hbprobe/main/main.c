@@ -38,6 +38,13 @@
 #if HBPROBE_ENABLE_DSI_TX
 #include "hbprobe_dsi_tx.h"
 #endif
+#if HBPROBE_ENABLE_OV2710_DIAG
+#include "hbprobe_ov2710_csi.h"
+#include "hbprobe_ov2710_diag.h"
+#endif
+#if HBPROBE_ENABLE_UVC_H264
+#include "hbprobe_uvc_h264.h"
+#endif
 #include "hbprobe_dap.h"
 #include "hbprobe_fpga_spi.h"
 #include "hbprobe_gowin_prog.h"
@@ -3858,10 +3865,29 @@ static void device_event_handler(tinyusb_event_t *event, void *arg)
         break;
     case TINYUSB_EVENT_DETACHED:
         ESP_LOGI(TAG, "USB detached on rhport %u", event->rhport);
+#if HBPROBE_ENABLE_UVC_H264
+        hbprobe_uvc_h264_usb_event(HBPROBE_UVC_USB_DETACHED);
+#endif
 #if HBPROBE_ENABLE_DSI_TX
         hbprobe_dsi_tx_request_stop();
 #endif
         break;
+#ifdef CONFIG_TINYUSB_SUSPEND_CALLBACK
+    case TINYUSB_EVENT_SUSPENDED:
+        ESP_LOGI(TAG, "USB suspended on rhport %u", event->rhport);
+#if HBPROBE_ENABLE_UVC_H264
+        hbprobe_uvc_h264_usb_event(HBPROBE_UVC_USB_SUSPENDED);
+#endif
+        break;
+#endif
+#ifdef CONFIG_TINYUSB_RESUME_CALLBACK
+    case TINYUSB_EVENT_RESUMED:
+        ESP_LOGI(TAG, "USB resumed on rhport %u", event->rhport);
+#if HBPROBE_ENABLE_UVC_H264
+        hbprobe_uvc_h264_usb_event(HBPROBE_UVC_USB_RESUMED);
+#endif
+        break;
+#endif
     default:
         break;
     }
@@ -4846,7 +4872,7 @@ static void cdc_uart_task(void *arg)
                     uint32_t avail = tud_cdc_write_available();
                     if (avail == 0) {
                         tud_cdc_write_flush();
-                        taskYIELD();
+                        vTaskDelay(pdMS_TO_TICKS(1));
                         continue;
                     }
                     uint32_t chunk = n - off;
@@ -4857,7 +4883,7 @@ static void cdc_uart_task(void *arg)
                     off += written;
                     s_stats.tx_bytes += written;
                     if (written == 0) {
-                        taskYIELD();
+                        vTaskDelay(pdMS_TO_TICKS(1));
                     }
                 }
                 tud_cdc_write_flush();
@@ -4880,7 +4906,7 @@ static void cdc_uart_task(void *arg)
                 uint32_t avail = tud_cdc_write_available();
                 if (avail == 0) {
                     tud_cdc_write_flush();
-                    taskYIELD();
+                    vTaskDelay(pdMS_TO_TICKS(1));
                     continue;
                 }
                 uint32_t chunk = (uint32_t)got - off;
@@ -4891,7 +4917,7 @@ static void cdc_uart_task(void *arg)
                 off += n;
                 s_stats.tx_bytes += n;
                 if (n == 0) {
-                    taskYIELD();
+                    vTaskDelay(pdMS_TO_TICKS(1));
                 }
             }
             tud_cdc_write_flush();
@@ -4906,6 +4932,15 @@ void app_main(void)
     board_power_init();
     board_default_gpio_init();
     hbprobe_profile_uart_init();
+
+#if HBPROBE_ENABLE_OV2710_DIAG
+    esp_err_t ov2710_probe_err = hbprobe_ov2710_probe_startup();
+    ESP_LOGI(TAG, "OV2710 startup probe: %s", esp_err_to_name(ov2710_probe_err));
+    if (ov2710_probe_err == ESP_OK) {
+        ESP_LOGI(TAG, "OV2710 CSI test start: %s",
+                 esp_err_to_name(hbprobe_ov2710_csi_test_start()));
+    }
+#endif
 
 #if HBPROBE_PIN_TOGGLE_TEST
     pin_toggle_test_loop();
@@ -4925,6 +4960,7 @@ void app_main(void)
     gpio_set_level(TRACE_GPIO_ERROR, 0);
 #endif
 
+#if !HBPROBE_ENABLE_UVC_H264
     reset_stats();
     s_usb_debug_last_open_itf = 0xFFFFFFFFU;
     DAP_queue_init(&s_dap_cmd_queue);
@@ -4937,6 +4973,7 @@ void app_main(void)
 #if HBPROBE_ENABLE_DSI_TX
     hbprobe_dsi_tx_init();
 #endif
+#endif
 
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(device_event_handler);
     tusb_cfg.task = TINYUSB_TASK_CUSTOM(6144, 15, 1);
@@ -4948,8 +4985,15 @@ void app_main(void)
     tusb_cfg.descriptor.high_speed_config = hbprobe_usb_hs_config_descriptor();
 
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
-    ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
-
+#if HBPROBE_ENABLE_UVC_H264
+    ESP_ERROR_CHECK(hbprobe_uvc_h264_start());
+#else
     xTaskCreatePinnedToCore(bulk_worker_task, "bulk_worker", 8192, NULL, 4, NULL, 0);
     xTaskCreatePinnedToCore(cdc_uart_task, "cdc_uart", 8192, NULL, 5, NULL, 0);
+#endif
+#if HBPROBE_ENABLE_UVC_H264
+    ESP_LOGI(TAG, "HBProbe ESP32-P4 UVC camera ready");
+#else
+    ESP_LOGI(TAG, "HBProbe ESP32-P4 USB HS vendor bulk ready");
+#endif
 }

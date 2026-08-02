@@ -21,6 +21,10 @@
 
 #define HBPROBE_LA_EP_IN0 0x85
 #define HBPROBE_LA_EP_IN1 0x86
+// The camera-only UVC experiment keeps both video pipes on low endpoint numbers.
+#define HBPROBE_UVC_EP_IN 0x86
+#define HBPROBE_UVC_PREVIEW_EP_IN 0x81
+#define HBPROBE_UVC_H264_EP_IN    0x82
 
 #define HBPROBE_REQ_SET_MODE  0x01
 #define HBPROBE_REQ_RESET     0x02

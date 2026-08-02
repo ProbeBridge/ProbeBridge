@@ -1,0 +1,16 @@
+diff --git a/managed_components/espressif__esp_h264/hw/src/h264_nal.c b/managed_components/espressif__esp_h264/hw/src/h264_nal.c
+--- a/managed_components/espressif__esp_h264/hw/src/h264_nal.c
++++ b/managed_components/espressif__esp_h264/hw/src/h264_nal.c
+@@ -146,7 +146,11 @@ uint16_t esp_h264_enc_set_sps(uint8_t *buffer, uint16_t len, uint16_t height, ui
+     uint8_t nal_ref_idc = 3;
+     uint8_t nal_unit_type = 7;
+     uint8_t profile_idc = 66;
+-    uint8_t constraint_set0_flag = 1;
++    /* HBPROBE_WINDOWS_H264_PROFILE_4240: Windows Usbvideo.sys documents
++     * 0x4240 for Constrained Baseline.  constraint_set1 is the constraining
++     * flag; clearing set0 keeps the encoded toolset unchanged while making
++     * the SPS profile bytes exactly match the UVC frame descriptor. */
++    uint8_t constraint_set0_flag = 0;
+     uint8_t constraint_set1_flag = 1;
+     uint8_t constraint_set2_flag = 0;
+     uint8_t constraint_set3_flag = 0;

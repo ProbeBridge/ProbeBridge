@@ -1,0 +1,675 @@
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video_device.c b/managed_components/espressif__tinyusb/src/class/video/video_device.c
+index bbce302..707c1d5 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video_device.c
++++ b/managed_components/espressif__tinyusb/src/class/video/video_device.c
+@@ -549,17 +549,50 @@ static inline void const *_find_desc_frame(void const *beg, void const *end, uin
+   return end;
+ }
+
+-/** Find the Method 2/3 Still Image Frame descriptor in a VS descriptor. */
+-static inline uint8_t const *_find_desc_still_image_frame(void const *beg,
+-                                                          void const *end)
++static inline bool _is_format_descriptor(uint8_t subtype)
+ {
+-  for (void const *cur = beg; cur < end;
+-       cur = _find_desc(cur, end, TUSB_DESC_CS_INTERFACE)) {
++  return subtype == VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED ||
++         subtype == VIDEO_CS_ITF_VS_FORMAT_MJPEG ||
++         subtype == VIDEO_CS_ITF_VS_FORMAT_DV ||
++         subtype == VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED ||
++         subtype == VIDEO_CS_ITF_VS_FORMAT_H264;
++}
++
++/** Return the first descriptor after one format and all descriptors it owns. */
++static inline void const *_end_of_format_descriptor(void const *fmt,
++                                                     void const *end)
++{
++  for (void const *cur = tu_desc_next(fmt); cur < end;
++       cur = tu_desc_next(cur)) {
++    uint8_t const *p = (uint8_t const *)cur;
++    if (p[1] == TUSB_DESC_CS_INTERFACE && _is_format_descriptor(p[2])) {
++      return cur;
++    }
++  }
++  return end;
++}
++
++static inline tusb_desc_cs_video_frm_t const *_find_desc_frame_in_format(
++    tusb_desc_cs_video_fmt_t const *fmt, void const *end,
++    uint_fast8_t frmnum)
++{
++  void const *fmt_end = _end_of_format_descriptor(fmt, end);
++  return (tusb_desc_cs_video_frm_t const *)
++      _find_desc_frame(tu_desc_next(fmt), fmt_end, frmnum);
++}
++
++/** Find the Method 2/3 Still Image Frame descriptor owned by one format. */
++static inline uint8_t const *_find_desc_still_image_frame(
++    tusb_desc_cs_video_fmt_t const *fmt, void const *end)
++{
++  void const *fmt_end = _end_of_format_descriptor(fmt, end);
++  for (void const *cur = tu_desc_next(fmt); cur < fmt_end;
++       cur = _find_desc(cur, fmt_end, TUSB_DESC_CS_INTERFACE)) {
+     uint8_t const *p = (uint8_t const *)cur;
+     if (p[2] == VIDEO_CS_ITF_VS_STILL_IMAGE_FRAME) return p;
+     cur = tu_desc_next(cur);
+   }
+-  return (uint8_t const *)end;
++  return (uint8_t const *)fmt_end;
+ }
+
+ static bool _still_method2_supported(videod_streaming_interface_t const *stm)
+@@ -576,10 +609,17 @@ static bool _update_still_parameters(
+   tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
+   if (!vs || vs->stm.input.bStillCaptureMethod != 2) return false;
+
++  if (!param->bFormatIndex) param->bFormatIndex = 1;
++  if (param->bFormatIndex > vs->stm.bNumFormats) return false;
++
+   void const *end = _end_of_streaming_descriptor(vs);
+-  uint8_t const *still =
+-      _find_desc_still_image_frame(tu_desc_next(vs), end);
+-  if ((void const *)still == end || still[0] < 10u || still[3] != 0u) {
++  tusb_desc_cs_video_fmt_t const *fmt =
++      _find_desc_format(tu_desc_next(vs), end, param->bFormatIndex);
++  if ((void const *)fmt == end) return false;
++  void const *fmt_end = _end_of_format_descriptor(fmt, end);
++
++  uint8_t const *still = _find_desc_still_image_frame(fmt, end);
++  if ((void const *)still == fmt_end || still[0] < 10u || still[3] != 0u) {
+     return false;
+   }
+
+@@ -593,10 +633,8 @@ static bool _update_still_parameters(
+     return false;
+   }
+
+-  if (!param->bFormatIndex) param->bFormatIndex = 1;
+   if (!param->bFrameIndex) param->bFrameIndex = 1;
+-  if (param->bFormatIndex > vs->stm.bNumFormats ||
+-      param->bFrameIndex > image_count) {
++  if (param->bFrameIndex > image_count) {
+     return false;
+   }
+   if ((!compression_count && param->bCompressionIndex != 0u) ||
+@@ -606,23 +644,43 @@ static bool _update_still_parameters(
+     return false;
+   }
+
+-  tusb_desc_cs_video_fmt_t const *fmt =
+-      _find_desc_format(tu_desc_next(vs), end, param->bFormatIndex);
+-  if ((void const *)fmt == end ||
+-      fmt->bDescriptorSubType != VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED) {
+-    return false;
+-  }
+-
+   uint16_t const size_offset =
+       (uint16_t)(5u + 4u * (param->bFrameIndex - 1u));
+   uint16_t const width =
+       tu_le16toh(tu_unaligned_read16(still + size_offset));
+   uint16_t const height =
+       tu_le16toh(tu_unaligned_read16(still + size_offset + 2u));
+-  if (!width || !height || !fmt->uncompressed.bBitsPerPixel) return false;
+-
+-  uint64_t const frame_size = (uint64_t)width * height *
+-                              fmt->uncompressed.bBitsPerPixel / 8u;
++  if (!width || !height) return false;
++
++  uint64_t frame_size = 0;
++  if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED) {
++    if (!fmt->uncompressed.bBitsPerPixel) return false;
++    frame_size = (uint64_t)width * height *
++                 fmt->uncompressed.bBitsPerPixel / 8u;
++  } else if (fmt->bDescriptorSubType == VIDEO_CS_ITF_VS_FORMAT_MJPEG) {
++    /* A Still Image Frame descriptor carries only dimensions.  Resolve those
++     * dimensions inside the selected MJPEG format and use its encoded-frame
++     * upper bound; width*height*2 is neither required nor safe for MJPEG. */
++    tusb_desc_cs_video_frm_t const *matched = NULL;
++    for (uint_fast8_t i = 1; i <= fmt->bNumFrameDescriptors; ++i) {
++      tusb_desc_cs_video_frm_t const *candidate =
++          _find_desc_frame_in_format(fmt, end, i);
++      if ((void const *)candidate == fmt_end) return false;
++      uint16_t const candidate_width =
++          tu_le16toh(tu_unaligned_read16(&candidate->mjpeg.wWidth));
++      uint16_t const candidate_height =
++          tu_le16toh(tu_unaligned_read16(&candidate->mjpeg.wHeight));
++      if (candidate_width == width && candidate_height == height) {
++        matched = candidate;
++        break;
++      }
++    }
++    if (matched == NULL) return false;
++    frame_size = tu_le32toh(tu_unaligned_read32(
++        &matched->mjpeg.dwMaxVideoFrameBufferSize));
++  } else {
++    return false;
++  }
+   if (!frame_size || frame_size > UINT32_MAX) return false;
+   param->dwMaxVideoFrameSize = (uint32_t)frame_size;
+
+@@ -686,14 +744,134 @@ static inline uint32_t _frame_interval_at(tusb_desc_cs_video_fmt_t const *fmt,
+   return frm->uncompressed.dwFrameInterval[index];
+ }
+
++static inline uint8_t _format_default_frame_index(
++    tusb_desc_cs_video_fmt_t const *fmt)
++{
++  switch (fmt->bDescriptorSubType) {
++    case VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED:
++      return fmt->uncompressed.bDefaultFrameIndex;
++    case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
++      return fmt->mjpeg.bDefaultFrameIndex;
++    case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
++      return fmt->frame_based.bDefaultFrameIndex;
++    case VIDEO_CS_ITF_VS_FORMAT_H264:
++      return fmt->h264.bDefaultFrameIndex;
++    default:
++      return 0;
++  }
++}
++
++static bool _frame_max_video_size(tusb_desc_cs_video_fmt_t const *fmt,
++                                  tusb_desc_cs_video_frm_t const *frm,
++                                  uint32_t *frame_size)
++{
++  uint64_t size = 0;
++  uint32_t const width = tu_le16toh(_frame_width(fmt, frm));
++  uint32_t const height = tu_le16toh(_frame_height(fmt, frm));
++
++  switch (fmt->bDescriptorSubType) {
++    case VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED:
++      size = (uint64_t)width * height * fmt->uncompressed.bBitsPerPixel / 8u;
++      break;
++    case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
++      size = tu_le32toh(tu_unaligned_read32(
++          &frm->mjpeg.dwMaxVideoFrameBufferSize));
++      break;
++    case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
++      size = (uint64_t)width * height * 2u;
++      break;
++    case VIDEO_CS_ITF_VS_FORMAT_H264:
++      size = (uint64_t)width * height * 3u / 2u;
++      break;
++    default:
++      return false;
++  }
++
++  if (!size || size > UINT32_MAX) return false;
++  *frame_size = (uint32_t)size;
++  return true;
++}
++
++static bool _normalize_frame_interval(tusb_desc_cs_video_fmt_t const *fmt,
++                                      tusb_desc_cs_video_frm_t const *frm,
++                                      uint32_t requested,
++                                      uint32_t *normalized)
++{
++  uint_fast8_t const count = _frame_interval_count(fmt, frm);
++  uint32_t value = requested ? requested :
++      tu_le32toh(_frame_default_interval(fmt, frm));
++
++  if (count) {
++    uint32_t closest = 0;
++    uint64_t closest_distance = UINT64_MAX;
++    for (uint_fast8_t i = 0; i < count; ++i) {
++      uint32_t const candidate =
++          tu_le32toh(_frame_interval_at(fmt, frm, i));
++      if (!candidate) return false;
++      uint64_t const distance = value > candidate ?
++          (uint64_t)value - candidate : (uint64_t)candidate - value;
++      if (distance < closest_distance) {
++        closest = candidate;
++        closest_distance = distance;
++      }
++    }
++    if (!closest) return false;
++    *normalized = closest;
++    return true;
++  }
++
++  uint32_t const minimum = tu_le32toh(_frame_interval_at(fmt, frm, 0));
++  uint32_t const maximum = tu_le32toh(_frame_interval_at(fmt, frm, 1));
++  uint32_t const step = tu_le32toh(_frame_interval_at(fmt, frm, 2));
++  if (!minimum || maximum < minimum) return false;
++  if (value < minimum) value = minimum;
++  if (value > maximum) value = maximum;
++  if (step) {
++    uint64_t const steps = ((uint64_t)value - minimum + step / 2u) / step;
++    uint64_t stepped = (uint64_t)minimum + steps * step;
++    if (stepped > maximum) stepped = maximum;
++    value = (uint32_t)stepped;
++  }
++  *normalized = value;
++  return true;
++}
++
++static inline bool _format_has_variable_size(
++    tusb_desc_cs_video_fmt_t const *fmt)
++{
++  switch (fmt->bDescriptorSubType) {
++    case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
++      return (fmt->mjpeg.bmFlags & 0x01u) == 0;
++    case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
++      return fmt->frame_based.bVaribaleSize != 0;
++    case VIDEO_CS_ITF_VS_FORMAT_H264:
++      return true;
++    default:
++      return false;
++  }
++}
++
+ static inline void _set_h264_probe_defaults(video_probe_and_commit_control_t *param)
+ {
+   /* This encoder emits ordinary single-layer AVC rather than SVC.  Use the
+-   * advertised file-storage I/P usage and keep all SVC layout fields zero. */
++   * advertised file-storage I/P usage and keep all SVC layout fields zero.
++   * The Microsoft H.264 extension explicitly ignores the legacy compression
++   * negotiation and UVC version fields, so report them as unsupported. */
++  param->bmHint = 0;
++  param->wKeyFrameRate = 0;
++  param->wPFrameRate = 0;
++  param->wCompQuality = 0;
++  param->wCompWindowSize = 0;
++  param->wDelay = 0;
++  param->bPreferedVersion = 0;
++  param->bMinVersion = 0;
++  param->bMaxVersion = 0;
+   param->bUsage = 17;
+   param->bBitDepthLuma = 0;
+   param->bmSettings = 0;
+   param->bMaxNumberOfRefFramesPlus1 = 0;
++  /* Windows Capture Engine only starts native H.264 recording for one-pass
++   * CBR.  Keep this aligned with the hardware encoder's 4 Mbit/s target. */
+   param->bmRateControlModes = 2;
+   param->bmLayoutPerStream = 0;
+ }
+@@ -705,15 +883,42 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+                                          video_probe_and_commit_control_t *param)
+ {
+   tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
+-  uint_fast8_t fmtnum = param->bFormatIndex;
+-  TU_ASSERT(vs && fmtnum <= vs->stm.bNumFormats);
+-  if (!fmtnum) {
+-    if (1 < vs->stm.bNumFormats) return true; /* Need to negotiate all variables. */
+-    fmtnum = 1;
+-    param->bFormatIndex = 1;
++  if (!vs) return false;
++  uint_fast8_t const fmtnum = param->bFormatIndex ? param->bFormatIndex : 1;
++  if (fmtnum > vs->stm.bNumFormats) return false;
++  param->bFormatIndex = (uint8_t)fmtnum;
++
++  void const *end = _end_of_streaming_descriptor(vs);
++  tusb_desc_cs_video_fmt_t const *fmt =
++      _find_desc_format(tu_desc_next(vs), end, fmtnum);
++  if ((void const *)fmt == end) return false;
++
++  uint_fast8_t frmnum = param->bFrameIndex;
++  if (!frmnum || frmnum > fmt->bNumFrameDescriptors) {
++    frmnum = _format_default_frame_index(fmt);
++    if (!frmnum || frmnum > fmt->bNumFrameDescriptors) frmnum = 1;
+   }
++  param->bFrameIndex = (uint8_t)frmnum;
++
++  void const *fmt_end = _end_of_format_descriptor(fmt, end);
++  tusb_desc_cs_video_frm_t const *frm =
++      _find_desc_frame_in_format(fmt, end, frmnum);
++  if ((void const *)frm == fmt_end) return false;
++
++  uint32_t frame_size;
++  if (!_frame_max_video_size(fmt, frm, &frame_size)) return false;
++  param->dwMaxVideoFrameSize = frame_size;
+
+-  /* Set the parameters determined by the format  */
++  uint32_t interval;
++  if (!_normalize_frame_interval(fmt, frm, param->dwFrameInterval,
++                                 &interval)) {
++    return false;
++  }
++  param->dwFrameInterval = interval;
++
++  /* Reinstall every format-derived field.  Probe requests are commonly
++   * seeded from GET_CUR, so carrying YUY2 sizes/intervals into an MJPEG
++   * format switch must not leave a syntactically valid but impossible Probe. */
+   param->wKeyFrameRate    = 1;
+   param->wPFrameRate      = 0;
+   param->wCompWindowSize  = 1; /* GOP size? */
+@@ -725,10 +930,10 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+   param->bMaxVersion      = 1;
+   param->bUsage           = 0;
+   param->bBitDepthLuma    = 8;
+-
+-  void const *end = _end_of_streaming_descriptor(vs);
+-  tusb_desc_cs_video_fmt_t const *fmt = _find_desc_format(tu_desc_next(vs), end, fmtnum);
+-  TU_ASSERT(fmt != end);
++  param->bmSettings       = 0;
++  param->bMaxNumberOfRefFramesPlus1 = 0;
++  param->bmRateControlModes = 0;
++  param->bmLayoutPerStream = 0;
+
+   switch (fmt->bDescriptorSubType) {
+     case VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED:
+@@ -736,9 +941,11 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+       break;
+
+     case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
++      param->wCompQuality = 1;
+       break;
+
+     case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
++      param->wCompQuality = 0;
+       break;
+
+     case VIDEO_CS_ITF_VS_FORMAT_H264:
+@@ -747,56 +954,8 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+
+     default: return false;
+   }
+-
+-  uint_fast8_t frmnum = param->bFrameIndex;
+-  TU_ASSERT(frmnum <= fmt->bNumFrameDescriptors);
+-  if (!frmnum) {
+-    if (1 < fmt->bNumFrameDescriptors) return true;
+-    frmnum = 1;
+-    param->bFrameIndex = 1;
+-  }
+-  tusb_desc_cs_video_frm_t const *frm = _find_desc_frame(tu_desc_next(fmt), end, frmnum);
+-  TU_ASSERT(frm != end);
+-
+-  /* Set the parameters determined by the frame  */
+-  uint_fast32_t frame_size = param->dwMaxVideoFrameSize;
+-  if (!frame_size) {
+-    switch (fmt->bDescriptorSubType) {
+-      case VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED:
+-        frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * fmt->uncompressed.bBitsPerPixel / 8;
+-        break;
+-
+-      case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
+-        frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * 16 / 8; /* YUV422 */
+-        break;
+-
+-      case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
+-        frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * 16 / 8; /* YUV422 */
+-        break;
+-
+-      case VIDEO_CS_ITF_VS_FORMAT_H264:
+-        frame_size = (uint_fast32_t)_frame_width(fmt, frm) *
+-                     _frame_height(fmt, frm) * 3 / 2;
+-        break;
+-
+-      default: break;
+-    }
+-    param->dwMaxVideoFrameSize = frame_size;
+-  }
+-
+-  uint_fast32_t interval = param->dwFrameInterval;
+-  if (!interval) {
+-    uint_fast8_t const interval_count = _frame_interval_count(fmt, frm);
+-    if ((1 < interval_count) ||
+-        ((0 == interval_count) &&
+-         (_frame_interval_at(fmt, frm, 1) != _frame_interval_at(fmt, frm, 0)))) {
+-      return true;
+-    }
+-    interval = _frame_interval_at(fmt, frm, 0);
+-    param->dwFrameInterval = interval;
+-  }
+   uint_fast32_t interval_ms = interval / 10000;
+-  TU_ASSERT(interval_ms);
++  if (!interval_ms) return false;
+ #if CFG_TUD_VIDEO_STREAMING_BULK
+   /* HBPROBE_VIDEO_BULK_BATCH_PAYLOAD: Bulk endpoints have no isochronous
+    * service interval. Negotiate a transfer batch instead of one millisecond
+@@ -818,7 +977,7 @@ static bool _update_streaming_parameters(videod_streaming_interface_t const *stm
+  * @param[in,out] param       Target
+  */
+ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *stm, uint_fast8_t request,
+-                                             video_probe_and_commit_control_t *param)
++                                              video_probe_and_commit_control_t *param)
+ {
+   uint_fast8_t const fmtnum = param->bFormatIndex;
+   if (!fmtnum) {
+@@ -866,6 +1025,7 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+     TU_ASSERT(vs);
+     void const *end = _end_of_streaming_descriptor(vs);
+     tusb_desc_cs_video_fmt_t const *fmt = _find_desc_format(tu_desc_next(vs), end, fmtnum);
++    if ((void const *)fmt == end) return false;
+     switch (request) {
+       case VIDEO_REQUEST_GET_MAX:
+         frmnum = fmt->bNumFrameDescriptors;
+@@ -876,52 +1036,19 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+         break;
+
+       case VIDEO_REQUEST_GET_DEF:
+-        switch (fmt->bDescriptorSubType) {
+-          case VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED:
+-            frmnum = fmt->uncompressed.bDefaultFrameIndex;
+-            break;
+-
+-          case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
+-            frmnum = fmt->mjpeg.bDefaultFrameIndex;
+-            break;
+-
+-          case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
+-            frmnum = fmt->frame_based.bDefaultFrameIndex;
+-            break;
+-
+-          case VIDEO_CS_ITF_VS_FORMAT_H264:
+-            frmnum = fmt->h264.bDefaultFrameIndex;
+-            break;
+-
+-          default: return false;
+-        }
++        frmnum = _format_default_frame_index(fmt);
++        if (!frmnum) return false;
+         break;
+       default: return false;
+     }
+     param->bFrameIndex = (uint8_t)frmnum;
+     /* Set the parameters determined by the frame */
+-    tusb_desc_cs_video_frm_t const *frm = _find_desc_frame(tu_desc_next(fmt), end, frmnum);
+-    uint_fast32_t frame_size;
+-    switch (fmt->bDescriptorSubType) {
+-      case VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED:
+-        frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * fmt->uncompressed.bBitsPerPixel / 8;
+-        break;
+-
+-      case VIDEO_CS_ITF_VS_FORMAT_MJPEG:
+-        frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * 16 / 8; /* YUV422 */
+-        break;
+-
+-      case VIDEO_CS_ITF_VS_FORMAT_FRAME_BASED:
+-        frame_size = (uint_fast32_t)frm->wWidth * frm->wHeight * 16 / 8; /* YUV422 */
+-        break;
+-
+-      case VIDEO_CS_ITF_VS_FORMAT_H264:
+-        frame_size = (uint_fast32_t)_frame_width(fmt, frm) *
+-                     _frame_height(fmt, frm) * 3 / 2;
+-        break;
+-
+-      default: return false;
+-    }
++    void const *fmt_end = _end_of_format_descriptor(fmt, end);
++    tusb_desc_cs_video_frm_t const *frm =
++        _find_desc_frame_in_format(fmt, end, frmnum);
++    if ((void const *)frm == fmt_end) return false;
++    uint32_t frame_size;
++    if (!_frame_max_video_size(fmt, frm, &frame_size)) return false;
+     param->dwMaxVideoFrameSize = frame_size;
+     return true;
+   }
+@@ -931,7 +1058,11 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+     TU_ASSERT(vs);
+     void const *end = _end_of_streaming_descriptor(vs);
+     tusb_desc_cs_video_fmt_t const *fmt = _find_desc_format(tu_desc_next(vs), end, fmtnum);
+-    tusb_desc_cs_video_frm_t const *frm = _find_desc_frame(tu_desc_next(fmt), end, frmnum);
++    if ((void const *)fmt == end) return false;
++    void const *fmt_end = _end_of_format_descriptor(fmt, end);
++    tusb_desc_cs_video_frm_t const *frm =
++        _find_desc_frame_in_format(fmt, end, frmnum);
++    if ((void const *)frm == fmt_end) return false;
+
+     uint_fast32_t interval = 0;
+     uint_fast32_t interval_ms = 0;
+@@ -1002,6 +1133,34 @@ static bool _negotiate_streaming_parameters(videod_streaming_interface_t const *
+   return true;
+ }
+
++/* HBPROBE_UVC_PROBE_RANGES: Construct each Probe range response from a clean
++ * control block.  The TinyUSB negotiation helper resolves one zero-valued
++ * priority field per call; seeding it from GET_CUR made MIN/MAX/DEF collapse
++ * to the current host state and made RES nonsensical. */
++static bool _get_streaming_probe_range(
++    videod_streaming_interface_t const *stm, uint_fast8_t request,
++    video_probe_and_commit_control_t *param)
++{
++  tu_memclr(param, sizeof(*param));
++  if (request == VIDEO_REQUEST_GET_RES) {
++    /* Format and frame indices are consecutive, so their resolution is one.
++     * A discrete one-entry frame interval and every fixed/unsupported field
++     * have zero resolution. */
++    param->bFormatIndex = 1;
++    param->bFrameIndex = 1;
++    return _negotiate_streaming_parameters(stm, request, param);
++  }
++
++  TU_VERIFY(request == VIDEO_REQUEST_GET_MIN ||
++            request == VIDEO_REQUEST_GET_MAX ||
++            request == VIDEO_REQUEST_GET_DEF);
++  for (uint_fast8_t pass = 0; pass < 3; ++pass) {
++    TU_VERIFY(_negotiate_streaming_parameters(stm, request, param));
++  }
++  return param->bFormatIndex != 0 && param->bFrameIndex != 0 &&
++         param->dwFrameInterval != 0;
++}
++
+ static uint8_t _streaming_payload_kind(videod_streaming_interface_t const *stm,
+                                        video_probe_and_commit_control_t const *param)
+ {
+@@ -1017,6 +1176,27 @@ static uint8_t _streaming_payload_kind(videod_streaming_interface_t const *stm,
+          VIDEO_PAYLOAD_KIND_H264 : VIDEO_PAYLOAD_KIND_GENERIC;
+ }
+
++static bool _frame_size_matches_format(
++    videod_streaming_interface_t const *stm, uint8_t format_index,
++    uint32_t max_frame_size, size_t frame_size)
++{
++  if (!format_index || !max_frame_size || !frame_size ||
++      frame_size > max_frame_size) {
++    return false;
++  }
++
++  tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
++  if (!vs) return false;
++  void const *end = _end_of_streaming_descriptor(vs);
++  tusb_desc_cs_video_fmt_t const *fmt =
++      _find_desc_format(tu_desc_next(vs), end, format_index);
++  if ((void const *)fmt == end) return false;
++
++  /* MJPEG with bmFlags.FixedSizeSamples=0 is still a generic UVC payload,
++   * but each JPEG is allowed to be shorter than the advertised hard bound. */
++  return _format_has_variable_size(fmt) || frame_size == max_frame_size;
++}
++
+ static void _clear_frame_transfer(videod_streaming_interface_t *stm)
+ {
+   stm->buffer = NULL;
+@@ -1116,7 +1296,11 @@ static bool _init_vs_configuration(videod_streaming_interface_t *stm) {
+   tu_memclr(&stm->probe_payload, sizeof(stm->probe_payload));
+   tu_memclr(&stm->commit_payload, sizeof(stm->commit_payload));
+   tu_memclr(&stm->commit_candidate, sizeof(stm->commit_candidate));
+-  TU_VERIFY(_update_streaming_parameters(stm, &stm->probe_payload));
++  /* A zero Probe cannot be left partially negotiated when the VS exposes
++   * multiple formats.  Install the complete format-1 default so GET_CUR and
++   * a short first SET_CUR never inherit format/frame/size zeros. */
++  TU_VERIFY(_get_streaming_probe_range(stm, VIDEO_REQUEST_GET_DEF,
++                                       &stm->probe_payload));
+   stm->commit_payload = stm->probe_payload;
+   stm->commit_candidate = stm->probe_payload;
+   tu_memclr(&stm->still_probe, sizeof(stm->still_probe));
+@@ -1536,8 +1720,10 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+         case VIDEO_REQUEST_GET_DEF:
+           if (stage == CONTROL_STAGE_SETUP) {
+             TU_VERIFY(request->wLength, VIDEO_ERROR_UNKNOWN);
+-            video_probe_and_commit_control_t tmp = stm->probe_payload;
+-            TU_VERIFY(_negotiate_streaming_parameters(stm, request->bRequest, &tmp), VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
++            video_probe_and_commit_control_t tmp;
++            TU_VERIFY(_get_streaming_probe_range(
++                          stm, request->bRequest, &tmp),
++                      VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
+             TU_VERIFY(tud_control_xfer(rhport, request, &tmp, sizeof(tmp)), VIDEO_ERROR_UNKNOWN);
+           }
+           return VIDEO_ERROR_NONE;
+@@ -1576,15 +1762,18 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+             bool const unchanged = stm->committed &&
+                 memcmp(param, &stm->commit_payload, sizeof(*param)) == 0;
+
+-            /* Every syntactically valid COMMIT reaches the application, even
+-             * when it repeats the current value.  The application uses this
+-             * edge to start a new host epoch and request the next IDR. */
+-            int ret = tud_video_commit_cb(stm->index_vc, stm->index_vs, param);
+-            if (VIDEO_ERROR_NONE != ret) return ret;
++            video_probe_and_commit_control_t const previous_commit =
++                stm->commit_payload;
++            uint32_t const previous_payload_size =
++                stm->max_payload_transfer_size;
++            uint8_t const previous_payload_kind = stm->payload_kind;
++            uint8_t const previous_state = stm->state;
++            bool const previously_committed = stm->committed;
+
+             if (!unchanged) {
+-              /* Active packetization uses immutable per-frame snapshots.  A
+-               * changed COMMIT therefore applies only to the next frame. */
++              /* Publish a coherent Commit before notifying the application.
++               * Its callback may wake a producer immediately, and that
++               * producer must see committed=true plus the new payload limits. */
+               stm->commit_payload = *param;
+               stm->max_payload_transfer_size = param->dwMaxPayloadTransferSize;
+               stm->payload_kind = _streaming_payload_kind(stm, param);
+@@ -1593,6 +1782,22 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+                 stm->state = VS_STATE_COMMITTED;
+               }
+             }
++
++            /* Every syntactically valid COMMIT reaches the application, even
++             * when it repeats the current value.  The application uses this
++             * edge to start a new host epoch and request the next IDR. */
++            int ret = tud_video_commit_cb(stm->index_vc, stm->index_vs,
++                                          &stm->commit_payload);
++            if (VIDEO_ERROR_NONE != ret) {
++              if (!unchanged) {
++                stm->commit_payload = previous_commit;
++                stm->max_payload_transfer_size = previous_payload_size;
++                stm->payload_kind = previous_payload_kind;
++                stm->committed = previously_committed;
++                stm->state = previous_state;
++              }
++              return ret;
++            }
+           }
+           return VIDEO_ERROR_NONE;
+
+@@ -1901,12 +2106,21 @@ static bool _tud_video_n_frame_xfer(uint_fast8_t ctl_idx,
+   if (!stm->committed) return false;
+   if (still_image) {
+     if (!stm->still_committed || stm->still_trigger != 1u ||
+-        bufsize != stm->still_commit.dwMaxVideoFrameSize) {
++        !_frame_size_matches_format(
++            stm, stm->still_commit.bFormatIndex,
++            stm->still_commit.dwMaxVideoFrameSize, bufsize)) {
++      return false;
++    }
++  } else {
++    if (stm->still_trigger != 0u) {
++      /* Method 2 pauses ordinary Preview payloads until the still completes. */
++      return false;
++    }
++    if (!_frame_size_matches_format(
++            stm, stm->commit_payload.bFormatIndex,
++            stm->commit_payload.dwMaxVideoFrameSize, bufsize)) {
+       return false;
+     }
+-  } else if (stm->still_trigger != 0u) {
+-    /* Method 2 pauses ordinary Preview payloads until the still completes. */
+-    return false;
+   }
+
+   /* Find EP address */

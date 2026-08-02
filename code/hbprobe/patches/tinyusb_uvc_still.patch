@@ -1,0 +1,581 @@
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video.h b/managed_components/espressif__tinyusb/src/class/video/video.h
+index 620e9d5..b8af527 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video.h
++++ b/managed_components/espressif__tinyusb/src/class/video/video.h
+@@ -582,6 +582,18 @@ typedef struct TU_ATTR_PACKED {
+
+ TU_VERIFY_STATIC( sizeof(video_probe_and_commit_control_t) == 48, "size is not correct");
+
++/* UVC 1.5, 4.3.1.2: VS Still Probe and Commit controls. */
++typedef struct TU_ATTR_PACKED {
++  uint8_t  bFormatIndex;
++  uint8_t  bFrameIndex;
++  uint8_t  bCompressionIndex;
++  uint32_t dwMaxVideoFrameSize;
++  uint32_t dwMaxPayloadTransferSize;
++} video_still_probe_and_commit_control_t;
++
++TU_VERIFY_STATIC(sizeof(video_still_probe_and_commit_control_t) == 11,
++                 "size is not correct");
++
+ #define TUD_VIDEO_DESC_IAD_LEN                          8
+ #define TUD_VIDEO_DESC_STD_VC_LEN                       9
+ #define TUD_VIDEO_DESC_CS_VC_LEN                        12
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video_device.c b/managed_components/espressif__tinyusb/src/class/video/video_device.c
+index 728f2b9..bbce302 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video_device.c
++++ b/managed_components/espressif__tinyusb/src/class/video/video_device.c
+@@ -53,6 +53,8 @@ enum {
+   VIDEO_PAYLOAD_KIND_H264,
+ };
+
++#define HBPROBE_UVC_METHOD2_STILL 1
++
+ typedef struct {
+   tusb_desc_interface_t            std;
+   tusb_desc_video_control_header_t ctl;
+@@ -126,11 +128,19 @@ typedef struct TU_ATTR_PACKED {
+   uint8_t  payload_kind;
+   uint8_t  active_payload_kind;
+   bool     committed;
++  bool     still_committed;
++  bool     active_is_still;
++  uint8_t  still_trigger;
++  uint8_t  still_trigger_candidate;
+   uint32_t h264_pts;
+
+   video_probe_and_commit_control_t probe_payload;
+   video_probe_and_commit_control_t commit_payload;
+   video_probe_and_commit_control_t commit_candidate;
++  video_still_probe_and_commit_control_t still_probe;
++  video_still_probe_and_commit_control_t still_probe_candidate;
++  video_still_probe_and_commit_control_t still_commit;
++  video_still_probe_and_commit_control_t still_commit_candidate;
+ } videod_streaming_interface_t;
+
+ typedef struct {
+@@ -298,6 +308,15 @@ TU_ATTR_WEAK int tud_video_commit_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx,
+   return VIDEO_ERROR_NONE;
+ }
+
++TU_ATTR_WEAK void tud_video_still_trigger_cb(
++    uint_fast8_t ctl_idx, uint_fast8_t stm_idx, uint8_t trigger,
++    video_still_probe_and_commit_control_t const *parameters) {
++  (void) ctl_idx;
++  (void) stm_idx;
++  (void) trigger;
++  (void) parameters;
++}
++
+ //--------------------------------------------------------------------+
+ //
+ //--------------------------------------------------------------------+
+@@ -530,6 +549,92 @@ static inline void const *_find_desc_frame(void const *beg, void const *end, uin
+   return end;
+ }
+
++/** Find the Method 2/3 Still Image Frame descriptor in a VS descriptor. */
++static inline uint8_t const *_find_desc_still_image_frame(void const *beg,
++                                                          void const *end)
++{
++  for (void const *cur = beg; cur < end;
++       cur = _find_desc(cur, end, TUSB_DESC_CS_INTERFACE)) {
++    uint8_t const *p = (uint8_t const *)cur;
++    if (p[2] == VIDEO_CS_ITF_VS_STILL_IMAGE_FRAME) return p;
++    cur = tu_desc_next(cur);
++  }
++  return (uint8_t const *)end;
++}
++
++static bool _still_method2_supported(videod_streaming_interface_t const *stm)
++{
++  tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
++  return vs && vs->stm.input.bStillCaptureMethod == 2;
++}
++
++/** Validate and normalize the fixed-size fields of a Still Probe/Commit. */
++static bool _update_still_parameters(
++    videod_streaming_interface_t const *stm,
++    video_still_probe_and_commit_control_t *param)
++{
++  tusb_desc_vs_itf_t const *vs = _get_desc_vs(stm);
++  if (!vs || vs->stm.input.bStillCaptureMethod != 2) return false;
++
++  void const *end = _end_of_streaming_descriptor(vs);
++  uint8_t const *still =
++      _find_desc_still_image_frame(tu_desc_next(vs), end);
++  if ((void const *)still == end || still[0] < 10u || still[3] != 0u) {
++    return false;
++  }
++
++  uint8_t const image_count = still[4];
++  uint16_t const compression_count_offset =
++      (uint16_t)(5u + 4u * image_count);
++  if (!image_count || still[0] <= compression_count_offset) return false;
++  uint8_t const compression_count = still[compression_count_offset];
++  if (still[0] < (uint8_t)(compression_count_offset + 1u +
++                           compression_count)) {
++    return false;
++  }
++
++  if (!param->bFormatIndex) param->bFormatIndex = 1;
++  if (!param->bFrameIndex) param->bFrameIndex = 1;
++  if (param->bFormatIndex > vs->stm.bNumFormats ||
++      param->bFrameIndex > image_count) {
++    return false;
++  }
++  if ((!compression_count && param->bCompressionIndex != 0u) ||
++      (compression_count &&
++       (param->bCompressionIndex == 0u ||
++        param->bCompressionIndex > compression_count))) {
++    return false;
++  }
++
++  tusb_desc_cs_video_fmt_t const *fmt =
++      _find_desc_format(tu_desc_next(vs), end, param->bFormatIndex);
++  if ((void const *)fmt == end ||
++      fmt->bDescriptorSubType != VIDEO_CS_ITF_VS_FORMAT_UNCOMPRESSED) {
++    return false;
++  }
++
++  uint16_t const size_offset =
++      (uint16_t)(5u + 4u * (param->bFrameIndex - 1u));
++  uint16_t const width =
++      tu_le16toh(tu_unaligned_read16(still + size_offset));
++  uint16_t const height =
++      tu_le16toh(tu_unaligned_read16(still + size_offset + 2u));
++  if (!width || !height || !fmt->uncompressed.bBitsPerPixel) return false;
++
++  uint64_t const frame_size = (uint64_t)width * height *
++                              fmt->uncompressed.bBitsPerPixel / 8u;
++  if (!frame_size || frame_size > UINT32_MAX) return false;
++  param->dwMaxVideoFrameSize = (uint32_t)frame_size;
++
++  uint32_t payload_size = param->dwMaxPayloadTransferSize;
++  if (payload_size <= sizeof(tusb_video_payload_header_t) ||
++      payload_size > CFG_TUD_VIDEO_STREAMING_EP_BUFSIZE) {
++    payload_size = CFG_TUD_VIDEO_STREAMING_EP_BUFSIZE;
++  }
++  param->dwMaxPayloadTransferSize = payload_size;
++  return true;
++}
++
+ static inline uint16_t _frame_width(tusb_desc_cs_video_fmt_t const *fmt,
+                                     tusb_desc_cs_video_frm_t const *frm)
+ {
+@@ -920,6 +1025,16 @@ static void _clear_frame_transfer(videod_streaming_interface_t *stm)
+   stm->active_payload_transfer_size = 0;
+   stm->inflight_packet_size = 0;
+   stm->active_payload_kind = VIDEO_PAYLOAD_KIND_GENERIC;
++  stm->active_is_still = false;
++}
++
++static bool _finish_accepted_frame_transfer(
++    videod_streaming_interface_t *stm)
++{
++  bool const was_still = stm->active_is_still;
++  _clear_frame_transfer(stm);
++  if (was_still) stm->still_trigger = 0u;
++  return was_still;
+ }
+
+ /** Close current video control interface.
+@@ -991,6 +1106,9 @@ static bool _init_vs_configuration(videod_streaming_interface_t *stm) {
+   /* initialize streaming settings */
+   stm->state = VS_STATE_PROBING;
+   stm->committed = false;
++  stm->still_committed = false;
++  stm->still_trigger = 0;
++  stm->still_trigger_candidate = 0;
+   stm->max_payload_transfer_size = 0;
+   stm->payload_kind = VIDEO_PAYLOAD_KIND_GENERIC;
+   stm->h264_pts = 0;
+@@ -1001,6 +1119,17 @@ static bool _init_vs_configuration(videod_streaming_interface_t *stm) {
+   TU_VERIFY(_update_streaming_parameters(stm, &stm->probe_payload));
+   stm->commit_payload = stm->probe_payload;
+   stm->commit_candidate = stm->probe_payload;
++  tu_memclr(&stm->still_probe, sizeof(stm->still_probe));
++  tu_memclr(&stm->still_probe_candidate, sizeof(stm->still_probe_candidate));
++  tu_memclr(&stm->still_commit, sizeof(stm->still_commit));
++  tu_memclr(&stm->still_commit_candidate,
++            sizeof(stm->still_commit_candidate));
++  if (_still_method2_supported(stm)) {
++    TU_VERIFY(_update_still_parameters(stm, &stm->still_probe));
++    stm->still_probe_candidate = stm->still_probe;
++    stm->still_commit = stm->still_probe;
++    stm->still_commit_candidate = stm->still_probe;
++  }
+   return true;
+ }
+
+@@ -1058,6 +1187,7 @@ static bool _open_vs_itf(uint8_t rhport, videod_streaming_interface_t *stm, uint
+ #endif
+
+   _clear_frame_transfer(stm);
++  stm->still_trigger = 0u;
+   tu_memclr(stm->desc.ep, sizeof(stm->desc.ep));
+   stm->desc.cur = target_ofs; /* Save the offset of the new settings */
+   if (!altnum && !stm->committed) {
+@@ -1493,8 +1623,189 @@ static int handle_video_stm_cs_req(uint8_t rhport, uint8_t stage,
+       break;
+
+     case VIDEO_VS_CTL_STILL_PROBE:
++      TU_VERIFY(_still_method2_supported(stm), VIDEO_ERROR_INVALID_CONTROL);
++      switch (request->bRequest) {
++        case VIDEO_REQUEST_SET_CUR:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength ==
++                          sizeof(video_still_probe_and_commit_control_t),
++                      VIDEO_ERROR_UNKNOWN);
++            stm->still_probe_candidate = stm->still_probe;
++            TU_VERIFY(tud_control_xfer(
++                          rhport, request, &stm->still_probe_candidate,
++                          sizeof(stm->still_probe_candidate)),
++                      VIDEO_ERROR_UNKNOWN);
++          } else if (stage == CONTROL_STAGE_DATA) {
++            TU_VERIFY(_update_still_parameters(
++                          stm, &stm->still_probe_candidate),
++                      VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
++            stm->still_probe = stm->still_probe_candidate;
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_CUR:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == sizeof(stm->still_probe),
++                      VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(rhport, request, &stm->still_probe,
++                                       sizeof(stm->still_probe)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_MIN:
++        case VIDEO_REQUEST_GET_MAX:
++        case VIDEO_REQUEST_GET_DEF:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == sizeof(stm->still_probe),
++                      VIDEO_ERROR_UNKNOWN);
++            video_still_probe_and_commit_control_t tmp = {0};
++            TU_VERIFY(_update_still_parameters(stm, &tmp),
++                      VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
++            TU_VERIFY(tud_control_xfer(rhport, request, &tmp, sizeof(tmp)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_LEN:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 2u, VIDEO_ERROR_UNKNOWN);
++            uint16_t len = sizeof(video_still_probe_and_commit_control_t);
++            TU_VERIFY(tud_control_xfer(rhport, request, &len, sizeof(len)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_INFO:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 1u, VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(
++                          rhport, request,
++                          (uint8_t *)(uintptr_t)&_cap_get_set,
++                          sizeof(_cap_get_set)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        default: break;
++      }
++      break;
++
+     case VIDEO_VS_CTL_STILL_COMMIT:
++      TU_VERIFY(_still_method2_supported(stm), VIDEO_ERROR_INVALID_CONTROL);
++      switch (request->bRequest) {
++        case VIDEO_REQUEST_SET_CUR:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength ==
++                          sizeof(video_still_probe_and_commit_control_t),
++                      VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(stm->still_trigger == 0u && !stm->active_is_still,
++                      VIDEO_ERROR_WRONG_STATE);
++            stm->still_commit_candidate = stm->still_probe;
++            TU_VERIFY(tud_control_xfer(
++                          rhport, request, &stm->still_commit_candidate,
++                          sizeof(stm->still_commit_candidate)),
++                      VIDEO_ERROR_UNKNOWN);
++          } else if (stage == CONTROL_STAGE_DATA) {
++            TU_VERIFY(_update_still_parameters(
++                          stm, &stm->still_commit_candidate),
++                      VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
++            TU_VERIFY(memcmp(&stm->still_commit_candidate,
++                             &stm->still_probe,
++                             sizeof(stm->still_probe)) == 0,
++                      VIDEO_ERROR_INVALID_VALUE_WITHIN_RANGE);
++            stm->still_commit = stm->still_commit_candidate;
++            stm->still_committed = true;
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_CUR:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == sizeof(stm->still_commit),
++                      VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(rhport, request, &stm->still_commit,
++                                       sizeof(stm->still_commit)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_LEN:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 2u, VIDEO_ERROR_UNKNOWN);
++            uint16_t len = sizeof(video_still_probe_and_commit_control_t);
++            TU_VERIFY(tud_control_xfer(rhport, request, &len, sizeof(len)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_INFO:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 1u, VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(
++                          rhport, request,
++                          (uint8_t *)(uintptr_t)&_cap_get_set,
++                          sizeof(_cap_get_set)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        default: break;
++      }
++      break;
++
+     case VIDEO_VS_CTL_STILL_IMAGE_TRIGGER:
++      TU_VERIFY(_still_method2_supported(stm), VIDEO_ERROR_INVALID_CONTROL);
++      switch (request->bRequest) {
++        case VIDEO_REQUEST_SET_CUR:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 1u, VIDEO_ERROR_UNKNOWN);
++            stm->still_trigger_candidate = stm->still_trigger;
++            TU_VERIFY(tud_control_xfer(rhport, request,
++                                       &stm->still_trigger_candidate, 1u),
++                      VIDEO_ERROR_UNKNOWN);
++          } else if (stage == CONTROL_STAGE_DATA) {
++            uint8_t const trigger = stm->still_trigger_candidate;
++            TU_VERIFY(trigger <= 1u, VIDEO_ERROR_OUT_OF_RANGE);
++            if (trigger == 1u) {
++              TU_VERIFY(stm->still_committed && stm->still_trigger == 0u &&
++                            !stm->active_is_still &&
++                            tud_video_n_streaming(stm->index_vc,
++                                                  stm->index_vs),
++                        VIDEO_ERROR_WRONG_STATE);
++              stm->still_trigger = 1u;
++            } else {
++              TU_VERIFY(!stm->active_is_still, VIDEO_ERROR_WRONG_STATE);
++              stm->still_trigger = 0u;
++            }
++            tud_video_still_trigger_cb(stm->index_vc, stm->index_vs,
++                                       trigger, &stm->still_commit);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_CUR:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 1u, VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(rhport, request,
++                                       &stm->still_trigger, 1u),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        case VIDEO_REQUEST_GET_INFO:
++          if (stage == CONTROL_STAGE_SETUP) {
++            TU_VERIFY(request->wLength == 1u, VIDEO_ERROR_UNKNOWN);
++            TU_VERIFY(tud_control_xfer(
++                          rhport, request,
++                          (uint8_t *)(uintptr_t)&_cap_get_set,
++                          sizeof(_cap_get_set)),
++                      VIDEO_ERROR_UNKNOWN);
++          }
++          return VIDEO_ERROR_NONE;
++
++        default: break;
++      }
++      break;
++
+     case VIDEO_VS_CTL_GENERATE_KEY_FRAME:
+     case VIDEO_VS_CTL_UPDATE_FRAME_SEGMENT:
+     case VIDEO_VS_CTL_SYNCH_DELAY_CONTROL:
+@@ -1576,7 +1887,9 @@ static uint32_t _h264_pts_increment(video_probe_and_commit_control_t const *para
+   return (uint32_t)(((uint64_t)clock * interval + 5000000u) / 10000000u);
+ }
+
+-bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *buffer, size_t bufsize) {
++static bool _tud_video_n_frame_xfer(uint_fast8_t ctl_idx,
++                                    uint_fast8_t stm_idx, void *buffer,
++                                    size_t bufsize, bool still_image) {
+   TU_ASSERT(ctl_idx < CFG_TUD_VIDEO);
+   TU_ASSERT(stm_idx < CFG_TUD_VIDEO_STREAMING);
+
+@@ -1586,6 +1899,15 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+
+   if (!stm || !stm->desc.ep[0] || stm->buffer) return false;
+   if (!stm->committed) return false;
++  if (still_image) {
++    if (!stm->still_committed || stm->still_trigger != 1u ||
++        bufsize != stm->still_commit.dwMaxVideoFrameSize) {
++      return false;
++    }
++  } else if (stm->still_trigger != 0u) {
++    /* Method 2 pauses ordinary Preview payloads until the still completes. */
++    return false;
++  }
+
+   /* Find EP address */
+   uint8_t const *desc = _videod_itf[stm->index_vc].beg;
+@@ -1598,11 +1920,14 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+   }
+   if (!ep_addr) return false;
+
+-  uint8_t const payload_kind = stm->payload_kind;
++  uint8_t const payload_kind = still_image ? VIDEO_PAYLOAD_KIND_GENERIC :
++                                             stm->payload_kind;
+   bool const is_h264_payload = payload_kind == VIDEO_PAYLOAD_KIND_H264;
+   bool const is_uncompressed_or_generic_payload = !is_h264_payload;
+   uint8_t const header_len = is_h264_payload ? 12u : 2u;
+-  uint32_t const payload_size = stm->max_payload_transfer_size;
++  uint32_t const payload_size = still_image ?
++      stm->still_commit.dwMaxPayloadTransferSize :
++      stm->max_payload_transfer_size;
+   if (payload_size <= header_len || payload_size > sizeof(stm_epbuf->buf) ||
+       payload_size > UINT16_MAX) return false;
+
+@@ -1627,6 +1952,7 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+                          (uint16_t)(tud_video_h264_sof_counter_cb() & 0x07ffu));
+   } else if (is_uncompressed_or_generic_payload) {
+     hdr->bmHeaderInfo = (uint8_t)(0x80u | frame_id); /* EOH and FID only. */
++    if (still_image) hdr->bmHeaderInfo |= 0x20u; /* STI on every payload. */
+   }
+
+   /* Snapshot every packetizer input so a concurrent COMMIT affects only the
+@@ -1636,6 +1962,7 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+   stm->offset     = 0;
+   stm->active_payload_transfer_size = payload_size;
+   stm->active_payload_kind = payload_kind;
++  stm->active_is_still = still_image;
+   uint_fast16_t pkt_len = _prepare_in_payload(stm, stm_epbuf->buf);
+   stm->inflight_packet_size = (uint16_t)pkt_len;
+   if (!usbd_edpt_xfer(0, ep_addr, stm_epbuf->buf, (uint16_t)pkt_len)) {
+@@ -1650,6 +1977,30 @@ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *bu
+   return true;
+ }
+
++bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx,
++                            void *buffer, size_t bufsize) {
++  return _tud_video_n_frame_xfer(ctl_idx, stm_idx, buffer, bufsize, false);
++}
++
++bool tud_video_n_still_frame_xfer(uint_fast8_t ctl_idx,
++                                  uint_fast8_t stm_idx, void *buffer,
++                                  size_t bufsize) {
++  return _tud_video_n_frame_xfer(ctl_idx, stm_idx, buffer, bufsize, true);
++}
++
++bool tud_video_n_still_cancel(uint_fast8_t ctl_idx, uint_fast8_t stm_idx) {
++  TU_ASSERT(ctl_idx < CFG_TUD_VIDEO);
++  TU_ASSERT(stm_idx < CFG_TUD_VIDEO_STREAMING);
++  videod_streaming_interface_t *stm =
++      _get_instance_streaming(ctl_idx, stm_idx);
++  if (!stm || stm->still_trigger != 1u || stm->active_is_still ||
++      stm->buffer) {
++    return false;
++  }
++  stm->still_trigger = 0u;
++  return true;
++}
++
+ //--------------------------------------------------------------------+
+ // USBD Driver API
+ //--------------------------------------------------------------------+
+@@ -1680,7 +2031,9 @@ void videod_reset(uint8_t rhport) {
+     if (!stm->desc.beg) continue;
+     uint8_t const ctl_idx = stm->index_vc;
+     uint8_t const stm_idx = stm->index_vs;
+-    _clear_frame_transfer(stm);
++    (void)_finish_accepted_frame_transfer(stm);
++    stm->still_trigger = 0u;
++    stm->still_committed = false;
+     stm->committed = false;
+     stm->state = VS_STATE_PROBING;
+     tu_memclr(stm->desc.ep, sizeof(stm->desc.ep));
+@@ -1840,7 +2193,7 @@ bool videod_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint3
+   if (result != XFER_RESULT_SUCCESS || xferred_bytes != expected_bytes) {
+     uint8_t const ctl_idx = stm->index_vc;
+     uint8_t const stm_idx = stm->index_vs;
+-    _clear_frame_transfer(stm);
++    (void)_finish_accepted_frame_transfer(stm);
+     tud_video_frame_xfer_error_cb(ctl_idx, stm_idx, result,
+                                   expected_bytes, xferred_bytes);
+     return true;
+@@ -1851,7 +2204,7 @@ bool videod_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint3
+     if (!usbd_edpt_claim(rhport, ep_addr)) {
+       uint8_t const ctl_idx = stm->index_vc;
+       uint8_t const stm_idx = stm->index_vs;
+-      _clear_frame_transfer(stm);
++      (void)_finish_accepted_frame_transfer(stm);
+       tud_video_frame_xfer_error_cb(ctl_idx, stm_idx, XFER_RESULT_FAILED, 0, 0);
+       return true;
+     }
+@@ -1860,14 +2213,14 @@ bool videod_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint3
+     if (!usbd_edpt_xfer(rhport, ep_addr, stm_epbuf->buf, (uint16_t)pkt_len)) {
+       uint8_t const ctl_idx = stm->index_vc;
+       uint8_t const stm_idx = stm->index_vs;
+-      _clear_frame_transfer(stm);
++      (void)_finish_accepted_frame_transfer(stm);
+       tud_video_frame_xfer_error_cb(ctl_idx, stm_idx, XFER_RESULT_FAILED,
+                                     (uint32_t)pkt_len, 0);
+     }
+   } else {
+     uint8_t const ctl_idx = stm->index_vc;
+     uint8_t const stm_idx = stm->index_vs;
+-    _clear_frame_transfer(stm);
++    (void)_finish_accepted_frame_transfer(stm);
+     tud_video_frame_xfer_complete_cb(ctl_idx, stm_idx);
+   }
+   return true;
+diff --git a/managed_components/espressif__tinyusb/src/class/video/video_device.h b/managed_components/espressif__tinyusb/src/class/video/video_device.h
+index 14d9e7a..29f3fb6 100644
+--- a/managed_components/espressif__tinyusb/src/class/video/video_device.h
++++ b/managed_components/espressif__tinyusb/src/class/video/video_device.h
+@@ -56,6 +56,16 @@ bool tud_video_n_streaming(uint_fast8_t ctl_idx, uint_fast8_t stm_idx);
+  * @param[in] bufsize    Byte size of the frame buffer */
+ bool tud_video_n_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx, void *buffer, size_t bufsize);
+
++/** Transfer one UVC Method 2 still image on the active video endpoint.
++ *
++ * The call is accepted only after a Still Commit and a Still Image Trigger
++ * value of one. The caller retains ownership when false is returned. */
++bool tud_video_n_still_frame_xfer(uint_fast8_t ctl_idx, uint_fast8_t stm_idx,
++                                  void *buffer, size_t bufsize);
++
++/** Cancel a pending Method 2 still request before its frame is submitted. */
++bool tud_video_n_still_cancel(uint_fast8_t ctl_idx, uint_fast8_t stm_idx);
++
+ /*------------- Optional callbacks -------------*/
+ /** Invoked when compeletion of a frame transfer
+  *
+@@ -110,6 +120,14 @@ int tud_video_power_mode_cb(uint_fast8_t ctl_idx, uint8_t power_mod);
+ int tud_video_commit_cb(uint_fast8_t ctl_idx, uint_fast8_t stm_idx,
+                                      video_probe_and_commit_control_t const *parameters);
+
++/** Invoked after a validated Method 2 Still Image Trigger is latched.
++ *
++ * This runs in the USB task. Applications must only enqueue work here and
++ * must not capture, convert, or wait for the still frame synchronously. */
++void tud_video_still_trigger_cb(
++    uint_fast8_t ctl_idx, uint_fast8_t stm_idx, uint8_t trigger,
++    video_still_probe_and_commit_control_t const *parameters);
++
+ //--------------------------------------------------------------------+
+ // INTERNAL USBD-CLASS DRIVER API
+ //--------------------------------------------------------------------+
